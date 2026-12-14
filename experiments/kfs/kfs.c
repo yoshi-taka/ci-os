@@ -41,12 +41,14 @@
 #include <linux/mnt_idmapping.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/pagevec.h>
 #include <linux/pagemap.h>
 #include <linux/slab.h>
 #include <linux/statfs.h>
 #include <linux/time.h>
 #include <linux/uio.h>
 #include <linux/version.h>
+#include <linux/writeback.h>
 
 #define KFS_NAME "kfs"
 #define KFS_MAGIC 0x53464b43 /* "CKFS" */
@@ -265,6 +267,47 @@ static void kfs_extent_truncate(struct kfs_node *n, u64 size)
 			e->len = size - e->foff;
 		}
 	}
+}
+
+/*
+ * Install a new extent, trimming or splitting any older extent that overlaps
+ * it. Extents are copy-on-write versions, so the newest mapping must win.
+ * Caller holds n->lock.
+ */
+static void kfs_extent_replace(struct kfs_node *n, u64 foff, u64 doff, u64 len)
+{
+	struct kfs_extent *e, *tmp;
+	u64 end = foff + len;
+
+	list_for_each_entry_safe(e, tmp, &n->extents, list) {
+		u64 eend = e->foff + e->len;
+
+		if (eend <= foff || e->foff >= end)
+			continue;
+		if (e->foff < foff && eend > end) {
+			struct kfs_extent *right = kmalloc(sizeof(*right), GFP_NOFS);
+
+			if (right) {
+				right->foff = end;
+				right->doff = e->doff + (end - e->foff);
+				right->len = eend - end;
+				list_add(&right->list, &e->list);
+				atomic64_inc(&n->sbi->n_extents);
+			}
+			e->len = foff - e->foff;
+		} else if (e->foff < foff) {
+			e->len = foff - e->foff;
+		} else if (eend > end) {
+			e->doff += end - e->foff;
+			e->foff = end;
+			e->len = eend - end;
+		} else {
+			list_del(&e->list);
+			atomic64_dec(&n->sbi->n_extents);
+			kfree(e);
+		}
+	}
+	kfs_extent_add(n, foff, doff, len);
 }
 
 /* ---------------- log writer ---------------- */
@@ -513,7 +556,7 @@ static int kfs_apply_record(struct kfs_sb_info *sbi, struct kfs_rec *rec,
 		if (!n)
 			return -EIO;
 		mutex_lock(&n->lock);
-		kfs_extent_add(n, foff, doff, len);
+		kfs_extent_replace(n, foff, doff, len);
 		if (foff + len > n->size)
 			n->size = foff + len;
 		mutex_unlock(&n->lock);
@@ -607,6 +650,7 @@ static const struct inode_operations kfs_dir_inode_operations;
 static const struct inode_operations kfs_file_inode_operations;
 static const struct file_operations kfs_dir_operations;
 static const struct file_operations kfs_file_operations;
+static const struct address_space_operations kfs_aops;
 
 static struct inode *kfs_iget(struct super_block *sb, u64 ino)
 {
@@ -639,6 +683,7 @@ static struct inode *kfs_iget(struct super_block *sb, u64 ino)
 	} else {
 		inode->i_op = &kfs_file_inode_operations;
 		inode->i_fop = &kfs_file_operations;
+		inode->i_mapping->a_ops = &kfs_aops;
 	}
 	unlock_new_inode(inode);
 	return inode;
@@ -937,6 +982,185 @@ static int kfs_fsync(struct file *file, loff_t start, loff_t end, int datasync)
 	return vfs_fsync(sbi->backing, 0);
 }
 
+/* ---------------- page cache and mmap ---------------- */
+
+static int kfs_read_folio(struct file *file, struct folio *folio)
+{
+	struct inode *inode = folio->mapping->host;
+	struct kfs_node *n = inode->i_private;
+	struct kfs_sb_info *sbi = KFS_SBI(inode->i_sb);
+	loff_t pos = folio_pos(folio);
+	size_t len = folio_size(folio);
+	size_t left;
+	void *kaddr = kmap_local_folio(folio, 0);
+	char *dst = kaddr;
+	int err = 0;
+
+	(void)file;
+	memset(dst, 0, len);
+	mutex_lock(&n->lock);
+	if ((u64)pos < n->size) {
+		left = min_t(u64, len, n->size - (u64)pos);
+		while (left) {
+			struct kfs_extent *e = NULL, *it;
+			size_t chunk;
+
+			list_for_each_entry(it, &n->extents, list) {
+				if ((u64)pos >= it->foff &&
+				    (u64)pos < it->foff + it->len) {
+					e = it;
+					break;
+				}
+			}
+			if (e) {
+				u64 within = (u64)pos - e->foff;
+				loff_t dpos = e->doff + within;
+				ssize_t r;
+
+				chunk = min_t(u64, left, e->len - within);
+				r = kernel_read(sbi->backing, dst, chunk, &dpos);
+				if (r <= 0) {
+					err = -EIO;
+					break;
+				}
+				dst += r;
+				pos += r;
+				left -= r;
+				if ((size_t)r < chunk) {
+					err = -EIO;
+					break;
+				}
+			} else {
+				u64 next = n->size;
+
+				list_for_each_entry(it, &n->extents, list) {
+					if (it->foff > (u64)pos && it->foff < next)
+						next = it->foff;
+				}
+				chunk = min_t(u64, left, next - (u64)pos);
+				dst += chunk;
+				pos += chunk;
+				left -= chunk;
+			}
+		}
+	}
+	mutex_unlock(&n->lock);
+	kunmap_local(kaddr);
+	if (!err)
+		folio_mark_uptodate(folio);
+	folio_unlock(folio);
+	return err;
+}
+
+static int kfs_write_begin(const struct kiocb *iocb, struct address_space *mapping,
+			   loff_t pos, unsigned len, struct folio **foliop,
+			   void **fsdata)
+{
+	struct folio *folio;
+
+	(void)iocb;
+	folio = __filemap_get_folio(mapping, pos >> PAGE_SHIFT, FGP_WRITEBEGIN,
+				   mapping_gfp_mask(mapping));
+	if (IS_ERR(folio))
+		return PTR_ERR(folio);
+	*foliop = folio;
+	*fsdata = NULL;
+	return 0;
+}
+
+static int kfs_write_end(const struct kiocb *iocb, struct address_space *mapping,
+			 loff_t pos, unsigned len, unsigned copied,
+			 struct folio *folio, void *fsdata)
+{
+	return generic_write_end(iocb, mapping, pos, len, copied, folio, fsdata);
+}
+
+static int kfs_write_folio(struct kfs_node *n, struct kfs_sb_info *sbi,
+			   struct folio *folio)
+{
+	struct inode *inode = folio->mapping->host;
+	loff_t pos = folio_pos(folio);
+	loff_t isize = i_size_read(inode);
+	size_t len = folio_size(folio);
+	void *kaddr;
+	u64 doff;
+	int err;
+
+	if (pos >= isize)
+		return 0;
+	if ((u64)len > (u64)(isize - pos))
+		len = isize - pos;
+	kaddr = kmap_local_folio(folio, 0);
+	mutex_lock(&n->lock);
+	err = kfs_append_write(sbi, n->ino, pos, kaddr, len, &doff);
+	if (!err) {
+		kfs_extent_replace(n, pos, doff, len);
+		if ((u64)pos + len > n->size)
+			n->size = pos + len;
+	}
+	mutex_unlock(&n->lock);
+	kunmap_local(kaddr);
+	return err;
+}
+
+static int kfs_writepages(struct address_space *mapping,
+			  struct writeback_control *wbc)
+{
+	struct inode *inode = mapping->host;
+	struct kfs_node *n = inode->i_private;
+	struct kfs_sb_info *sbi = KFS_SBI(inode->i_sb);
+	struct folio_batch fbatch;
+	pgoff_t index = 0;
+	pgoff_t end = (pgoff_t)-1;
+	int err = 0;
+	unsigned i;
+
+	if (wbc->range_cyclic) {
+		index = mapping->writeback_index;
+	} else if (wbc->range_end) {
+		index = wbc->range_start >> PAGE_SHIFT;
+		end = wbc->range_end >> PAGE_SHIFT;
+	}
+	folio_batch_init(&fbatch);
+	while (filemap_get_folios_tag(mapping, &index, end, PAGECACHE_TAG_DIRTY,
+				      &fbatch)) {
+		for (i = 0; i < folio_batch_count(&fbatch); i++) {
+			struct folio *folio = fbatch.folios[i];
+
+			if (wbc->nr_to_write <= 0)
+				goto out;
+			folio_lock(folio);
+			if (!folio_test_dirty(folio)) {
+				folio_unlock(folio);
+				continue;
+			}
+			folio_clear_dirty_for_io(folio);
+			folio_start_writeback(folio);
+			err = kfs_write_folio(n, sbi, folio);
+			folio_end_writeback(folio);
+			folio_unlock(folio);
+			wbc->nr_to_write--;
+			if (err)
+				goto out;
+		}
+		folio_batch_release(&fbatch);
+		cond_resched();
+	}
+out:
+	folio_batch_release(&fbatch);
+	if (wbc->range_cyclic)
+		mapping->writeback_index = index;
+	return err;
+}
+
+static const struct address_space_operations kfs_aops = {
+	.read_folio = kfs_read_folio,
+	.write_begin = kfs_write_begin,
+	.write_end = kfs_write_end,
+	.writepages = kfs_writepages,
+	.dirty_folio = filemap_dirty_folio,
+};
+
 static ssize_t kfs_read_iter(struct kiocb *iocb, struct iov_iter *to)
 {
 	struct inode *inode = file_inode(iocb->ki_filp);
@@ -1056,7 +1280,7 @@ static ssize_t kfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 		err = kfs_append_write(sbi, n->ino, (u64)pos, buf, got, &doff);
 		if (err)
 			break;
-		kfs_extent_add(n, (u64)pos, doff, got);
+		kfs_extent_replace(n, (u64)pos, doff, got);
 		if ((u64)pos + got > n->size)
 			n->size = (u64)pos + got;
 		pos += got;
@@ -1121,6 +1345,7 @@ static const struct file_operations kfs_file_operations = {
 	.write_iter = kfs_write_iter,
 	.llseek = generic_file_llseek,
 	.fsync = kfs_fsync,
+	.mmap = generic_file_mmap,
 };
 
 static const struct file_operations kfs_dir_operations = {
