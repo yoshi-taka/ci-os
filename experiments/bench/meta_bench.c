@@ -149,11 +149,16 @@ static uint64_t hist_pct(const struct hist *h, double p)
 
 static void path_of(char *buf, size_t len, const struct args *a, int i)
 {
+	/* In shared mode all threads use t00 and the same directories, so the
+	 * file index must encode the thread to avoid name collisions. */
+	long idx = a->shared ? (long)a->tid * a->nfiles + i : i;
+	int td = a->shared ? 0 : a->tid;
+
 	if (a->layout)
-		snprintf(buf, len, "%s/t%02d/d%03d/f%07d", a->root, a->tid,
-			 i % 256, i);
+		snprintf(buf, len, "%s/t%02d/d%03d/f%07ld", a->root, td, i % 256,
+			 idx);
 	else
-		snprintf(buf, len, "%s/t%02d/f%07d", a->root, a->tid, i);
+		snprintf(buf, len, "%s/t%02d/f%07ld", a->root, td, idx);
 }
 
 static void merge_hist(struct hist *dst, const struct hist *src)
