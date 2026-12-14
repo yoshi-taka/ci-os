@@ -282,7 +282,7 @@ GACO は候補の一つとして保持し、測定結果から優先順位を引
 | Direct userspace engine | `experiments/rust-fs/crates/engine` + `bench engine` | 実装済み |
 | FUSE（Null / MemFs） | `crates/fusefs` + `bench path/null` | workflowで実行中 |
 | FUSE-over-io_uring | `fuser` は `/dev/fuse` ベース。libfuse 3.18+ が必要 | 未検証 |
-| Kernel module | Rust-for-Linux に FS サポートが無い | **Rustでは不可**。tmpfs/ramfs を代理に使う |
+| Kernel module | Rust（ZeroFS方式）または C | 実装言語の制約であり研究上の限界ではない。TBD |
 | Kernel-path proxy | `bench path` on tmpfs/ramfs/ext4 | 実装済み |
 | Disk-backed FS | Level 3 | 後段 |
 
@@ -302,9 +302,10 @@ L2→L3 は永続化、L3→L4 は追加意味論。各段の差を `BENCHMARKS.
 - 新規プロトタイプは **Rust**。C は新規に書かない（既存の測定ハーネスはそのまま維持）。
 - Rust のビルド・実行・ベンチマークは **GitHub Actions 上**で行う（ローカルはmacOSで
   FUSE/kernel機能を検証できないため）。
-- カーネルモジュールは Rust-for-Linux にファイルシステムのサポートが無いため、
-  現時点では **Rustでは実現できない**。Cを受け入れるか、nested VMで自前カーネルを
-  動かすかを別途判断する。この制約は数値で偽装しない。
+- カーネルモジュールは Rust-for-Linux の in-tree 抽象だけでは書きにくいが、**Rustで不可能ではない**。
+  ZeroFS は out-of-tree の Rust 製カーネルFSモジュールを実装している（VFSブリッジと netfslib の
+  一部にCを使う。正確なカーネルheadersと CONFIG_RUST、または特別なbitcodeリンク方式が必要）。
+  Rustは必須条件ではなく、必要ならCを使う。
 
 ## 11. 研究ポリシーの運用
 

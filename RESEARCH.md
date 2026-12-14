@@ -89,6 +89,11 @@ Phase 1〜4は並行して進む。実行環境の制約が判明するまで理
   - Rust engine のローカル実測 `[M]`（macOS M1、CI環境ではない）:
     create 89 ns, write 142 ns, stat 24 ns, read 106 ns, rename 180 ns, unlink 118 ns。
     runner上の ext4 経路（create 6–13 µs）とは約50–100倍の差がある。
+- 2026-12-15: 結論の修正。
+  - ramfs/tmpfs は既存実装の基準値であり理論上限ではない。
+  - 「桁の改善はBulk/Snapshot/共有からのみ」は未証明。仮説として扱う。
+  - RustカーネルFSはZeroFSが実装している（exact headers + CONFIG_RUST等が必要）。Rustは必須でなく、Cも許容。
+  - FUSEの数値は fuser 0.14・単一daemonスレッド・単一Mutex engine に限定した結論。
 
 ## 次の実験
 
