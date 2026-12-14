@@ -10,6 +10,7 @@
 //!   bench path   --dir /mnt --files 20000 --threads 1
 //!   bench null   --dir /mnt --iters 100000
 
+use engine::conc::ConcFs;
 use engine::{MemFs, ROOT};
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -45,6 +46,7 @@ struct Args {
     threads: usize,
     size: usize,
     iters: usize,
+    shared: bool,
 }
 
 fn parse_args() -> Args {
@@ -55,6 +57,7 @@ fn parse_args() -> Args {
         threads: 1,
         size: 4096,
         iters: 10_000,
+        shared: false,
     };
     let argv: Vec<String> = std::env::args().skip(1).collect();
     if let Some(first) = argv.first() {
@@ -84,6 +87,10 @@ fn parse_args() -> Args {
             "--iters" if i + 1 < argv.len() => {
                 a.iters = argv[i + 1].parse().unwrap_or(a.iters);
                 i += 2;
+            }
+            "--shared" => {
+                a.shared = true;
+                i += 1;
             }
             _ => i += 1,
         }
@@ -263,10 +270,84 @@ fn null_bench(a: &Args) {
     report("null", 1, "open_read", rd);
 }
 
+fn conc_worker(fs: Arc<ConcFs>, t: usize, files: usize, size: usize, shared: bool) -> Ops {
+    let data = vec![b'x'; size];
+    let dir = if shared {
+        let hint = fs.next_batch(1);
+        fs.mkdir(ROOT, "shared", 0o755, hint).unwrap()
+    } else {
+        let hint = fs.next_batch(1);
+        fs.mkdir(ROOT, &format!("t{t}"), 0o755, hint).unwrap()
+    };
+    let mut r = Ops::default();
+    let mut base = 0u64;
+    let mut left = 0u64;
+
+    for i in 0..files {
+        if left == 0 {
+            base = fs.next_batch(1024);
+            left = 1024;
+        }
+        let ino_hint = base;
+        base += 1;
+        left -= 1;
+
+        let name = if shared {
+            format!("f{t}_{i:07}")
+        } else {
+            format!("f{i:07}")
+        };
+
+        let t0 = Instant::now();
+        let ino = fs.create(dir, &name, 0o644, ino_hint).unwrap();
+        r.create.push(ns(t0));
+
+        let t0 = Instant::now();
+        fs.write(ino, 0, &data).unwrap();
+        r.write.push(ns(t0));
+
+        let t0 = Instant::now();
+        fs.stat(ino).unwrap();
+        r.stat.push(ns(t0));
+
+        let t0 = Instant::now();
+        fs.read(ino, 0, size).unwrap();
+        r.read.push(ns(t0));
+
+        let renamed = format!("{name}.r");
+        let t0 = Instant::now();
+        fs.rename(dir, &name, dir, &renamed).unwrap();
+        r.rename.push(ns(t0));
+
+        let t0 = Instant::now();
+        fs.unlink(dir, &renamed).unwrap();
+        r.unlink.push(ns(t0));
+    }
+    r
+}
+
+fn conc_bench(a: &Args) {
+    let fs = Arc::new(ConcFs::new());
+    let mut handles = Vec::new();
+    for t in 0..a.threads {
+        let fs = Arc::clone(&fs);
+        let files = a.files;
+        let size = a.size;
+        let shared = a.shared;
+        handles.push(std::thread::spawn(move || conc_worker(fs, t, files, size, shared)));
+    }
+    let mut all = Ops::default();
+    for h in handles {
+        all.merge(h.join().unwrap());
+    }
+    report_all(if a.shared { "conc-shared" } else { "conc-private" }, a.threads, all);
+}
+
 fn main() {
     let a = parse_args();
     match a.mode.as_str() {
         "engine" => engine_bench(&a),
+        "conc" => conc_bench(&a),
         "path" => path_bench(&a),
         "null" => null_bench(&a),
         other => {

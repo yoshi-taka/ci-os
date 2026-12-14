@@ -367,3 +367,219 @@ impl MemFs {
         (1 << 20, 1 << 19, 1 << 19, files)
     }
 }
+
+// ---------------------------------------------------------------------------
+// Concurrent engine: sharded inode table, per-inode locks, batched allocator.
+// The point is to remove the single global Mutex and to separate contention
+// sources (inode map, directory children, file data, allocator).
+// ---------------------------------------------------------------------------
+pub mod conc {
+    use super::{errno, Kind, ROOT};
+    use std::collections::{BTreeMap, HashMap};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex, RwLock};
+
+    const NSHARDS: usize = 64;
+
+    #[repr(align(64))]
+    struct Shard(RwLock<HashMap<u64, Arc<Inode>>>);
+
+    pub struct Inode {
+        pub ino: u64,
+        pub parent: AtomicU64,
+        pub kind: Kind,
+        pub mode: u32,
+        pub size: AtomicU64,
+        pub mtime: AtomicU64,
+        pub data: RwLock<Vec<u8>>,
+        pub children: Mutex<BTreeMap<String, u64>>,
+    }
+
+    pub struct ConcFs {
+        shards: Vec<Shard>,
+        next: AtomicU64,
+        clock: AtomicU64,
+    }
+
+    impl Default for ConcFs {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    impl ConcFs {
+        pub fn new() -> Self {
+            let mut shards = Vec::with_capacity(NSHARDS);
+            for _ in 0..NSHARDS {
+                shards.push(Shard(RwLock::new(HashMap::new())));
+            }
+            let fs = ConcFs {
+                shards,
+                next: AtomicU64::new(2),
+                clock: AtomicU64::new(1),
+            };
+            let root = Arc::new(Inode {
+                ino: ROOT,
+                parent: AtomicU64::new(ROOT),
+                kind: Kind::Dir,
+                mode: 0o755,
+                size: AtomicU64::new(0),
+                mtime: AtomicU64::new(0),
+                data: RwLock::new(Vec::new()),
+                children: Mutex::new(BTreeMap::new()),
+            });
+            fs.shards[(ROOT as usize) % NSHARDS]
+                .0
+                .write()
+                .unwrap()
+                .insert(ROOT, root);
+            fs
+        }
+
+        /// Reserve a contiguous block of inode numbers (one atomic op per batch).
+        pub fn next_batch(&self, n: u64) -> u64 {
+            self.next.fetch_add(n, Ordering::Relaxed)
+        }
+
+        fn get(&self, ino: u64) -> Option<Arc<Inode>> {
+            self.shards[(ino as usize) % NSHARDS]
+                .0
+                .read()
+                .unwrap()
+                .get(&ino)
+                .cloned()
+        }
+
+        fn insert(&self, inode: Arc<Inode>) {
+            self.shards[(inode.ino as usize) % NSHARDS]
+                .0
+                .write()
+                .unwrap()
+                .insert(inode.ino, inode);
+        }
+
+        fn remove(&self, ino: u64) -> Option<Arc<Inode>> {
+            self.shards[(ino as usize) % NSHARDS]
+                .0
+                .write()
+                .unwrap()
+                .remove(&ino)
+        }
+
+        pub fn mkdir(&self, parent: u64, name: &str, mode: u32, ino: u64) -> Result<u64, i32> {
+            let p = self.get(parent).ok_or(errno::ENOENT)?;
+            if p.kind != Kind::Dir {
+                return Err(errno::ENOTDIR);
+            }
+            let mut c = p.children.lock().unwrap();
+            if let Some(x) = c.get(name) {
+                return Ok(*x);
+            }
+            let node = Arc::new(Inode {
+                ino,
+                parent: AtomicU64::new(parent),
+                kind: Kind::Dir,
+                mode,
+                size: AtomicU64::new(0),
+                mtime: AtomicU64::new(0),
+                data: RwLock::new(Vec::new()),
+                children: Mutex::new(BTreeMap::new()),
+            });
+            self.insert(node);
+            c.insert(name.to_string(), ino);
+            Ok(ino)
+        }
+
+        pub fn create(&self, parent: u64, name: &str, mode: u32, ino: u64) -> Result<u64, i32> {
+            let p = self.get(parent).ok_or(errno::ENOENT)?;
+            if p.kind != Kind::Dir {
+                return Err(errno::ENOTDIR);
+            }
+            let mut c = p.children.lock().unwrap();
+            if let Some(x) = c.get(name) {
+                return Ok(*x);
+            }
+            let node = Arc::new(Inode {
+                ino,
+                parent: AtomicU64::new(parent),
+                kind: Kind::File,
+                mode,
+                size: AtomicU64::new(0),
+                mtime: AtomicU64::new(0),
+                data: RwLock::new(Vec::new()),
+                children: Mutex::new(BTreeMap::new()),
+            });
+            self.insert(node);
+            c.insert(name.to_string(), ino);
+            Ok(ino)
+        }
+
+        pub fn write(&self, ino: u64, off: u64, data: &[u8]) -> Result<usize, i32> {
+            let n = self.get(ino).ok_or(errno::ENOENT)?;
+            let mut d = n.data.write().unwrap();
+            let end = off as usize + data.len();
+            if d.len() < end {
+                d.resize(end, 0);
+            }
+            d[off as usize..end].copy_from_slice(data);
+            n.size.fetch_max(end as u64, Ordering::Relaxed);
+            n.mtime.fetch_add(1, Ordering::Relaxed);
+            Ok(data.len())
+        }
+
+        pub fn read(&self, ino: u64, off: u64, size: usize) -> Result<Vec<u8>, i32> {
+            let n = self.get(ino).ok_or(errno::ENOENT)?;
+            let d = n.data.read().unwrap();
+            let start = (off as usize).min(d.len());
+            let end = (start + size).min(d.len());
+            Ok(d[start..end].to_vec())
+        }
+
+        pub fn stat(&self, ino: u64) -> Result<(u64, u64), i32> {
+            let n = self.get(ino).ok_or(errno::ENOENT)?;
+            Ok((n.size.load(Ordering::Relaxed), n.mode as u64))
+        }
+
+        pub fn unlink(&self, parent: u64, name: &str) -> Result<(), i32> {
+            let p = self.get(parent).ok_or(errno::ENOENT)?;
+            let mut c = p.children.lock().unwrap();
+            let ino = c.remove(name).ok_or(errno::ENOENT)?;
+            drop(c);
+            self.remove(ino);
+            Ok(())
+        }
+
+        pub fn rename(&self, p1: u64, n1: &str, p2: u64, n2: &str) -> Result<(), i32> {
+            let a = self.get(p1).ok_or(errno::ENOENT)?;
+            let b = self.get(p2).ok_or(errno::ENOENT)?;
+            if p1 == p2 {
+                let mut c = a.children.lock().unwrap();
+                if let Some(x) = c.remove(n1) {
+                    c.insert(n2.to_string(), x);
+                }
+                return Ok(());
+            }
+            let (first, second) = if p1 < p2 { (a, b) } else { (b, a) };
+            let mut c1 = first.children.lock().unwrap();
+            let mut c2 = second.children.lock().unwrap();
+            let (from, to, name_from, name_to) = if p1 < p2 {
+                (&mut c1, &mut c2, n1, n2)
+            } else {
+                (&mut c2, &mut c1, n1, n2)
+            };
+            if let Some(x) = from.remove(name_from) {
+                to.insert(name_to.to_string(), x);
+            }
+            Ok(())
+        }
+
+        pub fn readdir(&self, ino: u64) -> Result<Vec<(String, u64)>, i32> {
+            let n = self.get(ino).ok_or(errno::ENOENT)?;
+            if n.kind != Kind::Dir {
+                return Err(errno::ENOTDIR);
+            }
+            let c = n.children.lock().unwrap();
+            Ok(c.iter().map(|(k, v)| (k.clone(), *v)).collect())
+        }
+    }
+}

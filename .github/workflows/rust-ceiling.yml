@@ -50,6 +50,11 @@ jobs:
           "$BIN/bench" engine --files 100000 --threads 1 > "$OUT/engine-t1.csv"
           "$BIN/bench" engine --files 100000 --threads 4 > "$OUT/engine-t4.csv"
 
+          # Sharded concurrent engine (no global Mutex)
+          "$BIN/bench" conc --files 100000 --threads 1 > "$OUT/conc-t1.csv"
+          "$BIN/bench" conc --files 100000 --threads 4 > "$OUT/conc-t4.csv"
+          "$BIN/bench" conc --files 100000 --threads 4 --shared > "$OUT/conc-shared-t4.csv"
+
           # Kernel-path proxies: ext4, tmpfs, ramfs
           "$BIN/bench" path --dir "$RUNNER_TEMP/path-ext4" --files 20000 --threads 1 > "$OUT/path-ext4-t1.csv"
           "$BIN/bench" path --dir "$RUNNER_TEMP/path-ext4" --files 20000 --threads 4 > "$OUT/path-ext4-t4.csv"
