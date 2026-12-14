@@ -67,6 +67,14 @@ Phase 1〜4は並行して進む。実行環境の制約が判明するまで理
   - OverlayFS のマウント間で page cache が共有されない実測があり、1 superblock＋bind mount の方針を補強。
 - 2026-12-14: 測定器を実装（`experiments/bench/`, `experiments/feasibility/`）し、初期コミット。
   - まだCI runner上の実測は無い。文書には `[M]` を付けない。
+- 2026-12-14: 公開リポジトリ `yoshi-taka/ci-os` を作成し、probe と workload を実行 `[M]`。
+  - 自作カーネルモジュールは x64 (AWS) と arm64 (Azure) の両方でビルド・ロードに成功。
+    headers はその日は入手可能だった（保証ではない）。
+  - FUSE は動作。`CONFIG_FUSE_PASSTHROUGH=y` だが libfuse 3.14 のため userspace は未対応。
+  - io_uring 動作。非特権 user namespace は不可。x64 は `/dev/kvm` あり、arm64 は無し。
+  - PMU は arm64 で LLC/dTLB まで取得可、x64 は部分的。
+  - meta_bench: create/rename/unlink の平均は並列度で悪化（4 threads で create は約4倍）。
+    メタデータのスケールは裾で壊れる、という中心仮説を支持。
 
 ## 次の実験
 

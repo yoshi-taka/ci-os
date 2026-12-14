@@ -236,7 +236,8 @@ C4を発展させ、次の3層で構成する。名称は暫定で **CI-OS FS**�
 1. **C5を測定基盤・ベースラインとして先に作る**（今日動く、比較対照になる）。
 2. **C2で意味論とライフサイクルを検証**（速く作れる、正しさのテストベッド）。
 3. **C4を本命、C3を長期上限**として設計を続ける。
-4. モジュールロード可否（Phase 3）がC3/C4の採否を左右する。不可ならC2/C5に縮退する。
+4. モジュールロードは 2026-12-14 の実測で両arch成功したが、headers可用性に依存する。
+   失敗時は C2/C5 に縮退し、nested VMで自前カーネルを起動する。
 
 これは「早期に一つへ固定しない」という方針に沿った段階案であり、最終決定ではない。
 
@@ -248,13 +249,13 @@ C4を発展させ、次の3層で構成する。名称は暫定で **CI-OS FS**�
 |---|---|---|
 | H1: メタデータが支配的 | 実測でFS時間の大半がデータI/O | データパスへ重心移動 |
 | H2: FUSEでは遅すぎる | FUSEのopen/statがext4の2倍以内 | C2を本命に昇格 |
-| H3: モジュールがロードできる | headers不一致・Secure Boot・lockdown | nested VMで自前カーネル、またはFUSE/C5へ |
+| H3: モジュールがロードできる | 2026-12-14は両archで成功。headersは日により無い | nested VMを併用、モジュールを唯一の経路にしない |
 | H4: 重複排除が効く | ユニーク率が高い | 圧縮・パッキングのみ |
 | H5: page cache共有が効く | 1 Job 1 Workspaceで共有相手がいない | self-hosted/agent時のみ |
 | H6: 世代参照でteardownが消える | GH-hostedではVMごと破棄され意味がない | 効果を「job内snapshot/rollback」に限定 |
 | H7: 追記ログで書込みが減る | writebackが既に十分合体している | 他軸へ |
-| H8: FUSE passthroughが使える | 24.04のlibfuse 3.14では不可、CONFIG次第 | libfuseをビルド or ioctl直使用 |
-| H9: PMUでキャッシュミスを測れる | arm64は不可、x64も部分的 | ソフトウェアイベント/cachegrind/モデル |
+| H8: FUSE passthroughが使える | kernelは`CONFIG_FUSE_PASSTHROUGH=y`、libfuse 3.14では不可 | libfuse 3.17.1をビルド |
+| H9: PMUでキャッシュミスを測れる | arm64は取得可、x64は部分的（2026-12-14実測） | ソフトウェアイベント/cachegrind/モデル |
 
 特にH6は重要: **GH-hostedの単発Jobではteardown最適化の効果は小さい**。
 世代管理の価値は「同一Job内のsnapshot/rollback」「Agent sandbox」「self-hosted」にある。

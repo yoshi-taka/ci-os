@@ -1,8 +1,9 @@
 # Feasibility: GitHub Actions上での実機検証
 
-**状態**: 文献・一次資料の調査は完了 `[F]`。runner上での実測は**未実行**。
-理由: リモートリポジトリがまだ無く、workflowを実行できない。
-`experiments/feasibility/probe.sh` と `.github/workflows/feasibility.yml` は実行可能な形で用意済み。
+**状態**: 文献・一次資料の調査は完了 `[F]`。probe は 2026-12-14 に1回実行済み `[M]`。
+結果は `results/feasibility/`（x86_64: AWS, arm64: Azure）。2回目は libaio 版 fio で再実行中。
+
+`experiments/feasibility/probe.sh` と `.github/workflows/feasibility.yml` が実行用。
 
 詳細ノート: `research/scratch/feasibility.md`。
 
@@ -16,23 +17,23 @@
 - Linuxの標準runnerは **フルVM＋passwordless sudo**。`ubuntu-slim` と `container:` Jobは
   非特権コンテナで、mount/モジュール/io_uringが使えないため対象外。
 
-## 1. 能力マトリクス
+## 1. 能力マトリクス（2026-12-14 の実測 `[M]` を反映）
 
 | 能力 | x64 `ubuntu-24.04` | arm64 `ubuntu-24.04-arm` | 判定 |
 |---|---|---|---|
 | in-tree module の `modprobe` | 可 | 可 | sudoで可能 |
-| **自作モジュールのビルド＋ロード** | 条件付き | 条件付き | headersが保証されない。要probe |
+| **自作モジュールのビルド＋ロード** | **成功** | **成功** | この日は headers が apt から取得できた。日による |
 | loop device + `mkfs` + `mount` | 可 | 可 | sudoで堅牢 |
 | カスタムFSのマウント | モジュール次第 | 同左 | FUSEなら可 |
-| FUSE mount | 可（root推奨） | 可 | `/dev/fuse`, `fusermount3` |
-| FUSE passthrough | 条件付き | 条件付き | kernel 7.0は対応。libfuse≥3.17.1が必要（24.04は3.14） |
-| bind mount / overlayfs | 可 | 可 | sudo |
-| 非特権 user namespace | AppArmorで制限 | 同左 | sysctlで解除可能 |
-| io_uring | 可（VM runner） | 可 | container/slimでは不可 |
-| O_DIRECT | 可（ext4 workspace） | 可 | overlayfsでは不可 |
-| ハードウェアPMU | 部分的 | **実質なし** | 要probe |
-| nested KVM | 技術的には可（不安定） | **`/dev/kvm` なし** | 基盤にしない |
-| 6h job / 14 GB / 4 vCPU / 16 GB | 可 | 可 | public repo |
+| FUSE mount | 成功 | 成功 | hello FSを読み出し。libfuse 3.14 |
+| FUSE passthrough | カーネルは対応、userspace未対応 | 同左 | `CONFIG_FUSE_PASSTHROUGH=y`、libfuse≥3.17.1が必要 |
+| bind mount / overlayfs | 成功 | 成功 | sudo |
+| 非特権 user namespace | **不可** | **不可** | `unshare -Ur`: uid_map EPERM（AppArmor） |
+| io_uring | **成功** | **成功** | features=0x3ffff |
+| O_DIRECT | 成功 | 成功 | loop-mounted ext4 でも成功 |
+| ハードウェアPMU | 部分的 | **主要カウンタ可** | arm64は`armv8_pmuv3_0`が露出 |
+| nested KVM | **`/dev/kvm` あり** | **`/dev/kvm` なし** | x64(AWS)のみ |
+| 6h job / 14 GB / 4 vCPU / 16 GB | 可 | 可 | public repo。実VMは 15 GiB RAM、4 vCPU |
 
 ## 2. カーネルモジュール（最重要の不確実性）
 
@@ -44,9 +45,14 @@
 - Secure Boot / lockdown の状態は非公開。UEFI Secure Boot が有効なら未署名モジュールは
   `EKEYREJECTED`。MOK登録は対話的rebootが必要で、hosted Jobでは不可能。
 - `/boot/config-$(uname -r)` は存在し、kernel config を読める。
-- 唯一の決定的な判定は「hello.ko をビルドして `insmod` する」こと。probeがそれを行う。
+- **2026-12-14 の実測 `[M]`**: x64 (`7.0.0-1018-aws`, AWS) と arm64 (`7.0.0-1020-azure`, Azure)
+  の両方で、`linux-headers-$(uname -r)` が入手でき、hello.ko のビルドと `insmod`/`rmmod` に成功。
+  dmesgは「module verification failed: signature and/or required key missing - tainting kernel」
+  と出したが、ロード自体は成功。**この日は Secure Boot/lockdown は強制していなかった。**
+- ただし headers の可用性は日・クラウド・カーネル版に依存する。保証ではない。
 
-**結論**: モジュール経路を主要経路にしない。nested VMで自前カーネルを起動するのが堅牢。
+**結論**: モジュール経路は実証されたが、headersの可用性に依存するため、
+nested VM（自前カーネル）とFUSEを併用する。モジュールを唯一の経路にしない。
 
 ## 3. Mount / loop / FUSE
 
@@ -76,11 +82,18 @@
 
 ## 5. PMU / perf
 
-- `perf_event_paranoid` は既定 4。sudoで下げられるが、PMU自体が無い場合がある。
-- x64: 一部イベントのみ。arm64: ハードウェアイベントはサンプルが取れない。
-- ソフトウェアイベント（task-clock, page-faults, context-switches）は動く。
-- **cache miss / TLB miss の直接測定は保証されない**。代替:
-  `valgrind --tool=cachegrind`（決定的だが非常に遅い）、BPF tracepoint、命令数モデル。
+**2026-12-14 の実測 `[M]`:**
+- `perf_event_paranoid = 4`。sudo で `perf stat` は動く。
+- **arm64 (Azure, 7.0.0-1020-azure)**: `/sys/bus/event_source/devices/armv8_pmuv3_0` が露出し、
+  `sudo perf stat -e cycles,instructions,cache-references,cache-misses,L1-dcache-load-misses,LLC-load-misses,dTLB-load-misses`
+  で全カウンタが非ゼロ（例: cache-misses 5,449、LLC-load-misses 431、dTLB 1,509）。
+  **先行調査の「arm64はPMUなし」は、この実行では当たらなかった。**
+- **x64 (AWS, 7.0.0-1018-aws, Xeon 6975P-C)**: cycles/instructions/L1-dcache/dTLB は取れるが、
+  cache-references と cache-misses は 0、LLC-load-misses は `<not supported>`。
+- ソフトウェアイベント（task-clock, page-faults 等）は両方で動く。
+
+**含意**: キャッシュミス計測は arm64 で期待できる場合がある。x64は制約付き。
+どちらも毎回probeで確認し、取れない場合は valgrind/cachegrind やモデルで代替する。
 
 ## 6. Nested KVM
 
@@ -140,12 +153,48 @@
 `.github/workflows/feasibility.yml` は `ubuntu-24.04` と `ubuntu-24.04-arm` のマトリクスで
 probeを実行し、ログをartifactに保存する（`workflow_dispatch` と該当パスのpushで起動）。
 
-## 12. 未検証（probeで決まる）
+## 12. 実測サマリ（2026-12-14 第1回）
 
-- [ ] Secure Boot / lockdown の実状態。
-- [ ] running kernel の headers がその日に入手できるか。
-- [ ] 未署名自作モジュールがロードできるか。
-- [ ] `CONFIG_FUSE_PASSTHROUGH` の有無と libfuse 3.17 ビルドの要否。
-- [ ] cache/TLB PMUカウンタの有無（x64/arm64）。
-- [ ] AWS と Azure のディスク差。
-- [ ] arm64 の cloud vendor とページサイズ。
+条件: `ubuntu-24.04` (x64) と `ubuntu-24.04-arm` (arm64)、public repo、各1回。
+x64 は **AWS** (`systemd-detect-virt=amazon`, Xeon 6975P-C, kernel `7.0.0-1018-aws`)、
+arm64 は **Azure** (`microsoft`, kernel `7.0.0-1020-azure`)。
+
+### 実行環境
+- 4 vCPU、RAM 15 GiB、`/dev/shm` 7.9 GiB、NVMe 150 GB。
+- root ext4 は両方とも `relatime,discard,journal_async_commit,nobarrier,commit=30,data=writeback`。
+- `io_uring_disabled=0`、`perf_event_paranoid=4`。
+
+### ディスク（fio, psync, 2 jobs, 5 s）`[M]`
+
+| 項目 | x64 (AWS) | arm64 (Azure) |
+|---|---:|---:|
+| 4K random read | 21.6 K IOPS / 84 MiB/s | 16.3 K IOPS / 64 MiB/s |
+| 4K random write | 38.1 K IOPS / 149 MiB/s | 12.6 K IOPS / 49 MiB/s |
+| 128K seq read | 543 MiB/s | 376 MiB/s |
+| 128K seq write | 257 MiB/s | 278 MiB/s |
+
+注意: `ioengine=psync` では iodepth が実効でない可能性があり、数値は保守的（下限寄り）。
+libaio で再測定中。クラウド間の差は fio 条件とハードウェアが交絡している。
+
+### 機能
+- **モジュール**: 両方で hello.ko のビルド・`insmod`・`rmmod` に成功（未署名、taintのみ）。
+- **FUSE**: 両方で hello FS をマウントし読み出し成功。`CONFIG_FUSE_PASSTHROUGH=y`,
+  `CONFIG_FUSE_IO_URING=y`。libfuse は 3.14.0。
+- **loop/ext4/O_DIRECT**: `losetup` → `mkfs.ext4` → `mount` → O_DIRECT `dd` → `umount` すべて成功。
+- **bind mount / overlayfs**: sudo で成功。
+- **非特権 user namespace**: `unshare -Ur` は uid_map で EPERM（AppArmor制限）。
+- **io_uring**: 両方で `io_uring_setup` 成功（features 0x3ffff）。
+- **PMU**: arm64 は `armv8_pmuv3_0` で LLC/dTLB を含め取得可。x64 は L1/dTLB のみ、
+  cache-references/misses は 0、LLC は not supported。
+- **KVM**: x64 (AWS) は `/dev/kvm` あり。arm64 (Azure) は無し。
+
+## 13. 未検証（第2回で更新）
+
+- [x] 未署名自作モジュールがロードできるか → 2026-12-14 は両方成功。ただし日による。
+- [x] runner の headers が入手できるか → この日は入手できた。保証ではない。
+- [x] cache/TLB PMU → arm64 は取得可、x64 は部分的。
+- [x] arm64 の cloud vendor → この回は Azure。
+- [ ] Secure Boot の恒久的な状態（この回は強制なし）。
+- [ ] `CONFIG_FUSE_PASSTHROUGH` を使う userspace（libfuse 3.17.1 のビルド）。
+- [ ] AWS と Azure のディスク差（同一 fio 条件での比較）。
+- [ ] arm64 のページサイズとキャッシュラインサイズ（次回probeで記録）。
