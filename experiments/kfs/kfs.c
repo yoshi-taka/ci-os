@@ -934,11 +934,13 @@ static ssize_t kfs_read_iter(struct kiocb *iocb, struct iov_iter *to)
 	loff_t pos = iocb->ki_pos;
 	size_t left = iov_iter_count(to);
 	ssize_t done = 0;
+	size_t bufsz;
 	u8 *buf;
 
 	if (!left)
 		return 0;
-	buf = kmalloc(KFS_CHUNK, GFP_KERNEL);
+	bufsz = min_t(size_t, left, KFS_CHUNK);
+	buf = kmalloc(bufsz, GFP_KERNEL);
 	if (!buf)
 		return -ENOMEM;
 
@@ -1017,6 +1019,7 @@ static ssize_t kfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	loff_t pos = iocb->ki_pos;
 	size_t left;
 	ssize_t done = 0;
+	size_t bufsz;
 	u8 *buf;
 
 	if (ret <= 0)
@@ -1024,7 +1027,8 @@ static ssize_t kfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	left = iov_iter_count(from);
 	if (!left)
 		return 0;
-	buf = kmalloc(KFS_CHUNK, GFP_KERNEL);
+	bufsz = min_t(size_t, left, KFS_CHUNK);
+	buf = kmalloc(bufsz, GFP_KERNEL);
 	if (!buf)
 		return -ENOMEM;
 
