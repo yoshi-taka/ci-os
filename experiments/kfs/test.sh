@@ -27,6 +27,21 @@ ls "$MNT/a/b" | wc -l
 mv "$MNT/a/b/f1" "$MNT/a/b/g1"
 rm "$MNT/a/b/g1"
 
+echo "== semantics: open-unlink, truncate, rename-over =="
+echo open-data > "$MNT/a/b/openfile"
+exec 3< "$MNT/a/b/openfile"
+rm "$MNT/a/b/openfile"
+[ "$(cat <&3)" = "open-data" ] || echo "MISMATCH: open-unlink"
+exec 3<&-
+echo 123456789 > "$MNT/a/b/trunc"
+truncate -s 4 "$MNT/a/b/trunc"
+[ "$(cat "$MNT/a/b/trunc")" = "1234" ] || echo "MISMATCH: truncate"
+echo aaa > "$MNT/a/b/rx"
+echo bbb > "$MNT/a/b/ry"
+mv "$MNT/a/b/rx" "$MNT/a/b/ry"
+[ "$(cat "$MNT/a/b/ry")" = "aaa" ] || echo "MISMATCH: rename-over"
+rm -f "$MNT/a/b/trunc" "$MNT/a/b/ry"
+
 sync
 umount "$MNT"
 echo "== remount and verify persistence =="
@@ -47,6 +62,43 @@ if [ -x "$BENCH" ]; then
 	rm -rf /tmp/kfs-ext4-bench
 else
 	echo "bench binary not found: $BENCH"
+fi
+
+if [ "${E2E:-0}" = 1 ]; then
+	echo "== end-to-end suites =="
+	E2E_OUT="$OUT/e2e.csv"
+	printf 'label,elapsed,user,sys,maxrss_kb\n' > "$E2E_OUT"
+	e2e() {
+		local label=$1
+		shift
+		/usr/bin/time -f "$label,%e,%U,%S,%M" -a -o "$E2E_OUT" "$@" ||
+			echo "$label,FAIL" >> "$E2E_OUT"
+	}
+	SRC=/home/runner/work/ci-os/ci-os
+	tar -C "$SRC" -cf /tmp/e2e-src.tar experiments/bench
+	run_suite() { # base label
+		local base=$1 label=$2
+		rm -rf "$base"
+		mkdir -p "$base"
+		e2e "$label-git-clone" git clone -q "file://$SRC" "$base/repo"
+		e2e "$label-git-status" sh -c "cd '$base/repo' && git status --porcelain >/dev/null"
+		mkdir -p "$base/tar"
+		e2e "$label-tar-extract" tar -xf /tmp/e2e-src.tar -C "$base/tar"
+		mkdir -p "$base/npm"
+		printf '{"name":"x","version":"1.0.0","dependencies":{"typescript":"^5","lodash":"^4"}}' > "$base/npm/package.json"
+		e2e "$label-npm-install" sh -c "cd '$base/npm' && npm install --no-audit --no-fund"
+		if command -v pnpm >/dev/null; then
+			e2e "$label-pnpm-install" sh -c "cd '$base/npm' && rm -rf node_modules && pnpm install --ignore-scripts"
+		fi
+		e2e "$label-cargo-new" sh -c "cd '$base' && cargo new -q app --vcs none"
+		e2e "$label-cargo-build" sh -c "cd '$base/app' && cargo build"
+		e2e "$label-agent-grep" sh -c "rg -l 'fn ' '$base/repo' >/dev/null"
+		e2e "$label-agent-read" sh -c "rg --files '$base/repo' | head -2000 | xargs -r cat >/dev/null"
+		e2e "$label-agent-edit" sh -c "for f in \$(rg --files '$base/repo/experiments/bench' | head -10); do echo '# e2e' >> \"\$f\"; done"
+	}
+	run_suite "$MNT/e2e" kfs
+	run_suite /tmp/e2e-ext4 ext4
+	cat "$E2E_OUT"
 fi
 
 umount "$MNT"
