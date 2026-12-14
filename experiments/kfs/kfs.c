@@ -1104,6 +1104,7 @@ static int kfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	atomic64_set(&sbi->next_ino, 1);
 	sb->s_fs_info = sbi;
 
+	pr_info("kfs: mount source=%s\n", fc->source ? fc->source : "(null)");
 	if (!fc->source) {
 		err = -EINVAL;
 		goto err_sbi;
@@ -1112,6 +1113,7 @@ static int kfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	if (IS_ERR(sbi->backing)) {
 		err = PTR_ERR(sbi->backing);
 		sbi->backing = NULL;
+		pr_err("kfs: cannot open backing file: %d\n", err);
 		goto err_sbi;
 	}
 
@@ -1164,9 +1166,11 @@ static int kfs_fill_super(struct super_block *sb, struct fs_context *fc)
 		err = -ENOMEM;
 		goto err_file;
 	}
+	pr_info("kfs: mounted, tail=%llu\n", sbi->tail);
 	return 0;
 
 err_file:
+	pr_err("kfs: mount failed: %d\n", err);
 	filp_close(sbi->backing, NULL);
 	sbi->backing = NULL;
 err_sbi:
@@ -1199,7 +1203,10 @@ static struct file_system_type kfs_fs_type = {
 
 static int __init kfs_init(void)
 {
-	return register_filesystem(&kfs_fs_type);
+	int ret = register_filesystem(&kfs_fs_type);
+
+	pr_info("kfs: register_filesystem=%d\n", ret);
+	return ret;
 }
 
 static void __exit kfs_exit(void)
