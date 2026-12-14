@@ -28,6 +28,7 @@
  *   - no space reclamation until unmount
  */
 #include <linux/atomic.h>
+#include <linux/buffer_head.h>
 #include <linux/cred.h>
 #include <linux/dcache.h>
 #include <linux/err.h>
