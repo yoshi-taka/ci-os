@@ -1,0 +1,54 @@
+name: feasibility
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "experiments/feasibility/**"
+      - ".github/workflows/feasibility.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: install probe dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            build-essential pkg-config kmod util-linux \
+            libfuse3-dev fuse3 fio strace \
+            linux-tools-common linux-tools-generic || true
+          # deliberately try the exact headers; failure is recorded by the probe
+          sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
+
+      - name: record runner environment
+        run: |
+          echo "arch=${{ matrix.arch }}" >> "$GITHUB_STEP_SUMMARY"
+          uname -a >> "$GITHUB_STEP_SUMMARY"
+          nproc >> "$GITHUB_STEP_SUMMARY"
+
+      - name: run probe
+        run: bash experiments/feasibility/probe.sh "probe-${{ matrix.arch }}.log" || true
+
+      - name: upload probe log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: feasibility-probe-${{ matrix.arch }}
+          path: probe-*.log
+          if-no-files-found: warn
+          retention-days: 30

@@ -1,0 +1,68 @@
+name: workloads
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "workload mode"
+        required: false
+        default: all
+        type: choice
+        options: [all, git, npm, pnpm, cargo, tar, agent, clone, churn]
+  push:
+    paths:
+      - "experiments/bench/**"
+      - ".github/workflows/workloads.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: install tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq strace zstd ripgrep time jq
+          corepack enable || true
+
+      - name: build microbenchmark
+        run: |
+          cc -O2 -pthread -o experiments/bench/meta_bench experiments/bench/meta_bench.c
+
+      - name: metadata microbenchmark (ext4 workspace)
+        run: |
+          mkdir -p results
+          for t in 1 4 8; do
+            ./experiments/bench/meta_bench -n 50000 -t "$t" -d "$RUNNER_WORKSPACE/mb-$t" --layout tree \
+              | tee -a results/meta_bench.csv
+            rm -rf "$RUNNER_WORKSPACE/mb-$t"
+          done
+          ./experiments/bench/meta_bench -n 100000 -t 1 -d "$RUNNER_WORKSPACE/mb-flat" --layout flat \
+            | tee -a results/meta_bench.csv
+          rm -rf "$RUNNER_WORKSPACE/mb-flat"
+
+      - name: workloads
+        run: |
+          bash experiments/bench/workloads.sh "${{ inputs.mode || 'all' }}" results/workloads || true
+
+      - name: runner context
+        if: always()
+        run: |
+          { uname -a; nproc; free -h; df -h; lsblk -d -o NAME,ROTA,SIZE,MODEL; } > results/runner-context.txt
+
+      - name: upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: workload-results
+          path: results/
+          retention-days: 30

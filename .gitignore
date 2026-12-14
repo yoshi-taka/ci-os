@@ -1,0 +1,10 @@
+probe-*.log
+results/
+.work/
+*.o
+*.ko
+*.mod
+*.mod.c
+Module.symvers
+modules.order
+__pycache__/
