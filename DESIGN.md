@@ -201,6 +201,10 @@ C4を発展させ、次の3層で構成する。名称は暫定で **CI-OS FS**�
 - 読み取り: RCU相当のエポック＋不変レコード。
 - 書き込み: per-CPUログ（ロックなし）、索引はハッシュバケット単位のspinlock。
 - ファイルデータ: VFSの`i_rwsem`を踏襲し、POSIXのread/write意味論を守る。
+- **VFS自体の直列化**（`research/scratch/vfs-scaling.md`）: create/unlink/rename は
+  per-directory `i_rwsem` 排他、`inode_hash_lock` と `rename_lock` はグローバル。
+  FS内部をどれだけ工夫しても、per-file の VFS パスを通る限りこのコストは残る。
+  これが C9（Dual-Interface）で bulk 操作を VFS の外に出す動機になる。
 
 ### 5.5 メモリ
 - インデックスは1エントリ32B。100万ファイルで~32MB（負荷率0.7なら45MB）。

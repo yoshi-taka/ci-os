@@ -32,10 +32,31 @@
 - tmpfs でも 1t→4t で約1.8倍遅くなる。VFS/CPU側の共有要因は残る。
 - shared の第1回データはハーネスバグで無効（修正済み）。
 
+**文献からの示唆** `[F]`（詳細 `research/scratch/vfs-scaling.md`）
+- VFSの変更パス自体が直列化点: create/unlink/rename は directory の `i_rwsem` を排他取得。
+  `inode_hash_lock` はグローバル、`rename_lock` はグローバルseqlock、
+  クロスディレクトリrenameは per-superblock `s_vfs_rename_mutex`。
+- ext4の競合点は2つ: jbd2 の commit/checkpoint（FAST'18の再設計で ext4比 2.2倍）と、
+  block-group の inode/block 割り当て（2017のパッチで create 79–81 K → 691–814 K/s）。
+- ScaleFS は 80コアで ext4 比 ~40倍（ext4はRAM diskで ≤13倍）、Commuter の競合なし 99.2%。
+- tmpfsも万能ではない: FxMark では shared-directory create が4コアで頭打ち
+  （superblockのinode-list lock）。
+- FUSE のメタデータコスト: 最悪スループット −83.1%、create レイテンシ +604%、
+  1操作あたり CPU cycles 1.2–10倍。
+- 訂正: SpanFS は ATC'15、FlatFS は ATC'22（FAST'18ではない）。
+
+**R** の解釈の更新:
+- private directory でも 4t で平均が約4倍になるため、per-directory lock だけでは説明できない `[M]`。
+- しかし **別 mount でも速度が変わらない** ため、ext4 の superblock 直列化も主因ではない `[M]`。
+- 残る共通要因は **VFSグローバルロック（inode hash / rename）＋汎用 inode/dentry＋CPU/メモリ**。
+  tmpfs も 1t→4t で約1.8倍遅くなる事実と整合する。
+- これは C9 Dual-Interface（VFSを迂回するbulk経路）の動機を強くする。
+
 **F**
 - no-journal が journal とほぼ同じ、かつ cross-mount が same-mount とほぼ同じなら、
   ext4 のジャーナル仮説は棄却。VFS/CPU/メモリ帯域を疑う。→ **一部該当**。
 - tmpfs が ext4 より遅ければ、ディスクではなくソフトウェアスタックが支配。→ 該当せず（tmpfsが速い）。
+- 共有ディレクトリの readdir が private と同等なら、directory lock 仮説は棄却。→ 3–4倍悪化で支持。
 
 **N**
 - FUSE最小実装（in-memory namespace）で同じベンチ。
