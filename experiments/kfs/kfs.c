@@ -979,14 +979,11 @@ static ssize_t kfs_read_iter(struct kiocb *iocb, struct iov_iter *to)
 				break;
 			}
 			copied = copy_to_iter(buf, r, to);
-			done += r - copied;
-			pos += r - copied;
-			left -= r - copied;
-			if (copied) {
-				pr_err("kfs: copy stopped ino=%llu r=%zd copied=%zu left=%zu\n",
-				       n->ino, r, copied, left);
+			done += copied;
+			pos += copied;
+			left -= copied;
+			if (copied < (size_t)r)
 				break;
-			}
 		} else {
 			u64 next = n->size;
 			list_for_each_entry(it, &n->extents, list) {
@@ -996,10 +993,10 @@ static ssize_t kfs_read_iter(struct kiocb *iocb, struct iov_iter *to)
 			chunk = min_t(u64, left, next - (u64)pos);
 			memset(buf, 0, chunk);
 			copied = copy_to_iter(buf, chunk, to);
-			done += chunk - copied;
-			pos += chunk - copied;
-			left -= chunk - copied;
-			if (copied)
+			done += copied;
+			pos += copied;
+			left -= copied;
+			if (copied < chunk)
 				break;
 		}
 	}
