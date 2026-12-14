@@ -678,13 +678,13 @@ static int kfs_mknod_common(struct inode *dir, struct dentry *dentry,
 	return 0;
 }
 
-static int kfs_create(const struct mnt_idmap *idmap, struct inode *dir,
+static int kfs_create(struct mnt_idmap *idmap, struct inode *dir,
 		      struct dentry *dentry, umode_t mode, bool excl)
 {
 	return kfs_mknod_common(dir, dentry, mode | S_IFREG);
 }
 
-static struct dentry *kfs_mkdir(const struct mnt_idmap *idmap, struct inode *dir,
+static struct dentry *kfs_mkdir(struct mnt_idmap *idmap, struct inode *dir,
 			       struct dentry *dentry, umode_t mode)
 {
 	return ERR_PTR(kfs_mknod_common(dir, dentry, mode | S_IFDIR));
@@ -744,7 +744,7 @@ static int kfs_rmdir(struct inode *dir, struct dentry *dentry)
 	return simple_rmdir(dir, dentry);
 }
 
-static int kfs_rename(const struct mnt_idmap *idmap, struct inode *old_dir,
+static int kfs_rename(struct mnt_idmap *idmap, struct inode *old_dir,
 		      struct dentry *old_dentry, struct inode *new_dir,
 		      struct dentry *new_dentry, unsigned int flags)
 {
@@ -819,7 +819,7 @@ static int kfs_rename(const struct mnt_idmap *idmap, struct inode *old_dir,
 			     flags);
 }
 
-static int kfs_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
+static int kfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
 		       struct iattr *attr)
 {
 	struct inode *inode = d_inode(dentry);
