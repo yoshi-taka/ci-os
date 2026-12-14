@@ -303,6 +303,8 @@ L2→L3 は永続化、L3→L4 は追加意味論。各段の差を `BENCHMARKS.
 - したがって **per-op最適化の上限は約2倍**（ext4→tmpfs）。桁の改善は操作の削除から。
 - engine の4スレッドは単一Mutexで崩壊（平均10倍、p99 12 µs）。並行設計が支配的。
 - 初回FUSE結果はマウント失敗で無効だった。マウント検証を追加し、上記は修正版。
+- **Level 3（disk-backed kernel FS）**: `experiments/kfs` を実装。メタデータは ext4 同等以上、
+  read はほぼ同等、索引 4.4 MB、store 105 MB（BENCHMARKS §10.10）。mmap と GC は未実装。
 
 ## 10. 実装言語の方針（2026-12-15）
 
