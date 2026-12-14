@@ -32,6 +32,20 @@ rc=$?
 	echo "exit=$rc"
 } >> "$OUT/$LABEL.time"
 
+{
+	echo "# memory.max"
+	cat "$CG/memory.max" 2>/dev/null
+	echo "# memory.stat"
+	cat "$CG/memory.stat" 2>/dev/null
+	echo "# memory.events"
+	cat "$CG/memory.events" 2>/dev/null
+	echo "# root memory.current"
+	cat /sys/fs/cgroup/memory.current 2>/dev/null
+	echo "# meminfo"
+	grep -E 'MemTotal|MemFree|MemAvailable|Cached|Dirty|Writeback|Slab|SReclaimable|SUnreclaim' /proc/meminfo
+} > "$OUT/$LABEL.mem" 2>&1
+dmesg | tail -30 > "$OUT/$LABEL.dmesg" 2>/dev/null || true
+
 echo $$ > /sys/fs/cgroup/cgroup.procs 2>/dev/null || true
 rmdir "$CG" 2>/dev/null || true
 exit $rc

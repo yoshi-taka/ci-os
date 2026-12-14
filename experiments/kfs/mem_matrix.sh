@@ -17,21 +17,39 @@ truncate -s 4G "$IMG"
 insmod "$KO" log_mode=1 buf_kb=64 || exit 1
 mount -t kfs "$IMG" "$MNT" || { rmmod kfs; exit 1; }
 
-run_one() { # fs limit label n size dir
-	bash "$HERE/memrun.sh" "$2" "$1-$3-$2" "$OUT" -- \
-		"$BENCH" -n "$4" -t 4 -s "$5" -d "$6" --layout tree \
-		> "$OUT/$1-$3-$2.csv" 2>&1
-	rm -rf "$6"
+run_task() { # fs limit case n size rep
+	local fs=$1 lim=$2 case=$3 n=$4 sz=$5 rep=$6
+	local label="$fs-$case-${lim}-r$rep"
+	local dir
+
+	if [ "$fs" = kfs ]; then
+		dir="$MNT/m-$case-$lim-r$rep"
+	else
+		dir="/tmp/m-ext4-$case-$lim-r$rep"
+	fi
+	bash "$HERE/memrun.sh" "$lim" "$label" "$OUT" -- \
+		"$BENCH" -n "$n" -t 4 -s "$sz" -d "$dir" --layout tree \
+		> "$OUT/$label.csv" 2>&1
+	rm -rf "$dir"
 }
 
-for lim in 128M 256M 512M 1G; do
-	run_one kfs "$lim" 100k 25000 4096 "$MNT/m-100k-$lim"
-	run_one ext4 "$lim" 100k 25000 4096 "/tmp/m-ext4-100k-$lim"
+TASKS=$(mktemp)
+for rep in 1 2; do
+	for lim in 128M 256M 512M 1G; do
+		for fs in kfs ext4; do
+			echo "$fs $lim 100k 25000 4096 $rep" >> "$TASKS"
+		done
+	done
+	for fs in kfs ext4; do
+		echo "$fs 1G 1m 250000 64 $rep" >> "$TASKS"
+	done
 done
-for lim in 512M 1G; do
-	run_one kfs "$lim" 1m 250000 64 "$MNT/m-1m-$lim"
-	run_one ext4 "$lim" 1m 250000 64 "/tmp/m-ext4-1m-$lim"
-done
+# randomize order within this runner, fixed seed for reproducibility
+shuf --random-source=<(yes 20261215) "$TASKS" > "$OUT/order.txt"
+while read -r fs lim case n sz rep; do
+	run_task "$fs" "$lim" "$case" "$n" "$sz" "$rep"
+done < "$OUT/order.txt"
+rm -f "$TASKS"
 
 umount "$MNT"
 rmmod kfs

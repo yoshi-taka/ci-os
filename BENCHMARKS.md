@@ -482,7 +482,11 @@ meta_bench `-t 4 -s 4096`（100 K files）または `-s 64`（1 M files）。単
 | 1 M | 1 G | **OOM (SIGKILL, 29.9 s)** | **41.51** | 212.72 | **68.37** |
 
 **観察**
-- 完了した全条件で **kfs が ext4 より速い**（1.2–6.3倍）。100 K の低予算で差が最大。
+- 完了した比較ではおおむね kfs が速いが、**全条件ではない**: 倍率は 0.42–14.39倍。
+  x64 100 K / 1 GiB では **ext4 が 2.4倍速い**（kfs 2.87 s vs ext4 1.20 s）。
+  arm64 100 K / 512 MiB は 14.39倍（14.39 s / 1.00 s）。
+  ただし各条件1回であり、x64 1 GiB（2.87 s）が 512 MiB（0.84 s）より遅い等、
+  同一構成内のばらつきが大きい。**倍率は再現まで暫定**。
 - 1 M nodes / 1 GiB で x64 の ext4 は OOM kill。kfs は 41.5 s で完走。arm64 でも kfs が 3.1倍速い。
 - ピークメモリはほぼ全runで上限に張り付く（両者ともpage cacheが予算を埋める）。
   したがって「メモリ効率」はピーク値ではなく、**同一予算での完走時間とOOM境界**で評価する。
@@ -493,8 +497,17 @@ meta_bench `-t 4 -s 4096`（100 K files）または `-s 64`（1 M files）。単
   両者に共通で支配的だから `[H]`。128 M 予算 × 1 M nodes は未検証（OOM の可能性）。
 - kfs は 4 GiB image に backing するため、page cache は ext4 と同じ仮想ディスク上。
 
-**限界**: 各条件1回。meta_benchはCI全体ではない。ext4 は root disk、kfs はその上の backing file。
-cgroup の peak は上限値に飽和するため、内訳は slab と索引から別途推定する必要がある。
+**計上の注意（未検証を含む）**
+- `memory.max` は cgroup に課金された page cache、anon、slab（CONFIG_MEMCG）、kernel stack を制限する。
+  kfs の索引確保は**確保したプロセスの memcg** に課金される。write buffer は mount 時に
+  確保されるため per-run cgroup の外（64 KiB、小さいが厳密には非等価）。
+  mount 時の root inode/dentry も外。benchmark 中に作られる inode/dentry/slab は内側。
+- writeback worker はカーネルスレッドで cgroup 外だが、書き戻すページの課金は dirty にした
+  cgroup に残る。worker の stack/IO context は外側。
+- したがって「実質的な予算の等価性」は近似であり、`memory.stat` と cgroup 外メモリを
+  記録して検証する必要がある（次回: 順序ランダム化＋複数回＋stat取得）。
+
+
 
 
 
