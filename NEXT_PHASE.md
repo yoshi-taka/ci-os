@@ -292,9 +292,10 @@ L2→L3 は永続化、L3→L4 は追加意味論。各段の差を `BENCHMARKS.
 **R（2026-12-15, x86_64 AWS / arm64 Azure `[M]`、詳細 BENCHMARKS §10.7）**
 - direct engine は 0.04–0.2 µs。カーネル経路（ext4/tmpfs/ramfs）は 0.8–10 µs。
 - カーネル内メモリFSがカーネル経路の上限: tmpfs/ramfs create 2–5 µs、ext4 は約2倍。
+- **FUSE Null FS でも stat 12–15 µs**で ext4 の 8–13倍遅い。FUSEはメタデータ本経路に不可。
 - したがって **per-op最適化の上限は約2倍**（ext4→tmpfs）。桁の改善は操作の削除から。
 - engine の4スレッドは単一Mutexで崩壊（平均10倍、p99 12 µs）。並行設計が支配的。
-- FUSE Null/MemFs は初回マウント失敗で無効。修正版を実行中（マウント検証付き）。
+- 初回FUSE結果はマウント失敗で無効だった。マウント検証を追加し、上記は修正版。
 
 ## 10. 実装言語の方針（2026-12-15）
 
