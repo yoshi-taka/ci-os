@@ -305,6 +305,11 @@ L2→L3 は永続化、L3→L4 は追加意味論。各段の差を `BENCHMARKS.
 - 初回FUSE結果はマウント失敗で無効だった。マウント検証を追加し、上記は修正版。
 - **Level 3（disk-backed kernel FS）**: `experiments/kfs` を実装。メタデータは ext4 同等以上、
   read はほぼ同等、索引 4.4 MB、store 105 MB（BENCHMARKS §10.10）。mmap と GC は未実装。
+- **Level 4（部分）**: mmap（page cache経由の読み書き）、hardlink、symlink、rename、truncate、
+  open-unlink を実装・検証。xattr、POSIX locks、ACL は未実装。
+- **End-to-end**: git / tar / npm / pnpm / cargo / agent探索が kfs 上で成功。
+  残差は書き込み系（arm64 の cargo が最大28倍、npm 7.7倍）。ボトルネックは backing file への
+  同期書き込みで、P1（バッチ予約・per-shard segment）の根拠になる（BENCHMARKS §10.11）。
 
 ## 10. 実装言語の方針（2026-12-15）
 
