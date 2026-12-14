@@ -690,17 +690,7 @@ static struct dentry *kfs_lookup(struct inode *dir, struct dentry *dentry,
 
 	if (IS_ERR(inode))
 		return ERR_CAST(inode);
-	/*
-	 * simple_unlink() later calls d_make_discardable(), which requires
-	 * DCACHE_PERSISTENT. Every positive dentry must therefore hold the
-	 * persistent reference, including dentries created by lookup.
-	 */
-	if (inode) {
-		d_make_persistent(dentry, inode);
-		return NULL;
-	}
-	d_add(dentry, NULL);
-	return NULL;
+	return d_splice_alias(inode, dentry);
 }
 
 static int kfs_mknod_common(struct inode *dir, struct dentry *dentry,
@@ -743,7 +733,7 @@ static int kfs_mknod_common(struct inode *dir, struct dentry *dentry,
 		return err;
 	}
 
-	d_make_persistent(dentry, inode);
+	d_instantiate(dentry, inode);
 	if (S_ISDIR(mode))
 		inc_nlink(dir);
 	return 0;
@@ -783,7 +773,8 @@ static int kfs_unlink(struct inode *dir, struct dentry *dentry)
 
 	kfs_log(sbi, KFS_REC_UNLINK, n->ino, dir->i_ino, 0, 0, 0, 0, name,
 		len, NULL, 0);
-	return simple_unlink(dir, dentry);
+	__simple_unlink(dir, dentry);
+	return 0;
 }
 
 static int kfs_rmdir(struct inode *dir, struct dentry *dentry)
@@ -812,7 +803,8 @@ static int kfs_rmdir(struct inode *dir, struct dentry *dentry)
 
 	kfs_log(sbi, KFS_REC_RMDIR, n->ino, dir->i_ino, 0, 0, 0, S_IFDIR,
 		name, len, NULL, 0);
-	return simple_rmdir(dir, dentry);
+	__simple_rmdir(dir, dentry);
+	return 0;
 }
 
 static int kfs_rename(struct mnt_idmap *idmap, struct inode *old_dir,
@@ -834,6 +826,8 @@ static int kfs_rename(struct mnt_idmap *idmap, struct inode *old_dir,
 
 	if (flags & ~(unsigned int)RENAME_NOREPLACE)
 		return -EINVAL;
+	if (!simple_empty(new_dentry))
+		return -ENOTEMPTY;
 	if (target) {
 		if (flags & RENAME_NOREPLACE)
 			return -EEXIST;
@@ -886,8 +880,21 @@ static int kfs_rename(struct mnt_idmap *idmap, struct inode *old_dir,
 
 	kfs_log(sbi, KFS_REC_RENAME, moved->ino, old_dir->i_ino, new_dir->i_ino,
 		0, 0, 0, oname, olen, nname, nlen);
-	return simple_rename(idmap, old_dir, old_dentry, new_dir, new_dentry,
-			     flags);
+	/* mirror simple_rename()'s link bookkeeping, without dentry ops */
+	(void)idmap;
+	if (target) {
+		struct inode *ti = d_inode(new_dentry);
+		drop_nlink(ti);
+		if (moved_is_dir) {
+			drop_nlink(ti);
+			drop_nlink(old_dir);
+		}
+	} else if (moved_is_dir) {
+		drop_nlink(old_dir);
+		inc_nlink(new_dir);
+	}
+	simple_rename_timestamp(old_dir, old_dentry, new_dir, new_dentry);
+	return 0;
 }
 
 static int kfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
