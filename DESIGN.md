@@ -84,6 +84,36 @@ R9は重要: **GH-hostedではJob間のメモリ共有ができない**。共有
 - 実測されたrunner disk（4K random 3–10 K IOPS）では、1ファイル1 I/Oの設計は
   1万ファイルで数秒かかる。**パッキングとdedupは「最適化」ではなく前提条件** `[V]`。
 
+### 3.1 実測パラメータによるコストモデル
+
+パラメータ（`WORKLOADS.md` の `[V]`/`[M]` から）:
+- シーケンシャル ~209 MB/s → 約 4.8 ns/B
+- 4K random read ~9.4 K IOPS → 約 106 µs/I/O、write ~3.3 K IOPS → 約 303 µs/I/O
+- syscall ~0.1–1 µs、ext4のメタデータ操作 ~1–5 µs `[H]`
+
+モデル:
+```
+T_materialize ≈ N_f·c_meta + max(B_written/seq_bw, N_io/IOPS)
+T_restore     ≈ C_net/network + B_expanded/seq_bw + N_f·c_create
+T_status      ≈ N_f·c_stat
+T_teardown    ≈ N_f·c_unlink        (FSが空間を所有しない場合)
+```
+
+代表例:
+
+| ケース | 支配項 | 概算 | 含意 |
+|---|---|---|---|
+| npm: 84 K files / 1.4 GB 書込 | バイト数 | 1.4 GB × 4.8 ns = **6.7 s** | writebackが効けば帯域律速 |
+| 同、1 file = 1 random write の最悪 | IOPS | 84 K / 3.3 K = **25 s** | 合体・パッキングが必須 `[H]` |
+| cache restore: 1.6 GB / 84 K files | バイト数 | 7.7 s（実測 untar ~9 sと一致） | 書く量を減らす（dedup/圧縮）のが直接効く |
+| git checkout: 2 GB / 95 K files | バイト数 | ~9.6 s + metadata | CASからのreflink/hardlinkでほぼ0にできる |
+| `git status`: 500 K files | per-op | 500 K × 1 µs = 0.5 s（warm） | 索引とinodeのコンパクトさが効く |
+| teardown: 500 K files | per-file | 数百ms–数s | FSが空間を所有すればO(1) |
+
+**含意**: セットアップは「書き込んだバイト数」に律速されやすく、共有・重複排除・圧縮の効果が大きい。
+純粋なメタデータ走査はper-opコストが効く。teardownは空間所有がある場合のみO(1)。
+優先順位は (1) 共有/重複排除、(2) メタデータ索引、(3) 世代ライフサイクル（永続環境）。
+
 ---
 
 ## 4. 候補アーキテクチャ
