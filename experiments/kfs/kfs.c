@@ -537,12 +537,14 @@ static int kfs_apply_record(struct kfs_sb_info *sbi, struct kfs_rec *rec,
 	return err;
 }
 
-static int kfs_replay(struct kfs_sb_info *sbi, u64 start, u64 end)
+static int kfs_replay(struct kfs_sb_info *sbi, u64 start, u64 end,
+		      u64 *valid_end)
 {
 	struct kfs_reader r;
 	struct kfs_rec rec;
 	int err = 0;
 
+	*valid_end = start;
 	r.f = sbi->backing;
 	r.pos = start;
 	r.cap = 64 * 1024;
@@ -578,12 +580,18 @@ static int kfs_replay(struct kfs_sb_info *sbi, u64 start, u64 end)
 				break;
 		}
 		/* write units carry their data inline; skip it before applying */
-		if (le16_to_cpu(rec.type) == KFS_REC_WRITE &&
-		    kfs_rd_skip(&r, le64_to_cpu(rec.len)))
-			break;
+		if (le16_to_cpu(rec.type) == KFS_REC_WRITE) {
+			u64 payload =
+				ALIGN(KFS_REC_HDR + le64_to_cpu(rec.len),
+				      KFS_ALIGN) - KFS_REC_HDR;
+			if (kfs_rd_skip(&r, payload))
+				break;
+		}
 		err = kfs_apply_record(sbi, &rec, name);
 		if (err)
 			break;
+		/* logical end of the last fully valid record */
+		*valid_end = r.pos - (u64)(r.len - r.off);
 	}
 	kfree(r.buf);
 	return err;
@@ -1225,10 +1233,12 @@ static int kfs_fill_super(struct super_block *sb, struct fs_context *fc)
 		if (err)
 			goto err_file;
 	} else {
-		sbi->tail = ALIGN(size, KFS_ALIGN);
-		err = kfs_replay(sbi, sizeof(ds), size);
+		u64 valid = sizeof(ds);
+
+		err = kfs_replay(sbi, sizeof(ds), size, &valid);
 		if (err)
 			goto err_file;
+		sbi->tail = ALIGN(valid, KFS_ALIGN);
 		if (!kfs_node_find(sbi, le64_to_cpu(ds.root_ino))) {
 			err = -EIO;
 			goto err_file;
