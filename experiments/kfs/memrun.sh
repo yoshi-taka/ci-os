@@ -24,6 +24,16 @@ if ! echo $$ > "$CG/cgroup.procs" 2>/dev/null; then
 	exit 2
 fi
 
+snapshot() {
+	echo "# $1 pressure"
+	cat /proc/pressure/memory /proc/pressure/io /proc/pressure/cpu 2>/dev/null
+	echo "# $1 vmstat"
+	cat /proc/vmstat 2>/dev/null
+	echo "# $1 diskstats"
+	cat /proc/diskstats 2>/dev/null
+}
+snapshot before > "$OUT/$LABEL.snap" 2>&1
+
 /usr/bin/time -f "$LABEL,%e,%U,%S,%M" -o "$OUT/$LABEL.time" "$@"
 rc=$?
 {
@@ -31,6 +41,8 @@ rc=$?
 	echo "oom_kill=$(awk '/^oom_kill /{print $2}' "$CG/memory.events" 2>/dev/null || echo 0)"
 	echo "exit=$rc"
 } >> "$OUT/$LABEL.time"
+
+snapshot after >> "$OUT/$LABEL.snap" 2>&1
 
 {
 	echo "# memory.max"

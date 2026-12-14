@@ -98,6 +98,9 @@ if [ "${E2E:-0}" = 1 ]; then
 		if command -v pnpm >/dev/null; then
 			e2e "$label-pnpm-install" sh -c "cd '$base/npm' && rm -rf node_modules && pnpm install --ignore-scripts"
 		fi
+		e2e "$label-cache-extract" sh -c "tar -C '$base/npm' -cf /tmp/e2e-nm.tar node_modules && mkdir -p '$base/cache' && tar -xf /tmp/e2e-nm.tar -C '$base/cache'"
+		e2e "$label-agent-parallel" sh -c "for i in 1 2 3 4; do rg -l 'fn ' '$base/repo' >/dev/null & done; wait"
+		e2e "$label-churn" sh -c "mkdir -p '$base/churn' && for i in \$(seq 1 5000); do echo x > '$base/churn/f\$i'; done && rm -rf '$base/churn'"
 		e2e "$label-cargo-new" sh -c "cd '$base' && cargo new -q app --vcs none"
 		e2e "$label-cargo-build" sh -c "cd '$base/app' && cargo build"
 		e2e "$label-agent-grep" sh -c "rg -l 'fn ' '$base/repo' >/dev/null"

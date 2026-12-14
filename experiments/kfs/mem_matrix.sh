@@ -24,6 +24,10 @@ run_task() { # fs limit case n size rep
 
 	if [ "$fs" = kfs ]; then
 		dir="$MNT/m-$case-$lim-r$rep"
+		if ! findmnt -q -T "$MNT"; then
+			echo "$label: mount missing, remounting" >> "$OUT/mount-events.txt"
+			mount -t kfs "$IMG" "$MNT" || echo "$label: remount failed" >> "$OUT/mount-events.txt"
+		fi
 	else
 		dir="/tmp/m-ext4-$case-$lim-r$rep"
 	fi
@@ -34,8 +38,15 @@ run_task() { # fs limit case n size rep
 }
 
 TASKS=$(mktemp)
+for rep in 1 2 3; do
+	for lim in 128M 256M 512M; do
+		for fs in kfs ext4; do
+			echo "$fs $lim 100k 25000 4096 $rep" >> "$TASKS"
+		done
+	done
+done
 for rep in 1 2; do
-	for lim in 128M 256M 512M 1G; do
+	for lim in 1G; do
 		for fs in kfs ext4; do
 			echo "$fs $lim 100k 25000 4096 $rep" >> "$TASKS"
 		done
