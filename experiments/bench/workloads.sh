@@ -19,10 +19,10 @@ summary() { # name exit
 	local name=$1 rc=$2
 	local t="$OUT/$name.time"
 	local elapsed rss inb outb
-	elapsed=$(awk -F: '/Elapsed \(wall clock\)/{gsub(/^ +/,"",$2); print $2}' "$t" 2>/dev/null | head -1)
-	rss=$(awk -F: '/Maximum resident/{gsub(/^ +/,"",$2); print $2}' "$t" 2>/dev/null | head -1)
-	inb=$(awk -F: '/File system inputs/{gsub(/^ +/,"",$2); print $2}' "$t" 2>/dev/null | head -1)
-	outb=$(awk -F: '/File system outputs/{gsub(/^ +/,"",$2); print $2}' "$t" 2>/dev/null | head -1)
+	elapsed=$(grep 'Elapsed (wall clock)' "$t" 2>/dev/null | sed 's/.*): //' | head -1)
+	rss=$(awk -F': ' '/Maximum resident/{print $2}' "$t" 2>/dev/null | head -1)
+	inb=$(awk -F': ' '/File system inputs/{print $2}' "$t" 2>/dev/null | head -1)
+	outb=$(awk -F': ' '/File system outputs/{print $2}' "$t" 2>/dev/null | head -1)
 	printf '%s,%s,%s,%s,%s,%s\n' "$name" "$rc" "$elapsed" "$rss" "$inb" "$outb" >> "$OUT/summary.csv"
 }
 
@@ -98,7 +98,14 @@ npm_workload() {
   "dependencies": {
     "typescript": "^5",
     "lodash": "^4",
-    "esbuild": "^0.25"
+    "esbuild": "^0.25",
+    "express": "^4",
+    "react": "^18",
+    "react-dom": "^18",
+    "eslint": "^9",
+    "prettier": "^3",
+    "vite": "^6",
+    "@types/node": "^22"
   }
 }
 JSON
@@ -118,8 +125,8 @@ pnpm_workload() {
 {"name":"ci-os-pnpm-probe","version":"1.0.0","private":true,
  "dependencies":{"typescript":"^5","lodash":"^4"}}
 JSON
-	timeit pnpm-install-cold sh -c "cd '$w' && pnpm install --store-dir '$store'"
-	timeit pnpm-install-warm sh -c "cd '$w' && rm -rf node_modules && pnpm install --store-dir '$store'"
+	timeit pnpm-install-cold sh -c "cd '$w' && pnpm install --ignore-scripts --store-dir '$store'"
+	timeit pnpm-install-warm sh -c "cd '$w' && rm -rf node_modules && pnpm install --ignore-scripts --store-dir '$store'"
 	analyze pnpm "$w"
 }
 

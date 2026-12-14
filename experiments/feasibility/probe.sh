@@ -193,7 +193,7 @@ if command -v fio >/dev/null; then
     set -- $spec
     note "fio rw=$1 bs=$2 iodepth=$3"
     cmd fio --name="$1" --filename="$FIO" --size=256m --bs="$2" --iodepth="$3" --numjobs=2 \
-        --rw="$1" --direct=1 --runtime=5 --time_based --group_reporting --unlink=1
+        --ioengine=libaio --rw="$1" --direct=1 --runtime=5 --time_based --group_reporting --unlink=1
   done
 else
   note "fio not installed"
