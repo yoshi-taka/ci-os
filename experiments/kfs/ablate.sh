@@ -75,6 +75,7 @@ run_cfg() { # label mode kb
 }
 
 run_cfg direct 0 256
+run_cfg atomic-direct 4 64
 run_cfg buf-64K 1 64
 run_cfg buf-256K 1 256
 run_cfg buf-1M 1 1024

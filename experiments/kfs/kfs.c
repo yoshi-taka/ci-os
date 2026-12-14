@@ -143,6 +143,8 @@ struct kfs_sb_info {
 	size_t wbuf_cap;
 	size_t wbuf_used;
 	u64 wbuf_off;
+	atomic64_t tail_atomic; /* mode 4: lock-free offset reservation */
+	atomic64_t st_atomics;
 	atomic64_t st_wait_ns;
 	atomic64_t st_hold_ns;
 	atomic64_t st_kw_calls;
@@ -401,6 +403,17 @@ static int kfs_emit(struct kfs_sb_info *sbi, const void *a, size_t alen,
 	size_t total = ALIGN(alen + blen, KFS_ALIGN);
 	u64 t0 = ktime_get_ns();
 	int err = 0;
+
+	if (log_mode == 4) {
+		u64 off = (u64)atomic64_fetch_add((s64)total, &sbi->tail_atomic);
+
+		atomic64_inc(&sbi->st_atomics);
+		*off_out = off;
+		err = kfs_write_at(sbi, off, a, alen);
+		if (!err && b && blen)
+			err = kfs_write_at(sbi, off + alen, b, blen);
+		return err;
+	}
 
 	if (log_mode == 1) {
 		u64 h0;
@@ -1716,8 +1729,9 @@ static void kfs_put_super(struct super_block *sb)
 		kfs_flush_locked(sbi);
 		mutex_unlock(&sbi->wbuf_lock);
 	}
-	pr_info("kfs: stats mode=%d buf_kb=%u wait_ns=%lld hold_ns=%lld kw_calls=%lld kw_ns=%lld kw_bytes=%lld flush_calls=%lld flush_ns=%lld\n",
-		log_mode, buf_kb, atomic64_read(&sbi->st_wait_ns),
+	pr_info("kfs: stats mode=%d buf_kb=%u atomics=%lld wait_ns=%lld hold_ns=%lld kw_calls=%lld kw_ns=%lld kw_bytes=%lld flush_calls=%lld flush_ns=%lld\n",
+		log_mode, buf_kb, atomic64_read(&sbi->st_atomics),
+		atomic64_read(&sbi->st_wait_ns),
 		atomic64_read(&sbi->st_hold_ns), atomic64_read(&sbi->st_kw_calls),
 		atomic64_read(&sbi->st_kw_ns), atomic64_read(&sbi->st_kw_bytes),
 		atomic64_read(&sbi->st_flush_calls),
@@ -1870,6 +1884,7 @@ static int kfs_fill_super(struct super_block *sb, struct fs_context *fc)
 		}
 		sbi->wbuf_off = sbi->tail;
 	}
+	atomic64_set(&sbi->tail_atomic, sbi->tail);
 
 	root = kfs_iget(sb, 1);
 	if (IS_ERR(root)) {
