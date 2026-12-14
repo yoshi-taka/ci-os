@@ -68,6 +68,18 @@ kfs のwrite bufferが守っているのは「最終的なログが1本の連続
 end-to-endは mutex-64K より悪い。それでも「ロックをatomicに置き換えただけでは不十分」を
 定量的に示せる。double buffering はロック保持時間を減らすが共有状態は残る。
 
+**R（2026-12-15 `[M]`、BENCHMARKS §10.12）**
+- atomic-direct は buf-64K と e2e で同等（npm 0.64 vs 0.63、cargo 0.11 vs 0.11、x64）。
+  **mutex除去は e2e を改善しない**。ロック待ち ~110 ms は実行時間に現れない。
+- 公平な fresh-image 比較（meta-t4）: buf 0.22 < atomic 0.26 < direct 0.30 µs平均。
+  バッファの利得は 15–27%。
+- **交絡**: 構成順が固定で npm/cargo キャッシュを共有するため、e2e の構成間差は
+  「キャッシュ温熱」と「実装」が混ざる。次は順序ランダム化＋ウォームアップ＋複数回が必要。
+- 結論: L1 の排除は可能（atomic）だが、それだけでは目的を達成しない。
+  次は共有状態そのものを消す per-CPU segment（per-inode sequence と可視性を保つ）と、
+  backing file 分割による L7 の除去。
+
+
 計測: e2e時間（meta、npm、cargo）、unmount/flush時間、ロック待ち・保持、`kernel_write` 回数、
 atomic操作回数、PMUが取れる場合は共有キャッシュラインへの書き込み。
 
