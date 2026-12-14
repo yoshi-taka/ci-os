@@ -62,7 +62,9 @@ kfs のwrite bufferが守っているのは「最終的なログが1本の連続
 |---|---|---|
 | mutex-64K | 現行（単一バッファ＋mutex） | 64 KiB |
 | atomic-direct | offsetを `atomic64_fetch_add` で確保し、バッファなしで直接write | 0 |
-| double-32K×2 | 次段（I/Oをロック外に出すが、共有状態は残る） | 64 KiB |
+| double-32K×2 | 不採用。I/Oをロック外に出せるが共有状態は残る | 64 KiB |
+
+（double buffering は共有可変状態を消さないため、per-CPU segment を優先する。）
 
 予測 `[H]`: atomic-direct はロック待ちが0になるが、unitごとの `kernel_write` が増えるため
 end-to-endは mutex-64K より悪い。それでも「ロックをatomicに置き換えただけでは不十分」を
@@ -86,7 +88,7 @@ atomic操作回数、PMUが取れる場合は共有キャッシュラインへ�
 ## 6. 今後の順序
 
 1. atomic-direct の測定（今回）。
-2. double buffering（2×32K）。
-3. per-CPU segment（排他的所有権＋per-inode sequence＋replay並べ替え）。
-4. backing file の分割（L7の除去）。
-5. 各段で同一メモリ予算・同一容量の比較。
+2. **per-CPU segment**（排他的所有権＋per-inode sequence＋replay並べ替え）。
+   共有可変状態そのものを消す。double buffering は共有状態が残るため採用しない。
+3. backing file の分割（L7の除去）。
+4. 各段で同一メモリ予算・同一容量の比較。
