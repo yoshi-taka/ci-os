@@ -7,6 +7,7 @@
 set -u
 
 OUT="${1:-probe-$(uname -m).log}"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 exec > >(tee "$OUT") 2>&1
 
 WORK="$(mktemp -d)"
@@ -33,11 +34,19 @@ cmd uname -m
 cmd nproc
 cmd free -h
 cmd df -h /
+cmd df -i /
 cmd id
 cmd sudo -n true
 cmd cat /etc/os-release
+cmd cat /proc/cmdline
+cmd findmnt -no SOURCE,FSTYPE,OPTIONS /
+cmd getconf PAGESIZE
 note "GitHub env"
 env | grep -E '^(GITHUB_|RUNNER_|ImageOS|ImageVersion)' | sort
+note "cloud / DMI identity (same label can be AWS or Azure)"
+cmd cat /sys/class/dmi/id/sys_vendor
+cmd cat /sys/class/dmi/id/product_name
+cmd systemd-detect-virt
 
 section "1. kernel version and build config"
 cmd uname -r
@@ -47,14 +56,16 @@ cmd cat "/boot/config-$(uname -r)"
 note "lockdown / secure boot"
 cmd cat /sys/kernel/security/lockdown
 cmd ls /sys/firmware/efi
+cmd which mokutil
+cmd mokutil --sb-state
 cmd sudo dmesg | grep -i -E 'secure boot|lockdown|module verification' | tail -20
 
 section "2. headers and toolchain"
 cmd which make gcc clang ld pkg-config
 cmd gcc --version
 cmd apt-cache policy "linux-headers-$(uname -r)"
-cmd apt-cache search "^linux-headers" 
-cmd dpkg -l | grep -E 'linux-headers|linux-tools' 
+cmd sh -c 'apt-cache search "^linux-headers" | head -20'
+cmd dpkg -l | grep -E 'linux-headers|linux-tools'
 
 section "3. module loading (independent of building)"
 cmd lsmod
@@ -68,7 +79,7 @@ section "4. build and load a trivial module against available headers"
 KSRC="/lib/modules/$(uname -r)/build"
 if [ -d "$KSRC" ]; then
   note "building hello.ko against $KSRC"
-  cp -r "$(dirname "$0")/module" "$WORK/module" 2>/dev/null || cp -r "$OLDPWD/experiments/feasibility/module" "$WORK/module" 2>/dev/null
+  cp -r "$SCRIPT_DIR/module" "$WORK/module"
   if [ -d "$WORK/module" ]; then
     ( cd "$WORK/module" && cmd make )
     cmd modinfo "$WORK/module/hello.ko"
@@ -85,7 +96,7 @@ else
   GENERIC="$(ls -d /usr/src/linux-headers-* 2>/dev/null | head -1)"
   note "generic headers: ${GENERIC:-none}"
   if [ -n "$GENERIC" ]; then
-    cp -r "$OLDPWD/experiments/feasibility/module" "$WORK/module" 2>/dev/null
+    cp -r "$SCRIPT_DIR/module" "$WORK/module"
     ( cd "$WORK/module" && cmd make KDIR="$GENERIC" )
     [ -f "$WORK/module/hello.ko" ] && cmd sudo insmod "$WORK/module/hello.ko"
   fi
@@ -115,7 +126,7 @@ cmd which fusermount3 fusermount mount.fuse3
 cmd fusermount3 --version
 cmd pkg-config --modversion fuse3
 if pkg-config --exists fuse3; then
-  cp "$OLDPWD/experiments/feasibility/fuse_hello.c" "$WORK/" 2>/dev/null
+  cp "$SCRIPT_DIR/fuse_hello.c" "$WORK/"
   ( cd "$WORK" && cmd cc -O2 -o fuse_hello fuse_hello.c $(pkg-config --cflags --libs fuse3) )
   if [ -x "$WORK/fuse_hello" ]; then
     mkdir -p "$MNT"
@@ -144,13 +155,14 @@ cmd sudo umount "$WORK/b"
 cmd unshare -Ur true
 cmd unshare -Ur -m true
 cmd sh -c "unshare -Ur -m sh -c 'mount --bind $WORK/a $WORK/b && cat $WORK/b/f'"
-cmd sudo mount -t overlay overlay -o lowerdir="$WORK/lower",upperdir="$WORK/upper",workdir="$WORK/merged" "$WORK/merged"
+mkdir -p "$WORK/overlay-work"
+cmd sudo mount -t overlay overlay -o lowerdir="$WORK/lower",upperdir="$WORK/upper",workdir="$WORK/overlay-work" "$WORK/merged"
 cmd sudo umount "$WORK/merged" 2>/dev/null
 cmd mount --version
 
 section "8. io_uring"
 cmd cat /proc/sys/kernel/io_uring_disabled
-cp "$OLDPWD/experiments/feasibility/uring_probe.c" "$WORK/" 2>/dev/null
+cp "$SCRIPT_DIR/uring_probe.c" "$WORK/"
 ( cd "$WORK" && cmd cc -O2 -o uring_probe uring_probe.c && cmd ./uring_probe )
 
 section "9. perf / PMU"
@@ -159,7 +171,9 @@ cmd which perf
 cmd perf --version
 cmd perf stat -e cycles,instructions true
 cmd sudo perf stat -e cycles,instructions,cache-references,cache-misses,L1-dcache-load-misses,LLC-load-misses,dTLB-load-misses true
-cmd cat /proc/cpuinfo
+cmd ls /sys/bus/event_source/devices/
+cmd sh -c "grep -m1 -E 'model name|Hardware|Processor' /proc/cpuinfo"
+cmd sh -c "grep -m1 '^flags' /proc/cpuinfo | wc -w"
 
 section "10. KVM / virtualization"
 cmd ls -l /dev/kvm
@@ -171,6 +185,7 @@ section "11. disk characteristics"
 cmd lsblk -d -o NAME,ROTA,SIZE,MODEL,TRAN
 cmd cat /sys/block/*/queue/rotational
 cmd cat /sys/block/*/queue/scheduler
+cmd cat /sys/block/*/queue/read_ahead_kb
 cmd findmnt -T "$PWD"
 if command -v fio >/dev/null; then
   FIO="$WORK/fiofile"

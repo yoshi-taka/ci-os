@@ -21,6 +21,15 @@
 | R8 | POSIXの部分集合が必要 | `SEMANTICS.md` | [F] |
 | R9 | GitHub-hostedは1 Job = 1 VM。Job間のpage cache共有は不可能 | 実行モデル | [F] |
 | R10 | ネットワーク経由のキャッシュ復元はディスクより遅いことがある | CIキャッシュ | [H] |
+| R11 | runner disk は 14 GB、200–400 MB/s、4K random 4–10 K IOPS | WORKLOADS §1 | [V] |
+| R12 | 削除はFSが空間を所有しない限り O(files)（`rm -rf` がツリーを歩く） | worktree benchmark | [V] |
+| R13 | cache restore は 1:4.9 の書き込み膨張（展開＋小ファイル作成） | Depot | [V] |
+
+R9は重要: **GH-hostedではJob間のメモリ共有ができない**。共有の効果は
+「同一Job内の複数Workspace（テスト分割、Agent sandbox）」と「self-hosted/永続ワーカー」に限定される。
+一方、ディスク上のCAS重複排除とキャッシュ復元の短縮は全環境で効く。
+R11は「NVMeだから速い」という仮定を否定する: runnerの仮想ディスクはランダム4Kで
+数千IOPSしか出ない。小ファイルのパッキング・圧縮・重複排除の価値が高い。
 
 R9は重要: **GH-hostedではJob間のメモリ共有ができない**。共有の効果は
 「同一Job内の複数Workspace（テスト分割、Agent sandbox）」と「self-hosted/永続ワーカー」に限定される。
@@ -72,6 +81,8 @@ R9は重要: **GH-hostedではJob間のメモリ共有ができない**。共有
   これより1桁以上高い可能性がある[H]。
 - データはI/O回数が本質。小ファイルを連続配置して1 I/Oで複数読むことが最大のレバー。
 - Workspace操作は参照操作にすれば原理的に限りなく小さい。
+- 実測されたrunner disk（4K random 3–10 K IOPS）では、1ファイル1 I/Oの設計は
+  1万ファイルで数秒かかる。**パッキングとdedupは「最適化」ではなく前提条件** `[V]`。
 
 ---
 
@@ -166,7 +177,16 @@ C4を発展させ、次の3層で構成する。名称は暫定で **CI-OS FS**�
 ### 5.6 マウントモデル
 - **1 superblockに複数Workspace（サブツリー）**を置き、bind mountで隔離する。
   別マウントにするとinode/page cacheが共有されない（重要）。
+  根拠: OverlayFS のマウント間で page cache が共有されず、同一コンテナ3つでメモリが3倍になった実測 `[M]`。
 - コンテナにはbind mountで渡す。
+- runner root の ext4 は `nobarrier,data=writeback,commit=30` で耐久性が緩い `[F]`。
+  Ephemeral-first の本設計とは方向が一致するが、クラッシュ整合性の実験は自前イメージで行う。
+
+### 5.7 検証戦略（実行環境の制約を踏まえて）
+- 意味論とライフサイクル: **FUSE** プロトタイプ（速く作れる、正しさのテストベッド）。
+- カーネル実装の検証: **nested VM＋自前カーネル**（x64はKVMが使える場合あり、arm64はTCG）。
+  モジュールロードは headers/Secure Boot に依存するため補助経路とする `[F]`。
+- 性能の絶対値はrunner依存。同一Job内の相対比較と条件記録を重視する。
 
 ---
 
@@ -198,11 +218,13 @@ C4を発展させ、次の3層で構成する。名称は暫定で **CI-OS FS**�
 |---|---|---|
 | H1: メタデータが支配的 | 実測でFS時間の大半がデータI/O | データパスへ重心移動 |
 | H2: FUSEでは遅すぎる | FUSEのopen/statがext4の2倍以内 | C2を本命に昇格 |
-| H3: モジュールがロードできる | GH runnerでロード失敗 | C2/C5へ縮退 |
+| H3: モジュールがロードできる | headers不一致・Secure Boot・lockdown | nested VMで自前カーネル、またはFUSE/C5へ |
 | H4: 重複排除が効く | ユニーク率が高い | 圧縮・パッキングのみ |
 | H5: page cache共有が効く | 1 Job 1 Workspaceで共有相手がいない | self-hosted/agent時のみ |
 | H6: 世代参照でteardownが消える | GH-hostedではVMごと破棄され意味がない | 効果を「job内snapshot/rollback」に限定 |
 | H7: 追記ログで書込みが減る | writebackが既に十分合体している | 他軸へ |
+| H8: FUSE passthroughが使える | 24.04のlibfuse 3.14では不可、CONFIG次第 | libfuseをビルド or ioctl直使用 |
+| H9: PMUでキャッシュミスを測れる | arm64は不可、x64も部分的 | ソフトウェアイベント/cachegrind/モデル |
 
 特にH6は重要: **GH-hostedの単発Jobではteardown最適化の効果は小さい**。
 世代管理の価値は「同一Job内のsnapshot/rollback」「Agent sandbox」「self-hosted」にある。
@@ -211,12 +233,16 @@ C4を発展させ、次の3層で構成する。名称は暫定で **CI-OS FS**�
 
 ## 8. 段階的計画
 
-1. **測定**（BENCHMARKS.md）: C0の実ワークロードを分解し、フェーズ別時間とsyscallを取る。
-2. **C5**: overlay+EROFS+reflinkでWorkspaceマネージャを作り、改善率を測る。
-3. **C2**: CAS＋世代＋最小POSIXをFUSEで実装。意味論テスト（git/npm/cargo/tar）を通す。
-4. **Phase 3**: GH Actionsでモジュールロード・FUSE・io_uring・perfを実測。
-5. **C4**: カーネルモジュールの最小版（lookup/create/read/write/rename/unlink/readdir + 世代）。
-6. **評価**: ext4/XFS/tmpfs/C5/C2/C4を同一ワークロードで比較。
+1. **測定**（BENCHMARKS.md）: `probe` で実行環境を記録し、C0の実ワークロードを分解して
+   フェーズ別時間とsyscallを取る。Q1/Q2に答える。
+2. **C5**: overlay+EROFS+reflink/hardlink+Workspaceマネージャを作り、改善率を測る。
+   新しいFSなしでどこまで行けるかを知る（Q15）。
+3. **C2**: CAS＋世代＋最小POSIXをFUSEで実装。意味論テスト（git/npm/cargo/tar）を通し、
+   メタデータ上限を測る（Q3）。
+4. **Phase 3**: GH Actionsで probe を実行し、モジュール・FUSE・PMU・KVMを確定する（Q4）。
+5. **C4**: カーネルモジュールまたはnested VM内の自前カーネルで最小版
+   （lookup/create/read/write/rename/unlink/readdir + 世代）を実装。
+6. **評価**: ext4/XFS/tmpfs/C5/C2/C4を同一ワークロードで比較する。
 
 ---
 

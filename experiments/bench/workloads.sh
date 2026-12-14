@@ -129,6 +129,7 @@ cargo_workload() {
 	local w="$WORK/cargo"
 	log "prepare cargo project"
 	rm -rf "$w"
+	mkdir -p "$w"
 	cargo new -q --vcs none "$w/app"
 	cat >> "$w/app/Cargo.toml" <<'TOML'
 serde = { version = "1", features = ["derive"] }
@@ -197,16 +198,11 @@ clone_workload() {
 	rm -rf "$WORK/clone-full" "$WORK/clone-hard" "$WORK/clone-reflink"
 	timeit clone-full cp -a "$src" "$WORK/clone-full"
 	timeit clone-hardlinks cp -al "$src" "$WORK/clone-hard"
-	if cp -a --reflink=always "$src" "$WORK/clone-reflink" 2>/dev/null; then
-		/usr/bin/time -v -o "$OUT/clone-reflink.time" true
-		summary clone-reflink 0
-	else
-		log "reflink not supported"
-		rm -rf "$WORK/clone-reflink"
-	fi
+	timeit clone-reflink sh -c "cp -a --reflink=always '$src' '$WORK/clone-reflink'"
 	du -sh "$WORK/clone-full" "$WORK/clone-hard" 2>/dev/null
 	timeit remove-full rm -rf "$WORK/clone-full"
 	timeit remove-hardlinks rm -rf "$WORK/clone-hard"
+	rm -rf "$WORK/clone-reflink"
 }
 
 # ---------------------------------------------------------------- churn
@@ -214,14 +210,14 @@ churn_workload() {
 	local base="$WORK/git-checkout"
 	[ -d "$base" ] || { log "no base for churn, skip"; return; }
 	log "10x workspace create/destroy"
-	local i
-	for i in $(seq 1 10); do
-		rm -rf "$WORK/churn-$i"
-		cp -a "$base" "$WORK/churn-$i"
-		rm -rf "$WORK/churn-$i"
-	done
-	/usr/bin/time -v -o "$OUT/churn.time" true
-	summary churn 0
+	export CI_OS_CHURN_BASE="$base"
+	/usr/bin/time -v -o "$OUT/churn.time" bash -c '
+		for i in $(seq 1 10); do
+			rm -rf "$CI_OS_CHURN_BASE.churn-$i"
+			cp -a "$CI_OS_CHURN_BASE" "$CI_OS_CHURN_BASE.churn-$i"
+			rm -rf "$CI_OS_CHURN_BASE.churn-$i"
+		done'
+	summary churn $?
 }
 
 case "$MODE" in

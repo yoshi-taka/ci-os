@@ -43,10 +43,10 @@ CI（GitHub Actions等）とCoding Agentのワークロードに特化した、�
 ## フェーズ計画
 
 - [x] Phase 0: 環境把握、リポジトリ初期化、全体計画。
-- [ ] Phase 1: 一次原理分析（Inversion, Workloads, Minimal semantics）。
-- [ ] Phase 2: 理論設計（操作ごとの下限、複数アーキテクチャ候補）。
-- [ ] Phase 3: GitHub Actions実行可能性の実機検証。
-- [ ] Phase 4: Prior art調査。
+- [x] Phase 1（一次パス）: Inversion, Workloads, Minimal semantics を文書化。
+- [ ] Phase 2: 理論設計（操作ごとの下限、複数アーキテクチャ候補）を継続中。
+- [~] Phase 3: GitHub Actions実行可能性の調査完了。実機probeはリモートリポジトリ作成後に実行。
+- [x] Phase 4（一次パス）: Prior art調査。
 - [ ] Phase 5: 評価（ext4/XFS/tmpfs等との比較、実ワークロード）。
 
 Phase 1〜4は並行して進む。実行環境の制約が判明するまで理論設計を止めない。
@@ -55,13 +55,22 @@ Phase 1〜4は並行して進む。実行環境の制約が判明するまで理
 
 - 2026-12-14: プロジェクト開始。空のリポジトリから初期化。
   - 実行ホストはmacOS/arm64。Docker/VMが無いため、Linux固有の検証はGitHub Actionsで行う。
-  - `gh` は認証済みだが、リモートリポジトリとworkflow実行はユーザー承認が必要（後述）。
+  - `gh` は認証済みだが、リモートリポジトリとworkflow実行はユーザー承認が必要。
   - 独立した調査領域（Workloads / Prior art / Feasibility）をsubagentで並行開始。
   - 中心設計は本セッションで自分で行う。
+- 2026-12-14: 3調査が完了し、`WORKLOADS.md` / `PRIOR_ART.md` / `FEASIBILITY.md` に統合。
+  - 重要な発見: runner disk は 14 GB・200–400 MB/s・4K random 4–10 K IOPS。小ファイルI/Oが最大の制約。
+  - `ubuntu-latest` は26.04、Linux Jobはmulti-cloud。再現性のため `ubuntu-24.04` に固定する。
+  - 自作モジュールは headers/Secure Boot のため不安定。主要検証経路は FUSE＋nested VM。
+  - FUSE passthroughは 24.04 の libfuse 3.14 では使えない（3.17.1以上が必要）。
+  - arm64 は PMU・KVM が無い。
+  - OverlayFS のマウント間で page cache が共有されない実測があり、1 superblock＋bind mount の方針を補強。
+- 2026-12-14: 測定器を実装（`experiments/bench/`, `experiments/feasibility/`）し、初期コミット。
+  - まだCI runner上の実測は無い。文書には `[M]` を付けない。
 
 ## 次の実験
 
-1. GitHub Actions上のprobe workflow（カーネルヘッダー、モジュールロード、FUSE、io_uring、perf、ディスク特性）。
-2. ワークロード採取器: 代表的なCI手順（git checkout、npm/pnpm install、cargo build、tar展開）の
-   syscall・ファイルサイズ・寿命・重複率を記録する。
+1. GitHub Actions上の `feasibility.yml`（headers、モジュール、FUSE、io_uring、perf、ディスク）。
+2. `workloads.yml` でメタデータ・マイクロベンチと実ワークロードを採取。
 3. FUSEのメタデータ操作上限の測定（設計の実装経路を決めるため）。
+4. C5（overlay+EROFS+reflink+workspace manager）のプロトタイプ。
