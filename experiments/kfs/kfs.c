@@ -1118,7 +1118,35 @@ static int kfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	}
 
 	size = i_size_read(file_inode(sbi->backing));
-	if (size < sizeof(ds)) {
+	if (size >= sizeof(ds)) {
+		pos = 0;
+		if (kernel_read(sbi->backing, &ds, sizeof(ds), &pos) !=
+		    sizeof(ds)) {
+			err = -EIO;
+			goto err_file;
+		}
+	} else {
+		memset(&ds, 0, sizeof(ds));
+	}
+
+	if (le32_to_cpu(ds.magic) != KFS_MAGIC ||
+	    le32_to_cpu(ds.version) != KFS_VERSION) {
+		/* A fresh store may be a preallocated (sparse) image whose
+		 * header is all zeroes. Anything else is a corrupt store. */
+		bool zero = true;
+		const u8 *b = (const u8 *)&ds;
+		int i;
+
+		for (i = 0; i < (int)sizeof(ds); i++) {
+			if (b[i]) {
+				zero = false;
+				break;
+			}
+		}
+		if (!zero) {
+			err = -EINVAL;
+			goto err_file;
+		}
 		ds.magic = cpu_to_le32(KFS_MAGIC);
 		ds.version = cpu_to_le32(KFS_VERSION);
 		ds.root_ino = cpu_to_le64(1);
@@ -1128,16 +1156,6 @@ static int kfs_fill_super(struct super_block *sb, struct fs_context *fc)
 		sbi->tail = sizeof(ds);
 		kfs_node_create(sbi, 1, S_IFDIR | 0755);
 	} else {
-		err = kernel_read(sbi->backing, &ds, sizeof(ds), &pos) == sizeof(ds)
-			      ? 0
-			      : -EIO;
-		if (err)
-			goto err_file;
-		if (le32_to_cpu(ds.magic) != KFS_MAGIC ||
-		    le32_to_cpu(ds.version) != KFS_VERSION) {
-			err = -EINVAL;
-			goto err_file;
-		}
 		sbi->tail = ALIGN(size, KFS_ALIGN);
 		err = kfs_replay(sbi, sizeof(ds), size);
 		if (err)
