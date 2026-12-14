@@ -102,7 +102,7 @@ impl Filesystem for CiFs {
         }
     }
 
-    fn getattr(&mut self, _req: &Request, ino: u64, _fh: Option<u64>, reply: ReplyAttr) {
+    fn getattr(&mut self, _req: &Request, ino: u64, reply: ReplyAttr) {
         if self.null {
             let attr = if ino == ROOT {
                 null_attr(ROOT, FileType::Directory, 0)
@@ -155,7 +155,7 @@ impl Filesystem for CiFs {
                 return;
             }
         }
-        if let Some(TimeOrNow::Time(t)) = mtime {
+        if let Some(TimeOrNow::SpecificTime(t)) = mtime {
             let secs = t.duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
             if let Err(e) = fs.set_mtime(ino, secs) {
                 reply.error(e);
