@@ -96,3 +96,44 @@ jobs:
           path: ablation-${{ matrix.arch }}/
           retention-days: 30
           if-no-files-found: warn
+
+  memory:
+    name: memory-${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: install headers and tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential
+          sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
+
+      - name: build
+        run: |
+          make -C experiments/kfs
+          cc -O2 -pthread -o experiments/kfs/meta_bench experiments/bench/meta_bench.c
+
+      - name: run memory matrix
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" BENCH="$PWD/experiments/kfs/meta_bench" \
+            bash experiments/kfs/mem_matrix.sh "memory-${{ matrix.arch }}" || true
+          sudo chown -R "$(id -u):$(id -g)" "memory-${{ matrix.arch }}" || true
+
+      - name: upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: memory-${{ matrix.arch }}
+          path: memory-${{ matrix.arch }}/
+          retention-days: 30
+          if-no-files-found: warn

@@ -1724,9 +1724,14 @@ static void kfs_put_super(struct super_block *sb)
 		atomic64_read(&sbi->st_flush_ns));
 	kvfree(sbi->wbuf);
 
-	pr_info("kfs: index nodes=%lld children=%lld name_bytes=%lld extents=%lld approx_bytes=%lld\n",
-		atomic64_read(&sbi->n_nodes), atomic64_read(&sbi->n_children),
-		atomic64_read(&sbi->n_names), atomic64_read(&sbi->n_extents),
+	pr_info("kfs: index nodes=%lld node_bytes=%lld children=%lld child_bytes=%lld name_bytes=%lld extents=%lld extent_bytes=%lld approx_bytes=%lld\n",
+		atomic64_read(&sbi->n_nodes),
+		atomic64_read(&sbi->n_nodes) * (long long)sizeof(struct kfs_node),
+		atomic64_read(&sbi->n_children),
+		atomic64_read(&sbi->n_children) * (long long)sizeof(struct kfs_child),
+		atomic64_read(&sbi->n_names),
+		atomic64_read(&sbi->n_extents),
+		atomic64_read(&sbi->n_extents) * (long long)sizeof(struct kfs_extent),
 		atomic64_read(&sbi->n_nodes) * (long long)sizeof(struct kfs_node) +
 		atomic64_read(&sbi->n_children) * (long long)sizeof(struct kfs_child) +
 		atomic64_read(&sbi->n_names) +
