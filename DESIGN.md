@@ -177,6 +177,10 @@ C4を発展させ、次の3層で構成する。名称は暫定で **CI-OS FS**�
 ### 5.1 名前空間
 - キー = `(parent_id, name_hash)` のオープンアドレッシング。エントリは 24–32B:
   `hash(8) | name_off(4) | object_id(4) | type(1) | version(4) | flags(1) | inline_len(2)`。
+- メモリ階層（`research/scratch/meta-layout.md` の知見）:
+  可変ホット表は 16B で cache resident、checkpoint済み不変runは 24B packed を
+  2 MiBページのアリーナに置く。24 B・8 Bアラインメントは 25% でラインを跨ぐため、
+  ホット側は 32Bアラインメントも検討する。α ≤ 0.7。
 - `readdir` はディレクトリごとの追記アリーナを順に返す（ソート不要、d_type付き）。
 - 負のエントリ（存在しない名前）も同じ表に載せ、削除をtombstoneで表現。
 - 削除済みオブジェクトは名前空間から外れ、データ領域はGCまで残る。

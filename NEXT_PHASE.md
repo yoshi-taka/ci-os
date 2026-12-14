@@ -94,10 +94,27 @@ N=1 M、Q=4 M、load ~0.5。PMUはrunnerで per-variant 取得。
   **miss 数とレイテンシは一致しない**（soa は miss が多いが速い）。
 - x64 は cache-misses/LLC が取れず、cycles/instructions/dTLB のみ。
 
-**F**: レイアウト間の差がPMUのキャッシュミス差と一致しなければ、「L2-conscious」の
-説明は誤り。差がノイズ以下ならエントリサイズは設計の主因子ではない。
-→ **miss数と時間の不一致を確認**。エントリサイズは効くが、probe実装（分岐・SIMD・
-prefetch）も同等に効く。
+**文献からの示唆** `[F]`（詳細 `research/scratch/meta-layout.md`）
+- 24 Bエントリ・α=0.7 では linear probe が 1.58 lines/hit。α=0.9 では 3.25 に悪化するが、
+  group probing は 1.4–1.7 を保つ。**8 Bエントリでは逆に linear が勝つ**。
+  スロットが大きいときだけ group probing が正しい。
+- SwissTable の control array は 24 Bスロット表の約4%。1 Mエントリでも ~1 MB で
+  cache に残り、hit はほぼ slot line 1本。
+- 24 MB の索引は 4 KiBページでは L2-TLB の到達範囲（~6 MiB）を超え、
+  random lookup あたり ~3 page-walk miss を追加しうる。2 MiBページでほぼ0。
+  huge page は NUMA・断片化・I/O増幅の副作用もある。
+- 24 B・8 Bアラインメントのエントリは 25% でキャッシュラインを跨ぐ（1.25 lines/access）。
+  32 Bアラインメントは跨がないがメモリが33%増える。`packed` はディスク形式向け。
+- **snapshot-ability が決定的**: in-place な SwissTable/F14/Robin Hood は B/C評価。
+  immutable run と log-prefix snapshot は O(1)。
+- learned index は hashed-name の point lookup には無効。sorted name run 向け。
+- succinct 構造は不変チェックポイントに置き、可変索引には使わない。
+
+**この結果からの設計修正**
+- 可変ホット表は 16 B（cache resident）、checkpoint済みの不変runは 24 B packed を
+  2 MiBページのアリーナに置く。
+- snapshot点では in-place hash をコピーせず、runの参照と log prefix で表現する。
+- α は 0.7 以下を目標にし、必要なら group probing。
 
 **N**: エントリ 16/24/32/64 B の追加、huge page 版、name比較込みのlookup、
 negative lookup、insert/update のコスト。
