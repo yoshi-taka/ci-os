@@ -344,6 +344,35 @@ static int kfs_append_data(struct kfs_sb_info *sbi, const void *buf, size_t len,
 	return 0;
 }
 
+/*
+ * Append one self-describing write unit: [record header][data].
+ * Reserving the whole unit at once keeps records and data from interleaving,
+ * so replay can skip the data by length. Data is written before the header.
+ */
+static int kfs_append_write(struct kfs_sb_info *sbi, u64 ino, u64 foff,
+			    const void *data, size_t len, u64 *doff)
+{
+	struct kfs_rec rec;
+	u64 off = kfs_reserve(sbi, KFS_REC_HDR + len);
+	u64 d = off + KFS_REC_HDR;
+	int err;
+
+	err = kfs_write_at(sbi, d, data, len);
+	if (err)
+		return err;
+	memset(&rec, 0, sizeof(rec));
+	rec.magic = cpu_to_le32(KFS_MAGIC);
+	rec.type = cpu_to_le16(KFS_REC_WRITE);
+	rec.ino = cpu_to_le64(ino);
+	rec.foff = cpu_to_le64(foff);
+	rec.doff = cpu_to_le64(d);
+	rec.len = cpu_to_le64(len);
+	err = kfs_write_at(sbi, off, &rec, KFS_REC_HDR);
+	if (!err)
+		*doff = d;
+	return err;
+}
+
 /* ---------------- replay ---------------- */
 
 struct kfs_reader {
@@ -388,6 +417,22 @@ static size_t kfs_rd_read(struct kfs_reader *r, void *dst, size_t n)
 		done += take;
 	}
 	return done;
+}
+
+/* skip n bytes of payload */
+static int kfs_rd_skip(struct kfs_reader *r, u64 n)
+{
+	while (n) {
+		size_t take;
+		if (r->off == r->len) {
+			if (!kfs_rd_fill(r))
+				return -EIO;
+		}
+		take = (size_t)min_t(u64, n, r->len - r->off);
+		r->off += take;
+		n -= take;
+	}
+	return 0;
 }
 
 static int kfs_apply_record(struct kfs_sb_info *sbi, struct kfs_rec *rec,
@@ -525,9 +570,6 @@ static int kfs_replay(struct kfs_sb_info *sbi, u64 start, u64 end)
 			break;
 		name[nlen] = 0;
 		rec_end = ALIGN(KFS_REC_HDR + nlen, KFS_ALIGN);
-		err = kfs_apply_record(sbi, &rec, name);
-		if (err)
-			break;
 		/* skip padding */
 		if (rec_end > KFS_REC_HDR + nlen) {
 			char pad[KFS_ALIGN];
@@ -535,6 +577,13 @@ static int kfs_replay(struct kfs_sb_info *sbi, u64 start, u64 end)
 			    rec_end - KFS_REC_HDR - nlen)
 				break;
 		}
+		/* write units carry their data inline; skip it before applying */
+		if (le16_to_cpu(rec.type) == KFS_REC_WRITE &&
+		    kfs_rd_skip(&r, le64_to_cpu(rec.len)))
+			break;
+		err = kfs_apply_record(sbi, &rec, name);
+		if (err)
+			break;
 	}
 	kfree(r.buf);
 	return err;
@@ -629,7 +678,17 @@ static struct dentry *kfs_lookup(struct inode *dir, struct dentry *dentry,
 
 	if (IS_ERR(inode))
 		return ERR_CAST(inode);
-	return d_splice_alias(inode, dentry);
+	/*
+	 * simple_unlink() later calls d_make_discardable(), which requires
+	 * DCACHE_PERSISTENT. Every positive dentry must therefore hold the
+	 * persistent reference, including dentries created by lookup.
+	 */
+	if (inode) {
+		d_make_persistent(dentry, inode);
+		return NULL;
+	}
+	d_add(dentry, NULL);
+	return NULL;
 }
 
 static int kfs_mknod_common(struct inode *dir, struct dentry *dentry,
@@ -672,7 +731,7 @@ static int kfs_mknod_common(struct inode *dir, struct dentry *dentry,
 		return err;
 	}
 
-	d_instantiate(dentry, inode);
+	d_make_persistent(dentry, inode);
 	if (S_ISDIR(mode))
 		inc_nlink(dir);
 	return 0;
@@ -899,8 +958,12 @@ static ssize_t kfs_read_iter(struct kiocb *iocb, struct iov_iter *to)
 			chunk = min_t(u64, chunk, e->len - within);
 			dpos = e->doff + within;
 			r = kernel_read(sbi->backing, buf, chunk, &dpos);
-			if (r <= 0)
+			if (r <= 0) {
+				pr_err("kfs: read failed ino=%llu pos=%lld doff=%lld len=%zu ret=%zd\n",
+				       n->ino, (long long)pos, (long long)dpos,
+				       chunk, r);
 				break;
+			}
 			copied = copy_to_iter(buf, r, to);
 			done += r - copied;
 			pos += r - copied;
@@ -930,7 +993,11 @@ out:
 		iocb->ki_pos += done;
 		return done;
 	}
-	return pos >= 0 && (u64)pos >= n->size ? 0 : -EIO;
+	if (pos >= 0 && (u64)pos >= n->size)
+		return 0;
+	pr_err("kfs: short read ino=%llu pos=%lld size=%llu done=%zd\n",
+	       n->ino, (long long)pos, (unsigned long long)n->size, done);
+	return -EIO;
 }
 
 static ssize_t kfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
@@ -962,14 +1029,12 @@ static ssize_t kfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 
 		if (!got)
 			break;
-		err = kfs_append_data(sbi, buf, got, &doff);
+		err = kfs_append_write(sbi, n->ino, (u64)pos, buf, got, &doff);
 		if (err)
 			break;
 		kfs_extent_add(n, (u64)pos, doff, got);
 		if ((u64)pos + got > n->size)
 			n->size = (u64)pos + got;
-		kfs_log(sbi, KFS_REC_WRITE, n->ino, 0, (u64)pos, doff, got, 0,
-			NULL, 0, NULL, 0);
 		pos += got;
 		done += got;
 		left -= got;
@@ -1155,6 +1220,10 @@ static int kfs_fill_super(struct super_block *sb, struct fs_context *fc)
 			goto err_file;
 		sbi->tail = sizeof(ds);
 		kfs_node_create(sbi, 1, S_IFDIR | 0755);
+		err = kfs_log(sbi, KFS_REC_MKDIR, 1, 0, 0, 0, 0,
+			      S_IFDIR | 0755, "", 0, NULL, 0);
+		if (err)
+			goto err_file;
 	} else {
 		sbi->tail = ALIGN(size, KFS_ALIGN);
 		err = kfs_replay(sbi, sizeof(ds), size);

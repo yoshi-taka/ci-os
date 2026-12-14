@@ -52,7 +52,10 @@ fi
 umount "$MNT"
 rmmod kfs
 dmesg | tail -40 > "$OUT/dmesg.txt"
+dmesg | grep -E 'WARNING:|BUG:|Oops|general protection|Unable to handle' > "$OUT/kernel-errors.txt" || true
 du -h "$IMG" > "$OUT/store-size.txt"
 cat "$OUT/store-size.txt"
 echo "== index memory / store =="
 grep 'kfs: index' "$OUT/dmesg.txt" || true
+[ -s "$OUT/kernel-errors.txt" ] && { echo "KERNEL ERRORS:"; cat "$OUT/kernel-errors.txt"; exit 1; }
+exit 0
