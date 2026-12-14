@@ -250,7 +250,7 @@ C4を発展させ、次の3層で構成する。名称は暫定で **CI-OS FS**�
 | H1: メタデータが支配的 | 実測でFS時間の大半がデータI/O | データパスへ重心移動 |
 | H2: FUSEでは遅すぎる | FUSEのopen/statがext4の2倍以内 | C2を本命に昇格 |
 | H3: モジュールがロードできる | 2026-12-14は両archで成功。headersは日により無い | nested VMを併用、モジュールを唯一の経路にしない |
-| H4: 重複排除が効く | ユニーク率が高い | 圧縮・パッキングのみ |
+| H4: 重複排除が効く | 同一Workspace内の重複は 1.01–1.14× と小さい `[M]` | 圧縮・パッキング、Workspace間共有に限定 |
 | H5: page cache共有が効く | 1 Job 1 Workspaceで共有相手がいない | self-hosted/agent時のみ |
 | H6: 世代参照でteardownが消える | GH-hostedではVMごと破棄され意味がない | 効果を「job内snapshot/rollback」に限定 |
 | H7: 追記ログで書込みが減る | writebackが既に十分合体している | 他軸へ |

@@ -75,6 +75,8 @@ Phase 1〜4は並行して進む。実行環境の制約が判明するまで理
   - PMU は arm64 で LLC/dTLB まで取得可、x64 は部分的。
   - meta_bench: create/rename/unlink の平均は並列度で悪化（4 threads で create は約4倍）。
     メタデータのスケールは裾で壊れる、という中心仮説を支持。
+  - 第2回: npm/pnpm を拡充し、summary の経過時間バグを修正。pnpm warm は cold の約12分の1。
+    同一Workspace内の内容重複は 1.01–1.14× と小さく、dedup の機会はWorkspace間共有にある。
 
 ## 次の実験
 

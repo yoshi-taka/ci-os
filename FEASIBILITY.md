@@ -164,17 +164,20 @@ arm64 は **Azure** (`microsoft`, kernel `7.0.0-1020-azure`)。
 - root ext4 は両方とも `relatime,discard,journal_async_commit,nobarrier,commit=30,data=writeback`。
 - `io_uring_disabled=0`、`perf_event_paranoid=4`。
 
-### ディスク（fio, psync, 2 jobs, 5 s）`[M]`
+### ディスク（fio, 4K random / 128K sequential, 5 s）`[M]`
 
-| 項目 | x64 (AWS) | arm64 (Azure) |
+2回の範囲（1回目 psync、2回目 libaio。ioengineとハードで条件が異なる）。
+
+| 項目 | x64 (AWS, 2回) | arm64 (Azure, 2回) |
 |---|---:|---:|
-| 4K random read | 21.6 K IOPS / 84 MiB/s | 16.3 K IOPS / 64 MiB/s |
-| 4K random write | 38.1 K IOPS / 149 MiB/s | 12.6 K IOPS / 49 MiB/s |
-| 128K seq read | 543 MiB/s | 376 MiB/s |
-| 128K seq write | 257 MiB/s | 278 MiB/s |
+| 4K random read | 19.7–21.6 K IOPS / 77–84 MiB/s | 16.3–19.2 K IOPS / 64–75 MiB/s |
+| 4K random write | 12.0–38.1 K IOPS / 47–149 MiB/s | 10.1–12.6 K IOPS / 39–49 MiB/s |
+| 128K seq read | 393–543 MiB/s | 339–376 MiB/s |
+| 128K seq write | 254–257 MiB/s | 196–278 MiB/s |
 
-注意: `ioengine=psync` では iodepth が実効でない可能性があり、数値は保守的（下限寄り）。
-libaio で再測定中。クラウド間の差は fio 条件とハードウェアが交絡している。
+**順序の結論**: 4K random は概ね 10–40 K IOPS、シーケンシャルは 200–550 MB/s。
+ローカルNVMeより1–2桁遅く、レイテンシは数百µs。数値の幅は fio の ioengine、
+クラウド、実行時刻のノイズによる。条件付きの値として扱う。
 
 ### 機能
 - **モジュール**: 両方で hello.ko のビルド・`insmod`・`rmmod` に成功（未署名、taintのみ）。

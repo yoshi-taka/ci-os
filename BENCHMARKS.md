@@ -134,27 +134,38 @@ max は create 164 ms、unlink 409 ms。
 **限界**: ヒストグラムは対数バケットで近似。`clock_gettime` の ~20 ns を含む。
 1回の実行であり、runner のノイズを含む。
 
-### 10.2 実ワークロード（第1回、小規模 `[M]`）
+### 10.2 実ワークロード（第2回、`[M]`）
+
+ubuntu-24.04 / AWS x64 / 4 vCPU。依存を増やした npm/pnpm、`--ignore-scripts` 適用。
+（第1回の小規模版は `results/workloads/` に残る。）
 
 | Workload | Elapsed | Max RSS | FS write blocks |
 |---|---:|---:|---:|
-| git-clone（19 K files / 142 MB） | 0.68 s | 7 MB | 308 K |
-| git-checkout（全ファイル再書き込み） | 0.54 s | 7 MB | 308 K |
-| git-status | 0.02 s | 7 MB | 1.7 K |
-| git-worktree add / remove | 0.38 / 0.17 s | 7 / 5 MB | 308 K / 0 |
-| npm install / warm | 1.59 / 0.49 s | 209 / 138 MB | 143 K / 77 K |
-| pnpm cold / warm（失敗） | 1.40 / 0.10 s | 217 / 89 MB | 329 K / 0.5 K |
-| cargo fetch / build / touch / clean / cold | 0.34 / 4.94 / 0.07 / 0.03 / 4.15 s | 308 MB peak | 399 K |
-| tar create / zstd / extract | 0.03 / 0.06 / 0.05 s | 3–47 MB | 71–77 K |
-| clone full / hardlink | 0.05 / 0.02 s | 2.5 MB | 77 K / 0 |
-| remove full / hardlink farm | 0.02 / 0.00 s | 2 MB | 0 / 0 |
-| churn（10× create+destroy 142 MB tree） | 8.99 s | 4 MB | 3.8 M |
+| git-clone（19 K files / 142 MB） | 0.99 s | 7 MB | 308 K |
+| git-status | 0.19 s | 7 MB | 1.7 K |
+| git-checkout（全ファイル再書き込み） | 0.79 s | 7 MB | 308 K |
+| git-worktree add / remove | 0.62 / 0.19 s | 7 / 4 MB | 308 K / 0 |
+| npm install（3,490 files / 90 MB） | 9.60 s | 414 MB | 478 K |
+| npm install warm | 1.77 s | 243 MB | 177 K |
+| pnpm cold（3,463 files / 77 MB） | 2.97 s | 486 MB | 573 K |
+| pnpm warm（hardlink store） | 0.24 s | 122 MB | 1 K |
+| cargo fetch / build / touch / clean / cold | 0.63 / 6.48 / 0.09 / 0.03 / 6.14 s | 312 MB peak | 399 K |
+| tar create / zstd / extract | 0.09 / 0.21 / 0.18 s | 51 MB peak | 162–175 K |
+| agent list / grep / read / edit | 0.01 / 0.09 / 0.12 / 0.04 s | 10 MB peak | 6.5 K |
+| clone full / hardlink | 0.20 / 0.08 s | 2.5 MB | 175 K / 0 |
+| remove full / hardlink farm | 0.09 / 0.04 s | 2 MB | 0 / 0 |
+| churn（10× create+destroy 142 MB tree） | 11.41 s | 3.5 MB | 3.8 M |
 
-参考:
-- hardlink clone は full copy の約2.5倍速く、削除はほぼ0。reflink は ext4 のため `EOPNOTSUPP`。
-- pnpm 12 は未承認の build script で失敗（`--ignore-scripts` を追加して再実行中）。
-- npm の依存が少なく（1,196 files / 46 MB）、第2回で拡充中。
-- この規模では統計的な結論を出さない。傾向のみ。
+**観察**
+- pnpm は warm store で 0.24 s（cold の約12分の1）。hardlink store の効果が明確 `[M]`。
+- hardlink clone は full copy の約2.5倍速く、削除も約2倍。reflink は ext4 のため `EOPNOTSUPP`。
+- meta_bench の並列劣化は第2回でも再現（4 threads の create 平均は 1 thread の約4.1倍）。
+- **同一Workspace内の内容重複は小さい**: npm 1.14×、pnpm 1.01×、cargo target 1.03×。
+  重複排除の主な機会は「同じ依存を複数Workspace／キャッシュに持つ」間の共有であり、
+  1回の install の中ではない。この結果は H4 を弱める（DESIGN.md §7 参照）。
+
+**限界**: 各1回。runner のノイズ、ネットワーク時間（npm/cargo fetch）を含む。
+git の合成repoは内容が一意になるよう生成しているため重複率1.00は意味がない。
 
 ### 10.3 考察
 
