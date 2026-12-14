@@ -281,6 +281,37 @@ FUSEの4スレッドは x64 create 70.4 µs / arm64 46.2 µs（daemonは単一�
   引き続き検証すべき仮説であり、確定した結論ではない。
 - 初回のFUSE結果はマウント失敗のままext4上を測っていたため**無効**（マウント検証を追加済み）。
 
+### 10.8 CI時間に占めるFS/カーネル時間とAmdahl評価（2026-12-15 `[M]`/`[D]`）
+
+`/usr/bin/time -v` の user/sys/elapsed（ubuntu-24.04, AWS x64, 4 vCPU、各1回）。
+
+| Workload | elapsed | user | sys | CPU% | sys/elapsed |
+|---|---:|---:|---:|---:|---:|
+| git-clone | 0.99 s | 0.19 | 0.77 | 97% | **78%** |
+| git-checkout | 0.79 s | 0.15 | 0.64 | 100% | **81%** |
+| tar-extract | 0.18 s | 0.00 | 0.17 | 100% | **94%** |
+| churn（copy+rm ×10） | 11.41 s | 0.56 | 10.77 | 99% | **94%** |
+| pnpm install cold | 2.97 s | 2.96 | 1.27 | 142% | 43% |
+| npm install | 9.60 s | 5.87 | 1.74 | 79% | 18% |
+| npm install warm | 1.77 s | 1.97 | 0.90 | 162% | 51% |
+| cargo build | 6.48 s | 19.03 | 2.76 | 336% | 43%（wall換算はより小） |
+| cargo fetch | 0.63 s | 0.09 | 0.12 | 34% | 19% |
+| zstd compress | 0.21 s | 0.37 | 0.08 | 220% | 38% |
+
+`sys` はFS以外（プロセス生成、ネットワーク、ページフォールト）も含むため、FS関連の**上限**。
+
+**観察**
+- checkout/clone/tar/churn はカーネル支配（78–94%）。FS改善の効果が最も大きい。
+- npm install はユーザーCPUとネットワークが支配的。FSの寄与は小さい。
+- cargo build はマルチコアのユーザーCPU支配。FSは相対的に小さい。
+- Amdahl: フェーズのFS割合 `f`、FS速度 `S` 倍で `1/((1-f)+f/S)`。
+  - checkout `f=0.8`: S=2 → 1.67×、S=10 → 3.6×。
+  - npm `f=0.2`: S=2 → 1.1×。
+- **短命なJob（checkout＋install＋test）ほどセットアップのFS割合が高い。** 長いビルドJobでは
+  ビルドCPUが支配し、FS改善のend-to-end効果は限定的。この差を明示して評価する。
+- syscall単位の内訳（open/stat/read/write/getdents）と、キャッシュ復元フェーズはまだ未計測。
+  次の実験で `strace -c` と実cache restoreを追加する。
+
 ## 11. 結果の解釈ルール
 
 - 差が IQR より小さいものは「差なし」と判定する。
