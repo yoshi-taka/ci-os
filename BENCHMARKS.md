@@ -370,9 +370,8 @@ meta_bench 5,000 files/thread、4 KB、tree。単位 µs（平均）。x86_64 (A
 - **メタデータは勝っている**: create は t1 で ext4 同等（x64）または 1.5倍高速（arm64）、
   t4 では約2倍。unlink は 2–6倍、rename は 1–2倍高速。journal・block allocator・inode確保を
   持たない効果がここに出ている。
-- **read が支配的ボトルネック**: 16–35倍遅い。データパスは inodeごとのmutex下で
-  backing file へ `kernel_read` するだけで、page cache統合・mmap・readahead が無い。
-  Level 4（mmap等）の欠落でもある。
+- **read は要再測定**: 上の read_close（97/37 µs）は `copy_to_iter` の戻り値解釈が逆だったバグを含む。
+  7.0 は「処理したバイト数」を返す。修正版を実行中。メタデータの数値には影響しない。
 - t4 の create は t1 の約3倍（47 vs 16 µs）。グローバル追記ロックとディレクトリ内線形lookupが残る。
 - したがって次の最適化順位は (1) データ読み書き経路、(2) ディレクトリlookupと追記ロック、
   (3) mmap/意味論、である。メタデータ索引そのものは既に ext4 を上回っている。
