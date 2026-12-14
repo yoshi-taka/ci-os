@@ -486,8 +486,10 @@ static int kfs_apply_record(struct kfs_sb_info *sbi, struct kfs_rec *rec,
 		mutex_unlock(&p->lock);
 		break;
 	case KFS_REC_RENAME: {
-		const char *newname = name + nlen + 1;
-		size_t newlen = strlen(newname);
+		const char *sep = memchr(name, 0, nlen);
+		size_t oldlen = sep ? (size_t)(sep - name) : nlen;
+		const char *newname = sep ? sep + 1 : name + nlen;
+		size_t newlen = nlen - oldlen - (sep ? 1 : 0);
 		struct kfs_node *np;
 		u64 moved = 0;
 		p = kfs_node_find(sbi, parent);
@@ -495,11 +497,13 @@ static int kfs_apply_record(struct kfs_sb_info *sbi, struct kfs_rec *rec,
 		if (!p || !np)
 			return -EIO;
 		mutex_lock(&p->lock);
-		err = kfs_child_del(p, name, nlen, &moved);
+		err = kfs_child_del(p, name, oldlen, &moved);
 		mutex_unlock(&p->lock);
 		if (err)
 			break;
 		mutex_lock(&np->lock);
+		/* rename-over-target: the target entry is replaced */
+		kfs_child_del(np, newname, newlen, NULL);
 		kfs_child_add(np, newname, newlen, moved);
 		mutex_unlock(&np->lock);
 		break;
@@ -978,8 +982,11 @@ static ssize_t kfs_read_iter(struct kiocb *iocb, struct iov_iter *to)
 			done += r - copied;
 			pos += r - copied;
 			left -= r - copied;
-			if (copied)
+			if (copied) {
+				pr_err("kfs: copy stopped ino=%llu r=%zd copied=%zu left=%zu\n",
+				       n->ino, r, copied, left);
 				break;
+			}
 		} else {
 			u64 next = n->size;
 			list_for_each_entry(it, &n->extents, list) {
@@ -1005,8 +1012,9 @@ out:
 	}
 	if (pos >= 0 && (u64)pos >= n->size)
 		return 0;
-	pr_err("kfs: short read ino=%llu pos=%lld size=%llu done=%zd\n",
-	       n->ino, (long long)pos, (unsigned long long)n->size, done);
+	pr_err("kfs: short read ino=%llu pos=%lld size=%llu done=%zd left=%zu iter=%zu\n",
+	       n->ino, (long long)pos, (unsigned long long)n->size, done, left,
+	       iov_iter_count(to));
 	return -EIO;
 }
 
