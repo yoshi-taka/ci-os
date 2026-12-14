@@ -137,6 +137,13 @@ N=1 M、Q=4 M、load ~0.5。PMUはrunnerで per-variant 取得。
 - snapshot点では in-place hash をコピーせず、runの参照と log prefix で表現する。
 - α は 0.7 以下を目標にし、必要なら group probing。
 
+**並行性の追試**（BENCHMARKS §10.9 `[M]`）
+- 単一Mutexを廃止（64-shard inode表＋inode単位RwLock＋バッチ確保）すると、
+  4-thread の create 平均は 1480→251 ns、stat は 1394→73 ns、p99 create は 12→0.63 µs。
+- 同一ディレクトリでは create/rename/unlink だけが再び 1.7–2.0 µs に落ちる。
+  **次の競合点はディレクトリの child map**。inode表・データパスではない。
+- 1 thread では shardオーバーヘッドで約20–30%遅い。並列性とのトレードオフ。
+
 **N**: エントリ 16/24/32/64 B の追加、huge page 版、name比較込みのlookup、
 negative lookup、insert/update のコスト。
 

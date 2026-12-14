@@ -312,6 +312,33 @@ FUSEの4スレッドは x64 create 70.4 µs / arm64 46.2 µs（daemonは単一�
 - syscall単位の内訳（open/stat/read/write/getdents）と、キャッシュ復元フェーズはまだ未計測。
   次の実験で `strace -c` と実cache restoreを追加する。
 
+### 10.9 Concurrent engine: single Mutex vs sharded（2026-12-15 `[M]`）
+
+4 threads、100 K files/thread、平均 ns（p50、p99）。x86_64 (AWS) / arm64 (Azure)。
+`engine` は単一 `Mutex<MemFs>`。`conc` は 64-shard inode表＋inode単位 `RwLock`＋
+child mapの `Mutex`＋1024個単位のバッチinode確保。`conc-shared` は全スレッドが同一ディレクトリ。
+
+| op | engine (1 Mutex) | conc (private dirs) | conc-shared |
+|---|---:|---:|---:|
+| create | 1480 / 1326 | **251 / 333** | 1673 / 1853 |
+| write | 1858 / 1711 | **201 / 195** | 215 / 201 |
+| stat | 1394 / 1365 | **73 / 69** | 67 / 62 |
+| read | 1308 / 1241 | **164 / 164** | 183 / 165 |
+| rename | 1655 / 1747 | **204 / 179** | 1964 / 1651 |
+| unlink | 1733 / 1676 | **194 / 218** | 1721 / 2000 |
+
+（create の p99: engine 12.0/13.4 µs → conc 0.63/0.58 µs → conc-shared 11.4/13.2 µs）
+
+**観察**
+- グローバルMutexの除去で 4-thread 平均は create 5–6倍、stat 約20倍、read/rename/unlink 6–10倍改善。
+  p99 create は約20倍改善。単一ロックが主因だったことを支持する。
+- 同一ディレクトリでは create/rename/unlink だけが再び崩壊し、write/stat/read は速いまま。
+  **競合点はディレクトリのchild map**であり、inode表でもデータでもない、と分離できる。
+- 1 thread では conc が engine より約20–30%遅い（shardのRwLock・Mutexのオーバーヘッド）。
+  並列性とのトレードオフとして妥当。
+- 残る劣化は、同一ディレクトリのロック粒度とアロケータのキャッシュライン。
+  次はディレクトリ内シャーディング／RCU的読み取りを試す。
+
 ## 11. 結果の解釈ルール
 
 - 差が IQR より小さいものは「差なし」と判定する。
