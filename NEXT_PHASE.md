@@ -203,12 +203,24 @@ GACOの合成モデルに代入する。
 - kernel config (`CONFIG_FUSE_PASSTHROUGH=y`, `CONFIG_FUSE_IO_URING=y`) は実測済み。
 - `enable_uring=N` は sysfs で確認済み。
 
-**R**: 実行中（文献調査 `research/scratch/fuse-fastpath.md`）。
+**R**（文献調査 2026-12-15 `[F]`。詳細 `research/scratch/fuse-fastpath.md`）
+- runner kernel は `CONFIG_FUSE_PASSTHROUGH=y`, `CONFIG_FUSE_IO_URING=y`（実測）。`enable_uring=0` が既定。
+- Ubuntu 24.04 の libfuse は 3.14。passthrough は 3.17.1+、io_uring transport は 3.18.0+
+  （最新安定 3.18.3。3.18.0/1 には uring の CVE があり 3.18.2+ 必須）。
+- **passthrough はデータ専用**。metadata（open/stat/create/unlink）はdaemon往復のまま。
+  kernel build の実測例: FUSE 144.6 s → passthrough 133.8 s → native 109.4 s（約7.5%改善）。
+- **io_uring は transport の改善**で、request は依然daemonに行く。pre-merge 測定では
+  creates/s が 2.6–2.9倍、direct read が 1.5–3.6倍。小さい操作ほど効く。
+- writeback cache + splice は 25–40% 改善の報告があるが、daemon往復は消えない。
+  writeback と passthrough は併用不可。
+- DAX は virtiofs 側の経路。virtiofs は passthrough 不可（`/dev/fuse` の connection fd が無い）。
 
-**F**: 3種の差が誤差程度なら、FUSEの高速化研究には投資しない。
-FS内部の設計研究を優先する（方針どおり）。
+**判断**: FUSE を高速化する研究には深く投資しない（方針どおり）。最小FSで
+(a) 通常、(b) io_uring transport、(c) passthrough（データ）を meta_bench と順次読みで測り、
+metadata が改善するかだけを確認する。
 
-**N**: passthroughのデータ読みベンチ、uring有効化の方法確定。
+**F**: io_uring でも create/stat が改善しなければ、FUSE 路線を捨てる。
+passthrough のデータ改善は metadata 主導のCIには影響しない。
 
 ---
 

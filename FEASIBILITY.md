@@ -66,6 +66,7 @@ nested VM（自前カーネル）とFUSEを併用する。モジュールを唯�
 - FUSE passthrough は kernel 7.0 で対応するが、`CONFIG_FUSE_PASSTHROUGH` と
   `CAP_SYS_ADMIN`、libfuse ≥ 3.17.1 が必要。24.04の libfuse 3.14 では不可なので、
   必要なら libfuse をソースからビルドするか ioctl を直接使う。
+  FUSE-over-io_uring は libfuse ≥ 3.18.0（最新安定 3.18.3）＋ `enable_uring=1` が必要。
 
 ## 4. I/O とディスク
 
