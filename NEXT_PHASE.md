@@ -310,6 +310,10 @@ L2→L3 は永続化、L3→L4 は追加意味論。各段の差を `BENCHMARKS.
 - **End-to-end**: git / tar / npm / pnpm / cargo / agent探索が kfs 上で成功。
   残差は書き込み系（arm64 の cargo が最大28倍、npm 7.7倍）。ボトルネックは backing file への
   同期書き込みで、P1（バッチ予約・per-shard segment）の根拠になる（BENCHMARKS §10.11）。
+- **Write-path ablation**（BENCHMARKS §10.12 `[M]`）: 64 KiB の有界バッファで npm は 3.7–5.0倍、
+  arm64 cargo build は 3.8倍改善。unmount flush は 7–11 ms で先送りではない。
+  バッファを増やしても改善せず、残る最大コストは単一 write-buffer ロックの待ち。
+  次は per-shard segment。メモリは索引 3.6–3.7 MB＋バッファ 64 KiB。
 
 ## 10. 実装言語の方針（2026-12-15）
 

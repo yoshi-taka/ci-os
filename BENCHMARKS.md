@@ -407,6 +407,46 @@ mmap を使うツール（リンカ等）はまだ動かない。
 
 **限界**: 各1回、依存なしの小さなcargoプロジェクト、ネットワーク時間を含む。cgroupメモリ予算は未実施。
 
+### 10.12 Write-path ablation（2026-12-15 `[M]`）
+
+`experiments/kfs/ablate.sh`: fresh 2 GB image per config、`log_mode`/`buf_kb` はモジュールパラメータ。
+アプリ時間と unmount（flush）時間を分離。単位秒（x86_64 / arm64）。maxrss は約187 MB (npm)、92–112 MB (cargo)。
+
+| config | meta t4 | npm | cargo-new | cargo-build | unmount ms |
+|---|---:|---:|---:|---:|---:|
+| direct (mode 0) | 0.15 / 0.22 | 2.45 / 2.38 | 0.02 / 0.02 | 11.63 / 0.69 | 8 / 11 |
+| buf 64 KiB | 0.13 / 0.15 | **0.49 / 0.64** | 0.01 / 0.02 | **0.07 / 0.19** | 7 / 10 |
+| buf 256 KiB | 0.13 / 0.14 | 0.48 / 0.64 | 0.01 / 0.02 | 0.07 / 0.18 | 8 / 10 |
+| buf 1 MiB | 0.13 / 0.13 | 0.49 / 0.65 | 0.01 / 0.02 | 0.07 / 0.18 | 8 / 11 |
+| buf 4 MiB | 0.12 / 0.13 | 0.48 / 0.64 | 0.01 / 0.02 | 0.07 / 0.18 | 9 / 10 |
+
+**計測値（1 run 全体の累積、x86_64）**
+
+| config | kernel_write calls | kernel_write time | buffer wait | buffer hold |
+|---|---:|---:|---:|---:|
+| 64 KiB | 1,876 | 39.8 ms | 103.9 ms | 50.0 ms |
+| 256 KiB | 436 | 31.1 ms | 92.6 ms | 41.4 ms |
+| 1 MiB | 109 | 28.7 ms | 92.5 ms | 39.4 ms |
+| 4 MiB | 27 | 28.7 ms | 92.0 ms | 37.5 ms |
+
+arm64 も同様（64 KiB: kw 42.4 ms、wait 105.9 ms。4 MiB: kw 23.9 ms、wait 68.9 ms）。
+
+**観察**
+- バッファリングで書き込み系が大きく改善: npm は x64 5.0倍 / arm64 3.7倍、cargo build は arm64 3.8倍。
+  x64 direct の cargo 11.63 s は他条件（arm64 0.69 s）と大きく乖離する**外れ値**であり、
+  166倍という数字は再現まで主張しない。
+- **unmount の flush は 7–11 ms** で、秒単位の改善を先送りしただけではない。
+- 64 KiB 以上ではアプリ時間がほぼ同じ。kernel_write 回数は 1,876→27 と70倍減るが、
+  kernel_write 時間は約29 msで頭打ち。**残るのは per-call コストではなく、
+  単一 write-buffer ロックの待ち（~92 ms）と backing FS の処理**。
+- したがって次の最適化は per-shard segment / ロック分割であり、バッファを4 MiBに増やすことではない。
+  メモリ効率からも 64 KiB を既定とする。
+- read-after-write は未flush範囲をバッファから読むことで維持。fsync はバッファをflushして
+  エラーを返す（物理フラッシュはしない）。
+- log無効（mode 2）の上限実験は実装済みだが未実行。
+
+**限界**: 各config 各arch 1回。npmはネットワークを含む。cgroupメモリ予算下の比較は未実施。
+
 
 
 ## 11. 結果の解釈ルール
