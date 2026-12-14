@@ -51,3 +51,48 @@ jobs:
           path: kfs-${{ matrix.arch }}/
           retention-days: 30
           if-no-files-found: warn
+
+  ablation:
+    name: ablation-${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: install headers and tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential
+          sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
+
+      - name: build
+        run: |
+          make -C experiments/kfs
+          cc -O2 -pthread -o experiments/kfs/meta_bench experiments/bench/meta_bench.c
+
+      - name: run ablation
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" BENCH="$PWD/experiments/kfs/meta_bench" \
+            bash experiments/kfs/ablate.sh "ablation-${{ matrix.arch }}" || true
+          sudo chown -R "$(id -u):$(id -g)" "ablation-${{ matrix.arch }}" || true
+
+      - name: upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ablation-${{ matrix.arch }}
+          path: ablation-${{ matrix.arch }}/
+          retention-days: 30
+          if-no-files-found: warn

@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# Write-path ablation for kfs. Must run as root (insmod/mount).
+#
+# Configurations:
+#   direct     log_mode=0 (one kernel_write per unit, current baseline)
+#   buf-64K    log_mode=1 buf_kb=64
+#   buf-256K   log_mode=1 buf_kb=256
+#   buf-1M     log_mode=1 buf_kb=1024
+#   buf-4M     log_mode=1 buf_kb=4096
+#
+# Every configuration gets a fresh 2 GB sparse image. Application time and
+# unmount (flush) time are recorded separately.
+# Usage: ablate.sh [outdir]
+set -uo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+KO="$HERE/kfs.ko"
+BENCH="${BENCH:-$HERE/meta_bench}"
+OUT="${1:-$HERE/ablation-results}"
+MNT=/tmp/kfs-ablate-mnt
+IMG=/tmp/kfs-ablate.img
+N="${N:-5000}"
+
+[ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
+mkdir -p "$OUT" "$MNT"
+printf 'config,suite,elapsed_s,user_s,sys_s,maxrss_kb\n' > "$OUT/ablation.csv"
+: > "$OUT/stats.txt"
+: > "$OUT/unmount.csv"
+
+run_cfg() { # label mode kb
+	local label=$1 mode=$2 kb=$3
+	local t0 t1
+
+	echo "### $label (log_mode=$mode buf_kb=$kb)"
+	rm -f "$IMG"
+	truncate -s 2G "$IMG"
+	dmesg -C 2>/dev/null || true
+	if ! insmod "$KO" log_mode="$mode" buf_kb="$kb"; then
+		echo "$label,insmod,FAIL" >> "$OUT/ablation.csv"
+		return
+	fi
+	if ! mount -t kfs "$IMG" "$MNT"; then
+		echo "$label,mount,FAIL" >> "$OUT/ablation.csv"
+		rmmod kfs
+		return
+	fi
+
+	/usr/bin/time -f "$label,meta-t4,%e,%U,%S,%M" -a -o "$OUT/ablation.csv" \
+		"$BENCH" -n "$N" -t 4 -d "$MNT/bench" --layout tree \
+		> "$OUT/$label-meta.csv" 2>&1
+	rm -rf "$MNT/bench"
+
+	mkdir -p "$MNT/e2e/npm"
+	printf '{"name":"x","version":"1.0.0","dependencies":{"typescript":"^5","lodash":"^4"}}' \
+		> "$MNT/e2e/npm/package.json"
+	/usr/bin/time -f "$label,npm,%e,%U,%S,%M" -a -o "$OUT/ablation.csv" \
+		sh -c "cd '$MNT/e2e/npm' && npm install --no-audit --no-fund" \
+		> "$OUT/$label-npm.log" 2>&1
+
+	mkdir -p "$MNT/e2e/cargo"
+	( cd "$MNT/e2e/cargo" && cargo new -q app --vcs none )
+	/usr/bin/time -f "$label,cargo-new,%e,%U,%S,%M" -a -o "$OUT/ablation.csv" \
+		sh -c "cd '$MNT/e2e/cargo' && cargo new -q app2 --vcs none" \
+		> "$OUT/$label-cargonew.log" 2>&1
+	/usr/bin/time -f "$label,cargo-build,%e,%U,%S,%M" -a -o "$OUT/ablation.csv" \
+		sh -c "cd '$MNT/e2e/cargo/app' && cargo build" \
+		> "$OUT/$label-cargo.log" 2>&1
+
+	t0=$(date +%s%N)
+	umount "$MNT" || umount -l "$MNT"
+	t1=$(date +%s%N)
+	echo "$label,umount-ms,$(( (t1 - t0) / 1000000 ))" >> "$OUT/unmount.csv"
+	rmmod kfs
+	dmesg | grep -E 'kfs: (stats|index)' >> "$OUT/stats.txt" || true
+}
+
+run_cfg direct 0 256
+run_cfg buf-64K 1 64
+run_cfg buf-256K 1 256
+run_cfg buf-1M 1 1024
+run_cfg buf-4M 1 4096
+
+echo "== ablation =="
+cat "$OUT/ablation.csv"
+echo "== unmount =="
+cat "$OUT/unmount.csv"
+echo "== stats =="
+cat "$OUT/stats.txt"

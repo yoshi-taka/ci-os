@@ -37,6 +37,7 @@
 #include <linux/hashtable.h>
 #include <linux/init.h>
 #include <linux/kernel.h>
+#include <linux/ktime.h>
 #include <linux/list.h>
 #include <linux/magic.h>
 #include <linux/mnt_idmapping.h>
@@ -44,6 +45,7 @@
 #include <linux/mutex.h>
 #include <linux/pagevec.h>
 #include <linux/pagemap.h>
+#include <linux/sched/mm.h>
 #include <linux/slab.h>
 #include <linux/statfs.h>
 #include <linux/time.h>
@@ -58,6 +60,14 @@
 #define KFS_CHUNK (256 * 1024)
 #define KFS_NAME_MAX 255
 #define KFS_ALIGN 8
+
+static int log_mode = 1; /* 0 direct, 1 buffered, 2 discard (ablation only) */
+module_param(log_mode, int, 0444);
+MODULE_PARM_DESC(log_mode, "0=direct, 1=buffered, 2=discard writes (ablation)");
+
+static unsigned int buf_kb = 256;
+module_param(buf_kb, uint, 0444);
+MODULE_PARM_DESC(buf_kb, "bounded write buffer size in KiB");
 
 /* ---------------- on-disk log ---------------- */
 
@@ -126,8 +136,20 @@ struct kfs_node {
 
 struct kfs_sb_info {
 	struct file *backing;
-	struct mutex log_lock;  /* protects tail */
+	struct mutex log_lock;  /* protects tail in direct mode */
 	u64 tail;
+	struct mutex wbuf_lock; /* protects the bounded write buffer */
+	u8 *wbuf;
+	size_t wbuf_cap;
+	size_t wbuf_used;
+	u64 wbuf_off;
+	atomic64_t st_wait_ns;
+	atomic64_t st_hold_ns;
+	atomic64_t st_kw_calls;
+	atomic64_t st_kw_ns;
+	atomic64_t st_kw_bytes;
+	atomic64_t st_flush_calls;
+	atomic64_t st_flush_ns;
 	atomic64_t next_ino;
 	atomic64_t n_nodes;
 	atomic64_t n_children;
@@ -318,28 +340,166 @@ static void kfs_extent_replace(struct kfs_node *n, u64 foff, u64 doff, u64 len)
  * Reserve `len` bytes (8-byte aligned) at the tail and return the offset.
  * The caller performs the actual write outside the lock.
  */
-static u64 kfs_reserve(struct kfs_sb_info *sbi, u64 len)
-{
-	u64 off;
-
-	len = ALIGN(len, KFS_ALIGN);
-	mutex_lock(&sbi->log_lock);
-	off = ALIGN(sbi->tail, KFS_ALIGN);
-	sbi->tail = off + len;
-	mutex_unlock(&sbi->log_lock);
-	return off;
-}
+/*
+ * Reserve `len` aligned bytes at the tail and return the offset.
+ * Kept for direct-mode experiments; the buffered path uses kfs_emit().
+ */
 
 static int kfs_write_at(struct kfs_sb_info *sbi, u64 off, const void *buf,
 			size_t len)
 {
 	loff_t pos = off;
 	ssize_t ret;
+	unsigned int nofs;
 
+	nofs = memalloc_nofs_save();
 	ret = kernel_write(sbi->backing, buf, len, &pos);
+	memalloc_nofs_restore(nofs);
 	if (ret < 0)
 		return ret;
 	return ret == (ssize_t)len ? 0 : -EIO;
+}
+
+/* Write the buffered prefix out with one kernel_write. Caller holds wbuf_lock. */
+static int kfs_flush_locked(struct kfs_sb_info *sbi)
+{
+	loff_t pos;
+	ssize_t r;
+	u64 t0, dt;
+	unsigned int nofs;
+
+	if (!sbi->wbuf_used)
+		return 0;
+	pos = sbi->wbuf_off;
+	t0 = ktime_get_ns();
+	nofs = memalloc_nofs_save();
+	r = kernel_write(sbi->backing, sbi->wbuf, sbi->wbuf_used, &pos);
+	memalloc_nofs_restore(nofs);
+	dt = ktime_get_ns() - t0;
+	atomic64_inc(&sbi->st_kw_calls);
+	atomic64_add(dt, &sbi->st_kw_ns);
+	if (r < 0)
+		return (int)r;
+	if ((size_t)r != sbi->wbuf_used)
+		return -EIO;
+	atomic64_add(r, &sbi->st_kw_bytes);
+	atomic64_inc(&sbi->st_flush_calls);
+	atomic64_add(dt, &sbi->st_flush_ns);
+	sbi->wbuf_off += sbi->wbuf_used;
+	sbi->wbuf_used = 0;
+	return 0;
+}
+
+/*
+ * Append one unit (a then b, zero-padded to 8 bytes) and return its offset.
+ * Buffered mode keeps at most wbuf_cap bytes pending; a full buffer is
+ * flushed synchronously (backpressure), never grown.
+ */
+static int kfs_emit(struct kfs_sb_info *sbi, const void *a, size_t alen,
+		    const void *b, size_t blen, u64 *off_out)
+{
+	size_t total = ALIGN(alen + blen, KFS_ALIGN);
+	u64 t0 = ktime_get_ns();
+	int err = 0;
+
+	if (log_mode == 1) {
+		u64 h0;
+
+		mutex_lock(&sbi->wbuf_lock);
+		atomic64_add(ktime_get_ns() - t0, &sbi->st_wait_ns);
+		h0 = ktime_get_ns();
+		if (sbi->wbuf_used + total > sbi->wbuf_cap)
+			err = kfs_flush_locked(sbi);
+		if (!err && total > sbi->wbuf_cap) {
+			/* unit larger than the buffer: direct write after flush */
+			u64 off = sbi->wbuf_off;
+
+			err = kfs_write_at(sbi, off, a, alen);
+			if (!err && b && blen)
+				err = kfs_write_at(sbi, off + alen, b, blen);
+			if (!err) {
+				sbi->wbuf_off += total;
+				sbi->tail = sbi->wbuf_off;
+				*off_out = off;
+			}
+		} else if (!err) {
+			u64 off = sbi->wbuf_off + sbi->wbuf_used;
+
+			memcpy(sbi->wbuf + sbi->wbuf_used, a, alen);
+			if (b && blen)
+				memcpy(sbi->wbuf + sbi->wbuf_used + alen, b, blen);
+			if (total > alen + blen)
+				memset(sbi->wbuf + sbi->wbuf_used + alen + blen, 0,
+				       total - alen - blen);
+			sbi->wbuf_used += total;
+			sbi->tail = sbi->wbuf_off + sbi->wbuf_used;
+			*off_out = off;
+		}
+		atomic64_add(ktime_get_ns() - h0, &sbi->st_hold_ns);
+		mutex_unlock(&sbi->wbuf_lock);
+		return err;
+	}
+
+	mutex_lock(&sbi->log_lock);
+	{
+		u64 off = ALIGN(sbi->tail, KFS_ALIGN);
+
+		sbi->tail = off + total;
+		*off_out = off;
+	}
+	mutex_unlock(&sbi->log_lock);
+	if (log_mode == 2)
+		return 0;
+	err = kfs_write_at(sbi, *off_out, a, alen);
+	if (!err && b && blen)
+		err = kfs_write_at(sbi, *off_out + alen, b, blen);
+	return err;
+}
+
+/*
+ * Read from the backing store, serving ranges still sitting in the write
+ * buffer. Keeps read-after-write coherent without flushing on every read.
+ */
+static ssize_t kfs_read_backing(struct kfs_sb_info *sbi, void *dst, size_t len,
+				loff_t pos)
+{
+	size_t done = 0;
+
+	while (done < len) {
+		size_t n = 0;
+		size_t want;
+		loff_t p;
+		ssize_t r;
+
+		if (log_mode == 1) {
+			u64 bs, be;
+
+			mutex_lock(&sbi->wbuf_lock);
+			bs = sbi->wbuf_off;
+			be = sbi->wbuf_off + sbi->wbuf_used;
+			if ((u64)pos >= bs && (u64)pos < be) {
+				n = min_t(size_t, len - done, be - (u64)pos);
+				memcpy((char *)dst + done,
+				       sbi->wbuf + ((u64)pos - bs), n);
+			}
+			mutex_unlock(&sbi->wbuf_lock);
+			if (n) {
+				done += n;
+				pos += n;
+				continue;
+			}
+		}
+		want = len - done;
+		p = pos;
+		r = kernel_read(sbi->backing, (char *)dst + done, want, &p);
+		if (r <= 0)
+			break;
+		done += r;
+		pos += r;
+		if ((size_t)r < want)
+			break;
+	}
+	return done;
 }
 
 static int kfs_log(struct kfs_sb_info *sbi, u16 type, u64 ino, u64 parent,
@@ -371,50 +531,34 @@ static int kfs_log(struct kfs_sb_info *sbi, u16 type, u64 ino, u64 parent,
 		memcpy((char *)r + KFS_REC_HDR + nlen + 1, name2, n2len);
 	}
 
-	off = kfs_reserve(sbi, rlen);
-	ret = kfs_write_at(sbi, off, r, rlen);
+	off = 0;
+	ret = kfs_emit(sbi, r, rlen, NULL, 0, &off);
 	kfree(r);
 	return ret;
 }
 
-static int kfs_append_data(struct kfs_sb_info *sbi, const void *buf, size_t len,
-			   u64 *doff)
-{
-	u64 off = kfs_reserve(sbi, len);
-	int ret = kfs_write_at(sbi, off, buf, len);
-
-	if (ret)
-		return ret;
-	*doff = off;
-	return 0;
-}
-
 /*
  * Append one self-describing write unit: [record header][data].
- * Reserving the whole unit at once keeps records and data from interleaving,
- * so replay can skip the data by length. Data is written before the header.
+ * The unit is emitted atomically, so replay can skip the data by length.
+ * The data offset is implied by the record position (header size), which
+ * keeps the record independent of the buffer's current offset.
  */
 static int kfs_append_write(struct kfs_sb_info *sbi, u64 ino, u64 foff,
 			    const void *data, size_t len, u64 *doff)
 {
 	struct kfs_rec rec;
-	u64 off = kfs_reserve(sbi, KFS_REC_HDR + len);
-	u64 d = off + KFS_REC_HDR;
+	u64 off = 0;
 	int err;
 
-	err = kfs_write_at(sbi, d, data, len);
-	if (err)
-		return err;
 	memset(&rec, 0, sizeof(rec));
 	rec.magic = cpu_to_le32(KFS_MAGIC);
 	rec.type = cpu_to_le16(KFS_REC_WRITE);
 	rec.ino = cpu_to_le64(ino);
 	rec.foff = cpu_to_le64(foff);
-	rec.doff = cpu_to_le64(d);
 	rec.len = cpu_to_le64(len);
-	err = kfs_write_at(sbi, off, &rec, KFS_REC_HDR);
+	err = kfs_emit(sbi, &rec, KFS_REC_HDR, data, len, &off);
 	if (!err)
-		*doff = d;
+		*doff = off + KFS_REC_HDR;
 	return err;
 }
 
@@ -618,8 +762,10 @@ static int kfs_replay(struct kfs_sb_info *sbi, u64 start, u64 end,
 		char name[2 * (KFS_NAME_MAX + 1)];
 		u16 nlen;
 		u64 rec_end;
+		u64 rec_start;
 		size_t got;
 
+		rec_start = (u64)r.pos - (u64)(r.len - r.off);
 		got = kfs_rd_read(&r, &rec, KFS_REC_HDR);
 		if (got != KFS_REC_HDR)
 			break; /* torn tail */
@@ -646,6 +792,8 @@ static int kfs_replay(struct kfs_sb_info *sbi, u64 start, u64 end,
 				      KFS_ALIGN) - KFS_REC_HDR;
 			if (kfs_rd_skip(&r, payload))
 				break;
+			/* data starts right after the header */
+			rec.doff = cpu_to_le64(rec_start + KFS_REC_HDR);
 		}
 		err = kfs_apply_record(sbi, &rec, name);
 		if (err)
@@ -1071,16 +1219,24 @@ static int kfs_symlink(struct mnt_idmap *idmap, struct inode *dir,
 static int kfs_fsync(struct file *file, loff_t start, loff_t end, int datasync)
 {
 	/*
-	 * Ephemeral-first semantics: fsync succeeds but does not force the
-	 * backing file to stable storage. The CI workspace is discarded on
-	 * failure and artifacts are exported explicitly. A durability profile
-	 * would call vfs_fsync(sbi->backing, 0) here.
+	 * Ephemeral-first: fsync pushes pending records into the backing
+	 * filesystem's page cache but does not force a physical disk flush.
+	 * The buffer is flushed so errors are reported and a later remount
+	 * sees a complete log. A durability profile would add
+	 * vfs_fsync(sbi->backing, 0).
 	 */
-	(void)file;
+	struct kfs_sb_info *sbi = KFS_SBI(file_inode(file)->i_sb);
+	int err = 0;
+
 	(void)start;
 	(void)end;
 	(void)datasync;
-	return 0;
+	if (log_mode == 1) {
+		mutex_lock(&sbi->wbuf_lock);
+		err = kfs_flush_locked(sbi);
+		mutex_unlock(&sbi->wbuf_lock);
+	}
+	return err;
 }
 
 /* ---------------- page cache and mmap ---------------- */
@@ -1119,7 +1275,7 @@ static int kfs_read_folio(struct file *file, struct folio *folio)
 				ssize_t r;
 
 				chunk = min_t(u64, left, e->len - within);
-				r = kernel_read(sbi->backing, dst, chunk, &dpos);
+				r = kfs_read_backing(sbi, dst, chunk, dpos);
 				if (r <= 0) {
 					err = -EIO;
 					break;
@@ -1287,7 +1443,7 @@ static int kfs_read_all(struct kfs_node *n, struct kfs_sb_info *sbi, char *dst,
 			ssize_t r;
 
 			chunk = min_t(u64, left, e->len - within);
-			r = kernel_read(sbi->backing, dst, chunk, &dpos);
+			r = kfs_read_backing(sbi, dst, chunk, dpos);
 			if (r <= 0) {
 				mutex_unlock(&n->lock);
 				return -EIO;
@@ -1386,7 +1542,7 @@ static ssize_t kfs_read_iter(struct kiocb *iocb, struct iov_iter *to)
 			chunk = min_t(size_t, left, KFS_CHUNK);
 			chunk = min_t(u64, chunk, e->len - within);
 			dpos = e->doff + within;
-			r = kernel_read(sbi->backing, buf, chunk, &dpos);
+			r = kfs_read_backing(sbi, buf, chunk, dpos);
 			if (r <= 0) {
 				pr_err("kfs: read failed ino=%llu pos=%lld doff=%lld len=%zu ret=%zd\n",
 				       n->ino, (long long)pos, (long long)dpos,
@@ -1555,6 +1711,19 @@ static void kfs_put_super(struct super_block *sb)
 	unsigned long flags;
 	int b;
 
+	if (log_mode == 1 && sbi->wbuf) {
+		mutex_lock(&sbi->wbuf_lock);
+		kfs_flush_locked(sbi);
+		mutex_unlock(&sbi->wbuf_lock);
+	}
+	pr_info("kfs: stats mode=%d buf_kb=%u wait_ns=%lld hold_ns=%lld kw_calls=%lld kw_ns=%lld kw_bytes=%lld flush_calls=%lld flush_ns=%lld\n",
+		log_mode, buf_kb, atomic64_read(&sbi->st_wait_ns),
+		atomic64_read(&sbi->st_hold_ns), atomic64_read(&sbi->st_kw_calls),
+		atomic64_read(&sbi->st_kw_ns), atomic64_read(&sbi->st_kw_bytes),
+		atomic64_read(&sbi->st_flush_calls),
+		atomic64_read(&sbi->st_flush_ns));
+	kvfree(sbi->wbuf);
+
 	pr_info("kfs: index nodes=%lld children=%lld name_bytes=%lld extents=%lld approx_bytes=%lld\n",
 		atomic64_read(&sbi->n_nodes), atomic64_read(&sbi->n_children),
 		atomic64_read(&sbi->n_names), atomic64_read(&sbi->n_extents),
@@ -1603,6 +1772,7 @@ static int kfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	if (!sbi)
 		return -ENOMEM;
 	mutex_init(&sbi->log_lock);
+	mutex_init(&sbi->wbuf_lock);
 	spin_lock_init(&sbi->nodes_lock);
 	hash_init(sbi->nodes);
 	atomic64_set(&sbi->next_ino, 1);
@@ -1683,6 +1853,18 @@ static int kfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	sb->s_op = &kfs_super_operations;
 	sb->s_time_gran = 1;
 	sb->s_flags |= SB_NOATIME | SB_NOSUID | SB_NODEV;
+
+	if (log_mode == 1) {
+		sbi->wbuf_cap = (size_t)buf_kb * 1024;
+		if (sbi->wbuf_cap < 4096)
+			sbi->wbuf_cap = 4096;
+		sbi->wbuf = kvmalloc(sbi->wbuf_cap, GFP_KERNEL);
+		if (!sbi->wbuf) {
+			err = -ENOMEM;
+			goto err_file;
+		}
+		sbi->wbuf_off = sbi->tail;
+	}
 
 	root = kfs_iget(sb, 1);
 	if (IS_ERR(root)) {
