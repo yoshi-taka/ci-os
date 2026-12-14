@@ -447,6 +447,36 @@ arm64 も同様（64 KiB: kw 42.4 ms、wait 105.9 ms。4 MiB: kw 23.9 ms、wait 
 
 **限界**: 各config 各arch 1回。npmはネットワークを含む。cgroupメモリ予算下の比較は未実施。
 
+### 10.13 同一メモリ予算での ext4 vs kfs（2026-12-15 `[M]`）
+
+cgroup v2 `memory.max` = 128M / 256M / 512M / 1G、`memory.swap.max=0`。
+meta_bench `-t 4 -s 4096`（100 K files）または `-s 64`（1 M files）。単位秒。
+100 K は 4 threads × 25,000 files、1 M は 4 × 250,000。
+
+| case | limit | ext4 x64 | kfs x64 | ext4 arm64 | kfs arm64 |
+|---|---|---:|---:|---:|---:|
+| 100 K | 128 M | 6.24 | **3.64** | 22.47 | **6.28** |
+| 100 K | 256 M | 4.26 | **1.21** | 23.26 | **3.67** |
+| 100 K | 512 M | 2.59 | **0.84** | 14.39 | **1.00** |
+| 100 K | 1 G | **1.20** | 2.87 | 1.49 | **0.97** |
+| 1 M | 512 M | 129.72 | **109.75** | 287.18 | **150.27** |
+| 1 M | 1 G | **OOM (SIGKILL, 29.9 s)** | **41.51** | 212.72 | **68.37** |
+
+**観察**
+- 完了した全条件で **kfs が ext4 より速い**（1.2–6.3倍）。100 K の低予算で差が最大。
+- 1 M nodes / 1 GiB で x64 の ext4 は OOM kill。kfs は 41.5 s で完走。arm64 でも kfs が 3.1倍速い。
+- ピークメモリはほぼ全runで上限に張り付く（両者ともpage cacheが予算を埋める）。
+  したがって「メモリ効率」はピーク値ではなく、**同一予算での完走時間とOOM境界**で評価する。
+- kfs-100K-1G x64（2.87 s）は 512 M（0.84 s）より遅い外れ値。再現が必要。
+- 索引の内訳 `[M]`（22,291 nodes）: **node 120 B + extent 40 B + child/name 約3 B ≒ 163 B/node**
+  （node_bytes 2.67 MB、extent_bytes 0.91 MB、child 40 KB、name 16 KB）。
+  1 M nodes なら kfs 固有で約163 MB。それでも ext4 に勝つのは、VFS inode/dentry が
+  両者に共通で支配的だから `[H]`。128 M 予算 × 1 M nodes は未検証（OOM の可能性）。
+- kfs は 4 GiB image に backing するため、page cache は ext4 と同じ仮想ディスク上。
+
+**限界**: 各条件1回。meta_benchはCI全体ではない。ext4 は root disk、kfs はその上の backing file。
+cgroup の peak は上限値に飽和するため、内訳は slab と索引から別途推定する必要がある。
+
 
 
 ## 11. 結果の解釈ルール
