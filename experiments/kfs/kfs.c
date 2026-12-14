@@ -69,6 +69,10 @@ static unsigned int buf_kb = 256;
 module_param(buf_kb, uint, 0444);
 MODULE_PARM_DESC(buf_kb, "bounded write buffer size in KiB");
 
+static bool no_meta_log;
+module_param(no_meta_log, bool, 0444);
+MODULE_PARM_DESC(no_meta_log, "ablation: skip metadata records (runtime correct, not remountable)");
+
 /* ---------------- on-disk log ---------------- */
 
 enum kfs_rec_type {
@@ -520,14 +524,22 @@ static int kfs_log(struct kfs_sb_info *sbi, u16 type, u64 ino, u64 parent,
 		   size_t nlen, const char *name2, size_t n2len)
 {
 	struct kfs_rec *r;
+	char stack[512];
 	size_t total = nlen + (name2 ? 1 + n2len : 0);
 	size_t rlen = ALIGN(KFS_REC_HDR + total, KFS_ALIGN);
 	u64 off;
 	int ret;
 
-	r = kzalloc(rlen, GFP_KERNEL);
-	if (!r)
-		return -ENOMEM;
+	if (no_meta_log)
+		return 0;
+	if (rlen <= sizeof(stack)) {
+		r = (struct kfs_rec *)stack;
+		memset(r, 0, rlen);
+	} else {
+		r = kzalloc(rlen, GFP_KERNEL);
+		if (!r)
+			return -ENOMEM;
+	}
 	r->magic = cpu_to_le32(KFS_MAGIC);
 	r->type = cpu_to_le16(type);
 	r->name_len = cpu_to_le16((u16)total);
@@ -546,7 +558,8 @@ static int kfs_log(struct kfs_sb_info *sbi, u16 type, u64 ino, u64 parent,
 
 	off = 0;
 	ret = kfs_emit(sbi, r, rlen, NULL, 0, &off);
-	kfree(r);
+	if ((void *)r != (void *)stack)
+		kfree(r);
 	return ret;
 }
 

@@ -27,15 +27,16 @@ printf 'config,suite,elapsed_s,user_s,sys_s,maxrss_kb\n' > "$OUT/ablation.csv"
 : > "$OUT/stats.txt"
 : > "$OUT/unmount.csv"
 
-run_cfg() { # label mode kb
-	local label=$1 mode=$2 kb=$3
+run_cfg() { # label mode kb [extra module params]
+	local label=$1 mode=$2 kb=$3 extra=${4:-}
 	local t0 t1
 
-	echo "### $label (log_mode=$mode buf_kb=$kb)"
+	echo "### $label (log_mode=$mode buf_kb=$kb $extra)"
 	rm -f "$IMG"
 	truncate -s 2G "$IMG"
 	dmesg -C 2>/dev/null || true
-	if ! insmod "$KO" log_mode="$mode" buf_kb="$kb"; then
+	# shellcheck disable=SC2086
+	if ! insmod "$KO" log_mode="$mode" buf_kb="$kb" $extra; then
 		echo "$label,insmod,FAIL" >> "$OUT/ablation.csv"
 		return
 	fi
@@ -74,12 +75,34 @@ run_cfg() { # label mode kb
 	dmesg | grep -E 'kfs: (stats|index)' >> "$OUT/stats.txt" || true
 }
 
-run_cfg direct 0 256
-run_cfg atomic-direct 4 64
-run_cfg buf-64K 1 64
-run_cfg buf-256K 1 256
-run_cfg buf-1M 1 1024
-run_cfg buf-4M 1 4096
+# Warm the package/tool caches once so all configurations see the same
+# external cache state; otherwise the first config pays for cold npm/cargo.
+mkdir -p /tmp/kfs-warm/npm
+printf '{"name":"warm","version":"1.0.0","dependencies":{"typescript":"^5","lodash":"^4"}}' \
+	> /tmp/kfs-warm/npm/package.json
+( cd /tmp/kfs-warm/npm && npm install --no-audit --no-fund >/dev/null 2>&1 )
+( cd /tmp/kfs-warm && cargo new -q warmapp --vcs none && cd warmapp && cargo build >/dev/null 2>&1 )
+rm -rf /tmp/kfs-warm
+
+CONFIGS=(
+	"direct 0 256"
+	"atomic-direct 4 64"
+	"buf-64K 1 64"
+	"buf-256K 1 256"
+	"buf-1M 1 1024"
+	"buf-4M 1 4096"
+	"no-meta-log 1 64 no_meta_log=1"
+)
+for rep in 1 2; do
+	for c in "${CONFIGS[@]}"; do
+		echo "rep$rep $c"
+	done
+done | shuf --random-source=<(yes 20261215) > /tmp/kfs-ablate-order.txt
+
+while read -r rep label mode kb extra; do
+	# shellcheck disable=SC2086
+	run_cfg "$label-r$rep" "$mode" "$kb" "$extra"
+done < /tmp/kfs-ablate-order.txt
 
 echo "== ablation =="
 cat "$OUT/ablation.csv"
