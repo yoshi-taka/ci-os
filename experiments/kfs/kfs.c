@@ -22,10 +22,10 @@
  *   - a torn tail record is ignored (the workspace is ephemeral)
  *
  * Limits of this first version (deliberately simple):
- *   - data read/write goes through kernel_read/kernel_write: no mmap
- *   - directory lookup is a linear scan of the child list
  *   - one global append lock (space reservation only)
+ *   - directory lookup is a linear scan of the child list
  *   - no space reclamation until unmount
+ *   - no xattr/ACL, no locks beyond VFS defaults
  */
 #include <linux/atomic.h>
 #include <linux/buffer_head.h>

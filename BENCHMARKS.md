@@ -379,6 +379,35 @@ kfs のカーネル警告なし（x86_64 の kernel-errors 1行は起動時の S
 **限界**: 各arch 1回。runner のノイズと裾が大きい。同一メモリ予算での ext4 比較は未実施。
 mmap を使うツール（リンカ等）はまだ動かない。
 
+### 10.11 End-to-end: kfs vs ext4（2026-12-15 `[M]`）
+
+同一Job内で、kfs マウント上と runner root ext4 上に同じ操作列を実行（`E2E=1`、`test.sh`）。
+単位秒。x86_64 (AWS) / arm64 (Azure)。RSS は npm 約190 MB、cargo 約92–112 MB で両者同程度。
+
+| suite | kfs x64 | ext4 x64 | kfs arm64 | ext4 arm64 |
+|---|---:|---:|---:|---:|
+| git clone (file://) | 0.05 | 0.06 | 0.06 | 0.05 |
+| git status | 0.00 | 0.00 | 0.00 | 0.00 |
+| tar extract | 0.00 | 0.00 | 0.00 | 0.00 |
+| npm install | 1.56 | 0.66 | 5.11 | 0.66 |
+| cargo new | 0.22 | 0.02 | 3.51 | 0.02 |
+| cargo build | 0.54 | 0.10 | 5.11 | 0.18 |
+| agent grep/read/edit | ~0.00 | ~0.00 | ~0.00 | ~0.00 |
+
+**観察**
+- symlink/hardlink 実装後、**全ツールが kfs 上で成功**（npm の `.bin` リンクを含む）。
+- git clone は ext4 と同等。以前の 10–15倍差は `fsync` の実フラッシュが主因だったと示唆される
+  （no-op fsync で解消）。cargo new も x64 で 4.51→0.22 s に短縮。
+- **残る差は書き込み系**: npm は x64 2.4倍 / arm64 7.7倍、cargo build は x64 5.4倍 /
+  arm64 28倍、cargo new は arm64 175倍。arm64 の Azure ディスクが遅く、
+  レコードごとの同期 `kernel_write` とグローバル追記ロックが効いている `[H]`。
+- mmap 実装後も cargo/rustc は動作。意味論エラーは無い。
+- したがって現在の最大ボトルネックは名前空間でもVFSでもなく、**backing fileへの書き込み経路**
+  （バッチ予約・per-shard segment・遅延書き込み）。P1 の優先順位と一致する。
+
+**限界**: 各1回、依存なしの小さなcargoプロジェクト、ネットワーク時間を含む。cgroupメモリ予算は未実施。
+
+
 
 ## 11. 結果の解釈ルール
 
