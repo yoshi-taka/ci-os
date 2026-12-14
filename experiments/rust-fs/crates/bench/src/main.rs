@@ -239,13 +239,23 @@ fn null_bench(a: &Args) {
     let mut rd = Vec::with_capacity(a.iters);
     for _ in 0..a.iters {
         let t0 = Instant::now();
-        let _ = fs::metadata(&p).unwrap();
+        if fs::metadata(&p).is_err() {
+            eprintln!("null bench: {} is not accessible; refusing to report", p.display());
+            std::process::exit(1);
+        }
         st.push(ns(t0));
 
         let t0 = Instant::now();
-        let mut f = File::open(&p).unwrap();
-        let mut b = [0u8; 64];
-        let _ = f.read(&mut b).unwrap();
+        match File::open(&p) {
+            Ok(mut f) => {
+                let mut b = [0u8; 64];
+                let _ = f.read(&mut b);
+            }
+            Err(e) => {
+                eprintln!("null bench: open failed: {e}");
+                std::process::exit(1);
+            }
+        }
         rd.push(ns(t0));
     }
     println!("mode,op,threads,n,mean_ns,p50_ns,p95_ns,p99_ns");

@@ -398,7 +398,6 @@ fn main() {
     let fs = CiFs::new(null);
     let options = vec![
         MountOption::FSName("ci-os".to_string()),
-        MountOption::AutoUnmount,
         MountOption::DefaultPermissions,
     ];
     fuser::mount2(fs, mountpoint, &options).expect("mount failed");

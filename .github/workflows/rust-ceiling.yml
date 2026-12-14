@@ -63,24 +63,31 @@ jobs:
             sudo umount /mnt/ramfs-ceiling
           fi
 
-          # Level 0: null FUSE
-          "$BIN/fusefs" --null mnt &
-          FUSE_PID=$!
-          sleep 1
-          "$BIN/bench" null --dir mnt --iters 100000 > "$OUT/null-fuse.csv" || true
-          fusermount3 -u mnt 2>/dev/null || true
-          kill "$FUSE_PID" 2>/dev/null || true
-          wait "$FUSE_PID" 2>/dev/null || true
-
-          # Level 1/2: in-memory engine behind FUSE
-          "$BIN/fusefs" mnt &
-          FUSE_PID=$!
-          sleep 1
-          "$BIN/bench" path --dir mnt --files 10000 --threads 1 > "$OUT/memfs-fuse-t1.csv" || true
-          "$BIN/bench" path --dir mnt --files 10000 --threads 4 > "$OUT/memfs-fuse-t4.csv" || true
-          fusermount3 -u mnt 2>/dev/null || true
-          kill "$FUSE_PID" 2>/dev/null || true
-          wait "$FUSE_PID" 2>/dev/null || true
+          # Level 0/1/2 FUSE: mount as root (direct mount(2), no helper),
+          # and verify the mount before measuring. A failed mount must never
+          # silently fall through to the underlying ext4 directory.
+          run_fuse() { # label fused args...
+            local label=$1; shift
+            sudo "$BIN/fusefs" "$@" mnt > "$OUT/$label-daemon.log" 2>&1 &
+            sleep 1
+            if findmnt -no FSTYPE -T mnt | grep -qi fuse; then
+              echo "mounted: $(findmnt -no SOURCE,FSTYPE,OPTIONS -T mnt)" > "$OUT/$label-mount.txt"
+              case "$label" in
+                null) sudo "$BIN/bench" null --dir mnt --iters 100000 > "$OUT/null-fuse.csv" || true ;;
+                memfs)
+                  sudo "$BIN/bench" path --dir mnt --files 10000 --threads 1 > "$OUT/memfs-fuse-t1.csv" || true
+                  sudo "$BIN/bench" path --dir mnt --files 10000 --threads 4 > "$OUT/memfs-fuse-t4.csv" || true
+                  ;;
+              esac
+            else
+              echo "FUSE mount FAILED for $label (not measuring)" | tee "$OUT/$label-error.txt"
+            fi
+            sudo umount mnt 2>/dev/null || sudo fusermount3 -u mnt 2>/dev/null || true
+            sudo pkill -f 'release/fusefs' 2>/dev/null || true
+            sleep 1
+          }
+          run_fuse null --null
+          run_fuse memfs
 
           uname -a > "$OUT/context.txt"
           nproc >> "$OUT/context.txt"
