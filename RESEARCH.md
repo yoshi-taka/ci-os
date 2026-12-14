@@ -77,6 +77,11 @@ Phase 1〜4は並行して進む。実行環境の制約が判明するまで理
     メタデータのスケールは裾で壊れる、という中心仮説を支持。
   - 第2回: npm/pnpm を拡充し、summary の経過時間バグを修正。pnpm warm は cold の約12分の1。
     同一Workspace内の内容重複は 1.01–1.14× と小さく、dedup の機会はWorkspace間共有にある。
+- 2026-12-15: 次段階の7ストリームを `NEXT_PHASE.md` に定義し、実験を開始。
+  - create-scaling 分解: ext4のjournal仮説は棄却寄り。VFS＋汎用inode/dentryが大きな割合。
+    cross-mount ≈ same-mount で superblock 直列化は主因でない `[M]`。
+  - metadata layout: 16 B packed が最速、64 B AoS は約2倍遅い。PMU miss数と時間は一致しない `[M]`。
+  - 新候補 C7 Packed Namespace / C8 Directory-Sharded Log / C9 Dual-Interface を追加。
 
 ## 次の実験
 

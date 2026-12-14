@@ -1,0 +1,220 @@
+# Next Phase: 7つの研究ストリーム
+
+2026-12-15開始。各ストリームは **H**（仮説）/ **E**（実験）/ **R**（結果）/
+**F**（反証条件）/ **N**（次の実験）で管理する。結果は追記していく。
+`[M]` は実測、`[H]` は仮説、`[F]` は文献。
+
+---
+
+## 1. 並列性能低下の原因特定
+
+**H**
+- H1a: 4 threadsでの create/rename/unlink の平均悪化は、ext4 の共有メタデータ直列化
+  （jbd2 journal、inode allocator、block allocator）が主因。
+- H1b: VFS の dentry/inode ロックやスーパーブロックロックの寄与は相対的に小さい。
+- H1c: tmpfs/ramfs は ext4 より良くスケールし、FUSE は最悪。
+- H1d: 同一ディレクトリ（shared）は private より悪い（directory i_rwsem）。
+
+**E**
+- `experiments/scaling/run_matrix.sh`: ext4 ordered / no-journal / data=journal /
+  data=writeback、tmpfs、ramfs で同一の meta_bench（N=10 K/thread、1/4 threads、
+  shared/private dir）。
+- クロス比較: 1プロセス4t（1 mount） vs 2プロセス×2t（同一 mount） vs
+  2プロセス×2t（別 mount）。差が「superblock/FS全体の直列化」を分離する。
+
+**R**（2026-12-14/15, x64 AWS + arm64 Azure, 各1回 `[M]`。詳細は BENCHMARKS.md §10.4）
+- ext4 の create は 1t 6.5 µs → 4t 13.8 µs（x64）。tmpfs は 3.0→5.5、ramfs 2.6→4.6。
+  **VFS＋汎用inode/dentry だけで ext4 の約半分のコスト**がある。
+- journal 無しでも create はほぼ同じ（6.46→6.29）。`data=journal` は 2–7倍遅い。
+  → **H1a（jbd2 commit が主因）は棄却寄り**。
+- 別 mount ≈ 同一 mount（436/397/398 ms）。→ **H1b（superblock直列化は主因でない）を支持**。
+- shared directory: create 不変、rename ~2倍、readdir 3–4倍。→ **H1d は操作依存で部分的に支持**。
+- tmpfs でも 1t→4t で約1.8倍遅くなる。VFS/CPU側の共有要因は残る。
+- shared の第1回データはハーネスバグで無効（修正済み）。
+
+**F**
+- no-journal が journal とほぼ同じ、かつ cross-mount が same-mount とほぼ同じなら、
+  ext4 のジャーナル仮説は棄却。VFS/CPU/メモリ帯域を疑う。→ **一部該当**。
+- tmpfs が ext4 より遅ければ、ディスクではなくソフトウェアスタックが支配。→ 該当せず（tmpfsが速い）。
+
+**N**
+- FUSE最小実装（in-memory namespace）で同じベンチ。
+- `perf lock contention` / ext4 tracepoints（`ext4_es_insert_extent`, `jbd2_*`）で
+  待ち時間を分解。
+- 同一メモリ予算（cgroup）での比較。
+
+---
+
+## 2. 各基本操作の理論下限
+
+**H**（1キャッシュミス ≈ 100 ns、64 B line）
+- lookup（warm）: 1 miss + hash ≈ 100–150 ns。dentry cache hit ならほぼこれ。
+- create: 1 bucket probe + 1 store（同一lineに収まる）+ ログ追記。
+  アリーナなら確保はポインタ加算。≈150–300 ns。
+- stat: hot field 1 line ≈ 100 ns。
+- readdir: n×(entry+name) のコピー。64 Bあたり1 miss。
+- read（cached）: memcpy のみ。I/O時は 1 I/O/ページ。
+- write: memcpy + 追記。writebackで償却。
+- unlink: tombstone 1 store ≈ 100 ns（回収は遅延）。
+- rename: 2 probe + 2 store + ordering ≈ 200 ns。
+
+**E**: 理論式と、実測（meta_bench: create 12 µs, unlink 6 µs, stat 0.8 µs）の比較。
+
+**R**
+- 実測の create は下限の約40–100倍。差分の候補: journal（2 writes）、
+  inode確保、block確保、dentry/inode確保、パスwalk、権限・時刻更新。
+- stat 0.8 µs は下限の約8倍。dcache hit後のinode取得とVFSオーバーヘッドを含む。
+
+**F**: 分解実験で「下限に近い操作」が1つも作れなければ、モデルが間違っている。
+
+**N**: 各操作を「VFSのみ（tmpfs上の空ファイル）」で測り、FS固有コストを引き算する。
+
+---
+
+## 3. L2-conscious metadata engine
+
+**H**
+- 16 Bエントリは1ラインに4個、32 Bは2個、64 Bは1個。probe期待回数 ~1.5 なので
+  AoS 16–32 B が有利。
+- ただし SoA（hash配列だけ走査）は probe 中のline数を最小化できる。
+- hot/cold 分離は stat 中心のワークロードに効く。
+- directory-local index（~32 KB/shard）はL2に収まり、TLB局所性も良い。
+- SIMD group probe（16-way）は分岐とline数を削減。
+
+**E**: `experiments/meta_layout/bench_layout.c` で 8 レイアウトを比較。
+N=1 M、Q=4 M、load ~0.5。PMUはrunnerで per-variant 取得。
+
+**R**（2026-12-14/15, x64 AWS + arm64 Azure `[M]`。全表は BENCHMARKS.md §10.5）
+- 最速は packed8（14.8/15.2 ns）、次に soa（16.5/17.1）、packed16/hotcold（17–19）。
+  aos64 は 31–32 ns で約2倍遅い。
+- directory-local（32 KB shard）は packed16 と同等で、L2 residency だけでは勝てない。
+- SIMD group probe はスカラー実装のため swiss が最遅（21–31 ns）。真の SIMD が必要。
+- arm64 の PMU: cache-misses は packed8 10.4 M < packed16 11.5 M < hotcold 13.1 M
+  < soa 15.9 M < aos32 16.2 M < swiss 20.3 M < aos64 23.7 M。
+  **miss 数とレイテンシは一致しない**（soa は miss が多いが速い）。
+- x64 は cache-misses/LLC が取れず、cycles/instructions/dTLB のみ。
+
+**F**: レイアウト間の差がPMUのキャッシュミス差と一致しなければ、「L2-conscious」の
+説明は誤り。差がノイズ以下ならエントリサイズは設計の主因子ではない。
+→ **miss数と時間の不一致を確認**。エントリサイズは効くが、probe実装（分岐・SIMD・
+prefetch）も同等に効く。
+
+**N**: エントリ 16/24/32/64 B の追加、huge page 版、name比較込みのlookup、
+negative lookup、insert/update のコスト。
+
+---
+
+## 4. Disk layout の再検討
+
+**H**
+- 4K random 10–40 K IOPS では、1ファイル1 I/Oは1万ファイルで秒単位。
+  **パッキングは必須**。
+- CASの論理IDと物理配置を分離すれば、同一内容を任意の場所に置ける。
+- directory-based packing は readdir とビルドの局所性に良い。
+- lifetime-based segments は GC を減らす。
+- immutable packed image は base/cache に最適。upperは append-only log。
+
+**E（計画）**
+- npm tree を (a) 個別ファイル、(b) directory-packed segment、(c) 単一tar、(d) EROFS
+  にして、readdir / 全読み / ランダム読み / 展開時間 / 空間を比較。
+- 増幅率を計算: read amplification = 物理read/論理read、write = 物理write/論理write、
+  space = 物理/ユニーク、memory = index bytes/file。
+
+**R**: 未実行。
+
+**F**: packing がランダム読みで大きく劣化し、索引コストが節約を上回るなら、
+directory packingは棄却し、別の局所性（access-order）を試す。
+
+**N**: セグメントサイズ 64 K/256 K/2 M、圧縮有無、prefetch の有無。
+
+---
+
+## 5. 新規アーキテクチャ候補
+
+### C7: Packed Namespace FS
+名前空間をディレクトリ単位のパック配列（16–32 Bエントリ＋名前アリーナ）で持ち、
+データも同じ局所性でパックする。lookupはディレクトリ内ハッシュ、readdirはシーケンシャル。
+- 利点: 空間・局所性・readdir。
+- 欠点: 更新はCOW/ログが必要。巨大ディレクトリの1エントリ更新が高くつく。
+- 反証: node_modules のような 10 K エントリのディレクトリで、更新コストが許容できるか。
+
+### C8: Directory-Sharded Log FS
+ディレクトリ部分木ごとに独立した追記ログとロックを持つ。クロスディレクトリ操作だけ
+2 shardをロック。GCもshard単位。
+- 利点: グローバルロックの排除、局所性、並列スケール。
+- 欠点: renameの原子性、shard間の参照、GCの分散。
+- 反証: rename が多いワークロード（npm/git）でクロスshardコストが支配的になるか。
+
+### C9: Dual-Interface FS
+POSIXパス（VFS）に加え、bulk操作用の制御インターフェースを持つ:
+import/export、checkout、cache restore、workspace clone、snapshot。
+制御は ioctl / io_uring opcode / 制御inode 経由。データは共有リングか fd 渡し。
+- 動機: 50万ファイルのcheckoutは VFS 経由で数百万syscall＋パスwalk。
+  bulkなら1 syscall＋マニフェスト（32 B/file）で済む。
+- 既存の部品: `open_tree`/`move_mount`（mount cloneはO(1)）、`FICLONE`、
+  `copy_file_range`、`io_uring` バッチ、`fsopen`/`fsmount`。
+- 互換性: 通常ツールはPOSIXのまま。CIオーケストレータだけがbulkを使う。
+- 反証: bulkのマニフェスト解析・検証が、VFSのsyscall削減を打ち消すか。
+- これが最も「不要な操作を消す」設計に近い。
+
+**DESIGN.md の候補一覧に C7–C9 を追加する（採点は次の設計レビュー）。**
+
+---
+
+## 6. Generation-Aware CAS Overlay への反証
+
+**H**: 各リスクは個別には致命的でないが、組み合わせとGCが危険。
+
+| リスク | 定量 | 判定 |
+|---|---|---|
+| Content hashing | xxh3 ~20–30 GB/s → 90 MB で 3–5 ms。BLAKE3 ~3 GB/s → 30 ms。2 GB checkout で 0.1–0.7 s | 低（I/O節約が上回る）。検証を遅延できる |
+| Random CAS access | 4K random 10–40 K IOPS。5 K files → 0.15–0.5 s。packing/prefetchで償却可 | 中 |
+| Overlay lookup | 層ごとに ~100 ns。2–3層で ~300 ns。ext4の12 µsより小さい | 低 |
+| Copy-up | 初回書き込みで全ファイルコピー。node_modulesは読み取り専用が多い。新規ビルド出力は直接upperへ | 中（in-place編集に限る） |
+| Log growth | 1 GB build → 1 GB garbage＋新データ。GC無しで2倍の空間 | 中〜高（永続環境） |
+| Reference management | rootとsegmentの参照のみ。snapshot/clone/destroy時だけ更新 | 低 |
+| Physical reclamation | 遅延GC。tail latency | 中 |
+| FUSE overhead | 5–20 µs/op → メタデータでは致命的 | 高（カーネル実装が必要） |
+
+**論理O(1)と物理コストの区別**
+- clone: 論理は参照1つ。物理はデータが残る。dedupはコピーを消すが、GCと参照は残る。
+- destroy: 論理は瞬時。物理はGCが後で行う。
+- snapshot: 論理はマーク。物理は索引checkpoint（粗粒度ならO(index)）。
+
+**F**: FUSE front-endでメタデータを実装した場合に ext4 を上回れなければ、
+「GACOをFUSEで」は棄却。GCのtailが p99 を支配するなら、セグメント設計を変更。
+
+**N**: ハッシュ・CAS lookup・copy-up・GCを個別にマイクロベンチ化し、
+GACOの合成モデルに代入する。
+
+---
+
+## 7. FUSE 高速経路
+
+**H**
+- FUSE通常実装はメタデータで 5–20 µs/op。passthrough はデータだけ速く、メタデータは変わらない。
+- io_uring transport は context switch を減らすが、VFS/FUSE プロトコルの往復は残る。
+- libfuse 3.14 の制約はビルドで解消できる（3.17.1+）。
+
+**E**
+- libfuse をソースからビルド（meson/ninja）。
+- (a) 通常FUSE、(b) passthrough有効、(c) FUSE-over-io_uring の3種で
+  hello/passthrough FS を mount し、meta_bench と順次読みで比較。
+- kernel config (`CONFIG_FUSE_PASSTHROUGH=y`, `CONFIG_FUSE_IO_URING=y`) は実測済み。
+- `enable_uring=N` は sysfs で確認済み。
+
+**R**: 実行中（文献調査 `research/scratch/fuse-fastpath.md`）。
+
+**F**: 3種の差が誤差程度なら、FUSEの高速化研究には投資しない。
+FS内部の設計研究を優先する（方針どおり）。
+
+**N**: passthroughのデータ読みベンチ、uring有効化の方法確定。
+
+---
+
+## 8. 研究ポリシーの運用
+
+- **同一メモリ予算での比較**: 現時点の scaling 実験はメモリ制限なし。次回は cgroup で
+  2/4/8 GB に制限し、tmpfs と ext4 を同じ予算で比較する（tmpfs は size 指定）。
+- **早期収束しない**: C0–C9 を保持。各実験の後に候補表を更新するが、1回の結果で確定しない。
+- **記録**: この文書に H/E/R/F/N を追記し、`BENCHMARKS.md` に生の数値を残す。

@@ -167,7 +167,73 @@ ubuntu-24.04 / AWS x64 / 4 vCPU。依存を増やした npm/pnpm、`--ignore-scr
 **限界**: 各1回。runner のノイズ、ネットワーク時間（npm/cargo fetch）を含む。
 git の合成repoは内容が一意になるよう生成しているため重複率1.00は意味がない。
 
-### 10.3 考察
+### 10.4 Create-scaling decomposition（2026-12-14 第1回 `[M]`）
+
+条件: `meta_bench -n 10000 -t {1,4} --layout tree`、private directories（各threadが別ディレクトリ）。
+単位 µs（平均）。x64=AWS Xeon 6975P-C、arm64=Azure。
+
+| FS | x64 create 1t/4t | x64 unlink 1t/4t | arm64 create 1t/4t | arm64 unlink 1t/4t |
+|---|---:|---:|---:|---:|
+| ext4 ordered | 6.46 / 13.64 | 4.18 / 9.56 | 9.41 / 17.43 | 6.99 / 10.63 |
+| ext4 no-journal | 6.29 / 13.07 | 3.44 / 6.88 | 9.43 / 18.11 | 6.09 / 7.63 |
+| ext4 data=journal | 8.97 / 37.26 | 5.30 / 13.11 | 13.87 / 133.23 | 9.05 / 13.91 |
+| ext4 writeback | 6.56 / 13.70 | 4.19 / 9.62 | 9.73 / 16.92 | 7.20 / 11.08 |
+| tmpfs | 2.93 / 5.38 | 1.68 / 3.28 | 5.10 / 6.25 | 3.38 / 4.33 |
+| ramfs | 2.53 / 4.62 | 1.42 / 2.53 | 4.15 / 5.34 | 2.57 / 3.34 |
+
+Cross test（40 K files 合計の wall time, ms。1 mount 4t / 同一 mount 2×2t / 別 mount 2×2t）:
+
+| FS | x64 | arm64 |
+|---|---|---|
+| ext4 | 436 / 397 / 398 | 480 / 417 / 408 |
+| tmpfs | 199 / 191 / 193 | 238 / 223 / 223 |
+
+**観察**
+- tmpfs/ramfs は ext4 より 2–3倍速い。ディスクではなく **VFS＋汎用inode/dentry** のコストが大きい。
+- journal を外しても create はほぼ変わらない（6.46→6.29）。`data=journal` は 2–7倍遅い。
+  **jbd2 のメタデータcommitは create の主因ではない**。
+- 別 mount ≈ 同一 mount。**ext4 の superblock 全体の直列化は主因ではない**。
+  2プロセス×2t は 1プロセス4t よりやや速い → プロセス内/VFS/CPUの競合。
+- この規模（40 MB）はpage cacheに収まる。ディスクI/Oは主因ではない。
+- **shared-directory の第1回結果はハーネスのバグで無効**。修正版を再実行中。
+
+**shared vs private（ハーネス修正後、4 threads、平均 µs）**
+
+| FS | create priv/shared | rename priv/shared | readdir priv/shared |
+|---|---:|---:|---:|
+| ext4 x64 | 13.8 / 14.6 | 8.4 / 16.5 | 13.0 / 38.1 |
+| tmpfs x64 | 5.5 / 5.6 | 3.3 / 3.7 | 15.8 / 50.5 |
+| ramfs x64 | 4.6 / 4.6 | 2.5 / 3.1 | 14.3 / 54.2 |
+| ext4 arm64 | 17.1 / 14.6 | 7.5 / 13.1 | 11.9 / 42.0 |
+| tmpfs arm64 | 6.4 / 6.8 | 3.9 / 5.1 | 14.0 / 51.1 |
+| ramfs arm64 | 5.4 / 5.6 | 3.1 / 3.3 | 15.1 / 50.5 |
+
+同一ディレクトリ共有の影響は**操作依存**: create はほぼ不変、rename は約2倍、
+readdir は 3–4倍遅い。readdir は directory inode lock を共有するため。
+（shared は256ディレクトリ、private は1024ディレクトリという違いも含む。）
+
+### 10.5 Metadata layout comparison（2026-12-14 `[M]`）
+
+N=1 M entries、Q=4 M lookups、load ~0.5。`cache-misses` はプロセス全体（arm64のみ取得可）。
+
+| variant | bytes/entry | x64 ns | arm64 ns | arm64 cache-misses (M) |
+|---|---:|---:|---:|---:|
+| packed8 | 16 | 14.8 | 15.2 | 10.4 |
+| soa | 24 | 16.5 | 17.1 | 15.9 |
+| hotcold | 32 | 17.6 | 17.7 | 13.1 |
+| packed16 | 32 | 17.2 | 18.8 | 11.5 |
+| dirlocal | 32 | 19.7 | 21.6 | 11.3 |
+| aos32 | 64 | 20.3 | 20.3 | 16.2 |
+| swiss | 26 | 21.4 | 31.3 | 20.3 |
+| aos64 | 128 | 31.0 | 32.2 | 23.7 |
+
+**観察**
+- エントリサイズは効く: 64 B AoS は 16 B packed の約2倍遅い。
+- SoA と directory-local は競合するが、L2サイズのshardが決定的に勝つわけではない。
+- SIMD group probe は**スカラー実装では**勝てない。真の SIMD（SSE/NEON）が必要。
+- cache-miss 数とレイテンシの相関は弱い（SoAはmissが多いが速い）。miss数＝時間とみなさない。
+
+### 10.6 考察
 
 - セットアップ系の律速は「書き込んだバイト数」である（FS write blocks と elapsed の対応）。
 - メタデータの並列スケールは、時間ではなく**裾**で壊れる。設計では p99 を指標に含める。
