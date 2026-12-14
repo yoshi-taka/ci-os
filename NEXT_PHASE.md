@@ -262,7 +262,43 @@ passthrough のデータ改善は metadata 主導のCIには影響しない。
 
 ---
 
-## 8. 研究ポリシーの運用
+## 9. 実行方式の性能上限（Level 0–4）
+
+**方針（2026-12-15）**: 設計を前提にせず、まず実行経路の上限を測る。`DESIGN.md` の
+GACO は候補の一つとして保持し、測定結果から優先順位を引き直す。
+
+| Level | 内容 | 目的 | 状態 |
+|---|---|---|---|
+| 0 | Null FS（固定応答） | 実行経路のオーバーヘッド下限。正しいFSの性能ではない | 実行中 |
+| 1 | 最小の名前空間とメタデータ | lookup/stat/mkdir/create/readdir のコスト | 実行中 |
+| 2 | 正しい基本ファイル操作（volatile） | read/write/truncate/rename/unlink のコスト | 実行中 |
+| 3 | Disk-backed | 永続化・ログ・回収 | 次段階（"diskない"方針に従い後回し） |
+| 4 | CI向け追加意味論 | hardlink/symlink/lock/xattr/mmap 等 | 後段 |
+
+**実行方式**
+
+| 方式 | 実装 | 状態 |
+|---|---|---|
+| Direct userspace engine | `experiments/rust-fs/crates/engine` + `bench engine` | 実装済み |
+| FUSE（Null / MemFs） | `crates/fusefs` + `bench path/null` | workflowで実行中 |
+| FUSE-over-io_uring | `fuser` は `/dev/fuse` ベース。libfuse 3.18+ が必要 | 未検証 |
+| Kernel module | Rust-for-Linux に FS サポートが無い | **Rustでは不可**。tmpfs/ramfs を代理に使う |
+| Kernel-path proxy | `bench path` on tmpfs/ramfs/ext4 | 実装済み |
+| Disk-backed FS | Level 3 | 後段 |
+
+**Level差 = 追加処理のコスト**: L0→L1 は名前空間とメタデータ、L1→L2 はデータ操作、
+L2→L3 は永続化、L3→L4 は追加意味論。各段の差を `BENCHMARKS.md` に記録する。
+
+## 10. 実装言語の方針（2026-12-15）
+
+- 新規プロトタイプは **Rust**。C は新規に書かない（既存の測定ハーネスはそのまま維持）。
+- Rust のビルド・実行・ベンチマークは **GitHub Actions 上**で行う（ローカルはmacOSで
+  FUSE/kernel機能を検証できないため）。
+- カーネルモジュールは Rust-for-Linux にファイルシステムのサポートが無いため、
+  現時点では **Rustでは実現できない**。Cを受け入れるか、nested VMで自前カーネルを
+  動かすかを別途判断する。この制約は数値で偽装しない。
+
+## 11. 研究ポリシーの運用
 
 - **同一メモリ予算での比較**: 現時点の scaling 実験はメモリ制限なし。次回は cgroup で
   2/4/8 GB に制限し、tmpfs と ext4 を同じ予算で比較する（tmpfs は size 指定）。

@@ -82,6 +82,13 @@ Phase 1〜4は並行して進む。実行環境の制約が判明するまで理
     cross-mount ≈ same-mount で superblock 直列化は主因でない `[M]`。
   - metadata layout: 16 B packed が最速、64 B AoS は約2倍遅い。PMU miss数と時間は一致しない `[M]`。
   - 新候補 C7 Packed Namespace / C8 Directory-Sharded Log / C9 Dual-Interface を追加。
+- 2026-12-15: 言語方針と優先順位を再構成。
+  - 新規実装は Rust に限定し、GitHub Actions 上でビルド・実行する。Cは新規に書かない。
+  - 性能上限（Null FS → Level 2、Direct engine / FUSE / kernel代理）を先に測り、
+    支配的コストを特定してから設計へ戻る。Disk-backed は後段。
+  - Rust engine のローカル実測 `[M]`（macOS M1、CI環境ではない）:
+    create 89 ns, write 142 ns, stat 24 ns, read 106 ns, rename 180 ns, unlink 118 ns。
+    runner上の ext4 経路（create 6–13 µs）とは約50–100倍の差がある。
 
 ## 次の実験
 
