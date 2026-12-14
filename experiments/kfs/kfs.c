@@ -555,7 +555,7 @@ static struct inode *kfs_iget(struct super_block *sb, u64 ino)
 
 	if (!inode)
 		return ERR_PTR(-ENOMEM);
-	if (!(inode->i_state & I_NEW))
+	if (!(inode_state_read_once(inode) & I_NEW))
 		return inode;
 
 	n = kfs_node_find(sbi, ino);
@@ -568,7 +568,7 @@ static struct inode *kfs_iget(struct super_block *sb, u64 ino)
 	set_nlink(inode, n->nlink);
 	i_size_write(inode, n->size);
 	inode->i_blocks = (n->size + 511) >> 9;
-	inode->i_atime = inode->i_mtime = inode->i_ctime = current_time(inode);
+	simple_inode_init_ts(inode);
 	inode->i_uid = current_fsuid();
 	inode->i_gid = current_fsgid();
 
@@ -678,16 +678,16 @@ static int kfs_mknod_common(struct inode *dir, struct dentry *dentry,
 	return 0;
 }
 
-static int kfs_create(struct mnt_idmap *idmap, struct inode *dir,
+static int kfs_create(const struct mnt_idmap *idmap, struct inode *dir,
 		      struct dentry *dentry, umode_t mode, bool excl)
 {
 	return kfs_mknod_common(dir, dentry, mode | S_IFREG);
 }
 
-static int kfs_mkdir(struct mnt_idmap *idmap, struct inode *dir,
-		     struct dentry *dentry, umode_t mode)
+static struct dentry *kfs_mkdir(const struct mnt_idmap *idmap, struct inode *dir,
+			       struct dentry *dentry, umode_t mode)
 {
-	return kfs_mknod_common(dir, dentry, mode | S_IFDIR);
+	return ERR_PTR(kfs_mknod_common(dir, dentry, mode | S_IFDIR));
 }
 
 static int kfs_unlink(struct inode *dir, struct dentry *dentry)
@@ -744,7 +744,7 @@ static int kfs_rmdir(struct inode *dir, struct dentry *dentry)
 	return simple_rmdir(dir, dentry);
 }
 
-static int kfs_rename(struct mnt_idmap *idmap, struct inode *old_dir,
+static int kfs_rename(const struct mnt_idmap *idmap, struct inode *old_dir,
 		      struct dentry *old_dentry, struct inode *new_dir,
 		      struct dentry *new_dentry, unsigned int flags)
 {
@@ -819,7 +819,7 @@ static int kfs_rename(struct mnt_idmap *idmap, struct inode *old_dir,
 			     flags);
 }
 
-static int kfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
+static int kfs_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 		       struct iattr *attr)
 {
 	struct inode *inode = d_inode(dentry);
@@ -847,7 +847,7 @@ static int kfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
 		inode->i_uid = attr->ia_uid;
 	if (attr->ia_valid & ATTR_GID)
 		inode->i_gid = attr->ia_gid;
-	inode->i_mtime = inode->i_ctime = current_time(inode);
+	inode_set_mtime_to_ts(inode, inode_set_ctime_current(inode));
 	return 0;
 }
 
