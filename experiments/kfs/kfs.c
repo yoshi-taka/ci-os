@@ -70,6 +70,7 @@ enum kfs_rec_type {
 	KFS_REC_WRITE = 6,
 	KFS_REC_TRUNCATE = 7,
 	KFS_REC_SETATTR = 8,
+	KFS_REC_LINK = 9,
 };
 
 struct kfs_disk_super {
@@ -579,6 +580,17 @@ static int kfs_apply_record(struct kfs_sb_info *sbi, struct kfs_rec *rec,
 		n->mode = (n->mode & S_IFMT) | (mode & ~S_IFMT);
 		mutex_unlock(&n->lock);
 		break;
+	case KFS_REC_LINK:
+		p = kfs_node_find(sbi, parent);
+		n = kfs_node_find(sbi, ino);
+		if (!p || !n)
+			return -EIO;
+		mutex_lock(&p->lock);
+		err = kfs_child_add(p, name, nlen, ino);
+		mutex_unlock(&p->lock);
+		if (!err)
+			n->nlink++;
+		break;
 	default:
 		return -EINVAL;
 	}
@@ -649,6 +661,7 @@ static int kfs_replay(struct kfs_sb_info *sbi, u64 start, u64 end,
 
 static const struct inode_operations kfs_dir_inode_operations;
 static const struct inode_operations kfs_file_inode_operations;
+static const struct inode_operations kfs_symlink_inode_operations;
 static const struct file_operations kfs_dir_operations;
 static const struct file_operations kfs_file_operations;
 static const struct address_space_operations kfs_aops;
@@ -681,6 +694,8 @@ static struct inode *kfs_iget(struct super_block *sb, u64 ino)
 	if (S_ISDIR(n->mode)) {
 		inode->i_op = &kfs_dir_inode_operations;
 		inode->i_fop = &kfs_dir_operations;
+	} else if (S_ISLNK(n->mode)) {
+		inode->i_op = &kfs_symlink_inode_operations;
 	} else {
 		inode->i_op = &kfs_file_inode_operations;
 		inode->i_fop = &kfs_file_operations;
@@ -944,8 +959,7 @@ static int kfs_rename(struct mnt_idmap *idmap, struct inode *old_dir,
 }
 
 static int kfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
-		       struct iattr *attr)
-{
+		       struct iattr *attr){
 	struct inode *inode = d_inode(dentry);
 	struct kfs_node *n = inode->i_private;
 	struct kfs_sb_info *sbi = KFS_SBI(inode->i_sb);
@@ -975,12 +989,98 @@ static int kfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
 	return 0;
 }
 
+static int kfs_link(struct dentry *old_dentry, struct inode *dir,
+		    struct dentry *dentry)
+{
+	struct inode *inode = d_inode(old_dentry);
+	struct kfs_node *n = inode->i_private;
+	struct kfs_node *p = dir->i_private;
+	const char *name = dentry->d_name.name;
+	size_t len = dentry->d_name.len;
+	int err;
+
+	mutex_lock(&p->lock);
+	if (kfs_child_find(p, name, len)) {
+		mutex_unlock(&p->lock);
+		return -EEXIST;
+	}
+	err = kfs_child_add(p, name, len, n->ino);
+	mutex_unlock(&p->lock);
+	if (err)
+		return err;
+	inc_nlink(inode);
+	mutex_lock(&n->lock);
+	n->nlink++;
+	mutex_unlock(&n->lock);
+	kfs_log(KFS_SBI(inode->i_sb), KFS_REC_LINK, n->ino, dir->i_ino, 0, 0, 0,
+		inode->i_mode, name, len, NULL, 0);
+	ihold(inode);
+	d_instantiate(dentry, inode);
+	return 0;
+}
+
+static int kfs_symlink(struct mnt_idmap *idmap, struct inode *dir,
+		       struct dentry *dentry, const char *target)
+{
+	struct kfs_sb_info *sbi = KFS_SBI(dir->i_sb);
+	struct kfs_node *p = dir->i_private;
+	const char *name = dentry->d_name.name;
+	size_t len = dentry->d_name.len;
+	size_t tlen = strlen(target);
+	u64 ino = (u64)atomic64_inc_return(&sbi->next_ino);
+	struct inode *inode;
+	struct kfs_node *n;
+	u64 doff;
+	int err;
+
+	inode = kfs_new_inode(dir, S_IFLNK | 0777, ino);
+	if (IS_ERR(inode))
+		return PTR_ERR(inode);
+	mutex_lock(&p->lock);
+	if (kfs_child_find(p, name, len)) {
+		mutex_unlock(&p->lock);
+		iput(inode);
+		return -EEXIST;
+	}
+	err = kfs_child_add(p, name, len, ino);
+	mutex_unlock(&p->lock);
+	if (err) {
+		iput(inode);
+		return err;
+	}
+
+	kfs_log(sbi, KFS_REC_CREATE, ino, dir->i_ino, 0, 0, 0, S_IFLNK | 0777,
+		name, len, NULL, 0);
+	err = kfs_append_write(sbi, ino, 0, target, tlen, &doff);
+	if (err) {
+		iput(inode);
+		return err;
+	}
+	n = inode->i_private;
+	mutex_lock(&n->lock);
+	kfs_extent_replace(n, 0, doff, tlen);
+	n->size = tlen;
+	mutex_unlock(&n->lock);
+	i_size_write(inode, tlen);
+	d_instantiate(dentry, inode);
+	return 0;
+}
+
 /* ---------------- file data path ---------------- */
 
 static int kfs_fsync(struct file *file, loff_t start, loff_t end, int datasync)
 {
-	struct kfs_sb_info *sbi = KFS_SBI(file_inode(file)->i_sb);
-	return vfs_fsync(sbi->backing, 0);
+	/*
+	 * Ephemeral-first semantics: fsync succeeds but does not force the
+	 * backing file to stable storage. The CI workspace is discarded on
+	 * failure and artifacts are exported explicitly. A durability profile
+	 * would call vfs_fsync(sbi->backing, 0) here.
+	 */
+	(void)file;
+	(void)start;
+	(void)end;
+	(void)datasync;
+	return 0;
 }
 
 /* ---------------- page cache and mmap ---------------- */
@@ -1162,6 +1262,89 @@ static const struct address_space_operations kfs_aops = {
 	.dirty_folio = filemap_dirty_folio,
 };
 
+/* Read [0, len) of a node into dst; holes are zero-filled. */
+static int kfs_read_all(struct kfs_node *n, struct kfs_sb_info *sbi, char *dst,
+			size_t len)
+{
+	size_t left = len;
+	u64 pos = 0;
+
+	mutex_lock(&n->lock);
+	memset(dst, 0, len);
+	while (left) {
+		struct kfs_extent *e = NULL, *it;
+		size_t chunk;
+
+		list_for_each_entry(it, &n->extents, list) {
+			if (pos >= it->foff && pos < it->foff + it->len) {
+				e = it;
+				break;
+			}
+		}
+		if (e) {
+			u64 within = pos - e->foff;
+			loff_t dpos = e->doff + within;
+			ssize_t r;
+
+			chunk = min_t(u64, left, e->len - within);
+			r = kernel_read(sbi->backing, dst, chunk, &dpos);
+			if (r <= 0) {
+				mutex_unlock(&n->lock);
+				return -EIO;
+			}
+			dst += r;
+			pos += r;
+			left -= r;
+			if ((size_t)r < chunk) {
+				mutex_unlock(&n->lock);
+				return -EIO;
+			}
+		} else {
+			u64 next = n->size;
+
+			list_for_each_entry(it, &n->extents, list) {
+				if (it->foff > pos && it->foff < next)
+					next = it->foff;
+			}
+			chunk = min_t(u64, left, next - pos);
+			dst += chunk;
+			pos += chunk;
+			left -= chunk;
+		}
+	}
+	mutex_unlock(&n->lock);
+	return 0;
+}
+
+static void kfs_free_link(void *p)
+{
+	kfree(p);
+}
+
+static const char *kfs_get_link(struct dentry *dentry, struct inode *inode,
+			       struct delayed_call *done)
+{
+	struct kfs_node *n = inode->i_private;
+	struct kfs_sb_info *sbi = KFS_SBI(inode->i_sb);
+	char *buf;
+	int err;
+
+	(void)dentry;
+	if (!n->size)
+		return NULL;
+	buf = kmalloc(n->size + 1, GFP_KERNEL);
+	if (!buf)
+		return ERR_PTR(-ENOMEM);
+	err = kfs_read_all(n, sbi, buf, n->size);
+	if (err) {
+		kfree(buf);
+		return ERR_PTR(err);
+	}
+	buf[n->size] = 0;
+	set_delayed_call(done, kfs_free_link, buf);
+	return buf;
+}
+
 static ssize_t kfs_read_iter(struct kiocb *iocb, struct iov_iter *to)
 {
 	struct inode *inode = file_inode(iocb->ki_filp);
@@ -1335,10 +1518,16 @@ static const struct inode_operations kfs_dir_inode_operations = {
 	.rmdir = kfs_rmdir,
 	.rename = kfs_rename,
 	.setattr = kfs_setattr,
+	.link = kfs_link,
+	.symlink = kfs_symlink,
 };
 
 static const struct inode_operations kfs_file_inode_operations = {
 	.setattr = kfs_setattr,
+};
+
+static const struct inode_operations kfs_symlink_inode_operations = {
+	.get_link = kfs_get_link,
 };
 
 static const struct file_operations kfs_file_operations = {

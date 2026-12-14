@@ -42,6 +42,14 @@ mv "$MNT/a/b/rx" "$MNT/a/b/ry"
 [ "$(cat "$MNT/a/b/ry")" = "aaa" ] || echo "MISMATCH: rename-over"
 rm -f "$MNT/a/b/trunc" "$MNT/a/b/ry"
 
+echo "== semantics: hardlink and symlink =="
+ln "$MNT/a/b/f2" "$MNT/a/b/hard2"
+[ "$(cat "$MNT/a/b/hard2")" = "hello 2" ] || echo "MISMATCH: hardlink"
+ln -s f3 "$MNT/a/b/sym3"
+[ "$(readlink "$MNT/a/b/sym3")" = "f3" ] || echo "MISMATCH: readlink"
+[ "$(cat "$MNT/a/b/sym3")" = "hello 3" ] || echo "MISMATCH: symlink read"
+rm -f "$MNT/a/b/hard2" "$MNT/a/b/sym3"
+
 sync
 umount "$MNT"
 echo "== remount and verify persistence =="
