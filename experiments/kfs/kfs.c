@@ -1798,6 +1798,7 @@ static int kfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	struct inode *root;
 	u64 size;
 	loff_t pos = 0;
+	bool fresh = false;
 	int err;
 
 	sbi = kzalloc(sizeof(*sbi), GFP_KERNEL);
@@ -1861,10 +1862,7 @@ static int kfs_fill_super(struct super_block *sb, struct fs_context *fc)
 			goto err_file;
 		sbi->tail = sizeof(ds);
 		kfs_node_create(sbi, 1, S_IFDIR | 0755);
-		err = kfs_log(sbi, KFS_REC_MKDIR, 1, 0, 0, 0, 0,
-			      S_IFDIR | 0755, "", 0, NULL, 0);
-		if (err)
-			goto err_file;
+		fresh = true;
 	} else {
 		u64 valid = sizeof(ds);
 
@@ -1898,6 +1896,17 @@ static int kfs_fill_super(struct super_block *sb, struct fs_context *fc)
 		sbi->wbuf_off = sbi->tail;
 	}
 	atomic64_set(&sbi->tail_atomic, sbi->tail);
+	/*
+	 * Log the root only after the write buffer exists and wbuf_off points
+	 * at the real tail. Logging it earlier wrote the root record at
+	 * offset 0 on a fresh store and clobbered the superblock header.
+	 */
+	if (fresh) {
+		err = kfs_log(sbi, KFS_REC_MKDIR, 1, 0, 0, 0, 0,
+			      S_IFDIR | 0755, "", 0, NULL, 0);
+		if (err)
+			goto err_file;
+	}
 
 	root = kfs_iget(sb, 1);
 	if (IS_ERR(root)) {

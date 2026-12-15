@@ -40,7 +40,8 @@ run_task() { # fs limit case n size rep
 		> "$OUT/$label.csv" 2>&1
 	# A run that lost the mount or was killed must not be averaged as a fast run.
 	if grep -q -E 'No such file or directory|Operation not permitted|Cannot allocate memory' "$OUT/$label.csv" 2>/dev/null ||
-		grep -q -E 'Command terminated|exit=[1-9]' "$OUT/$label.time" 2>/dev/null; then
+		grep -q -E 'Command terminated|exit=[1-9]' "$OUT/$label.time" 2>/dev/null ||
+		! grep -q 'peak_kb=' "$OUT/$label.time" 2>/dev/null; then
 		echo "$label" >> "$OUT/invalid.txt"
 	fi
 	rm -rf "$dir"
