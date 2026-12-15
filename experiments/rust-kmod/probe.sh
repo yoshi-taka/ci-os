@@ -65,5 +65,33 @@ else
 		| tee -a "$OUT/build.log"
 fi
 
-echo "verdict=$verdict" | tee "$OUT/verdict.txt"
+echo "verdict_rfl=$verdict" | tee "$OUT/verdict.txt"
+
+# ZeroFS-style self-contained build: compile the kernel's Rust support and the
+# module together as LLVM bitcode, internalize, and pass the result through the
+# ordinary module/modpost machinery (see kernel/README.md in ZeroFS). It needs
+# the matching kernel source tree, rust-src, LLVM tools and bindgen.
+{
+	echo "--- ZeroFS-style self-contained prerequisites ---"
+	for t in llvm-link opt python3 pahole; do
+		printf '%-12s %s\n' "$t" "$(command -v "$t" || echo missing)"
+	done
+	sysroot=$(rustc --print sysroot 2>/dev/null)
+	if [ -n "$sysroot" ] && [ -d "$sysroot/lib/rustlib/src/rust/library/core" ]; then
+		echo "rust-src     present"
+	else
+		echo "rust-src     MISSING"
+	fi
+	[ -f "$KDIR/Module.symvers" ] && echo "Module.symvers present" ||
+		echo "Module.symvers MISSING"
+	if [ -e "$KDIR/source" ]; then
+		echo "KDIR/source  $(readlink -f "$KDIR/source" 2>/dev/null)"
+	else
+		echo "KDIR/source  MISSING (matching kernel source tree required)"
+	fi
+	[ -f "$KDIR/rust/libkernel.rmeta" ] && echo "libkernel.rmeta present" ||
+		echo "libkernel.rmeta MISSING"
+} 2>&1 | tee "$OUT/zerofs-prereqs.txt"
+echo "verdict_zerofs_self_contained=BLOCKED unless all prerequisites above are present" \
+	| tee -a "$OUT/verdict.txt"
 exit 0
