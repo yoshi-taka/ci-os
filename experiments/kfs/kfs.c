@@ -337,19 +337,6 @@ static void kfs_extent_replace(struct kfs_node *n, u64 foff, u64 doff, u64 len)
 			kfree(e);
 		}
 	}
-	/* merge with the immediately preceding extent when both ranges are
-	 * contiguous, so sequential writes stay one extent */
-	{
-		struct kfs_extent *e2;
-
-		list_for_each_entry(e2, &n->extents, list) {
-			if (e2->foff + e2->len == foff &&
-			    e2->doff + e2->len == doff) {
-				e2->len += len;
-				return;
-			}
-		}
-	}
 	kfs_extent_add(n, foff, doff, len);
 }
 
