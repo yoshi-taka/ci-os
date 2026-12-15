@@ -721,6 +721,32 @@ kfs は churn・cache・git で勝ち、npm/cargo で負ける。arm64 の差は
   したがって上の短時間は失敗した操作の時間であり、**速度改善として採用しない**。
   `use_pagecache` の既定は off のまま。原因（dirty folio と extent の可視性）は未解決。
 
+### 10.22 OOM直前のメモリ時系列（2026-12-15 `[M]`）
+
+100 ms サンプル、MiB。**重複計上に注意**: この環境では `kernel` が `slab` を包含するため、
+両者を足さない。`file` は page cache（回収可能）、`dirty` は書き戻し待ち。
+
+| run | max current | max file | max slab | max kernel | max dirty | max writeback | direct reclaim pages |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| x64 ext4 128M | 128.0 | 91.6 | 119.8 | 120.4 | 78.7 | 0.1 | 395,948 |
+| x64 kfs 128M | 128.0 | 109.2 | 81.3 | 81.9 | 78.4 | 14.3 | 560,449 |
+| x64 kfs 256M | 256.0 | 195.4 | 85.2 | 85.9 | 150.4 | 16.0 | 163,591 |
+| arm64 ext4 128M | 128.0 | 91.8 | 118.3 | 119.1 | 88.5 | 0.2 | 356,802 |
+| arm64 kfs 128M | 128.0 | 119.7 | 81.0 | 81.7 | 91.9 | 102.6 | 552,952 |
+| arm64 kfs 256M | 256.0 | 196.8 | 85.1 | 85.7 | 152.1 | 152.6 | 181,585 |
+
+**観察**
+- 128 MiB では両FSとも上限に張り付く。共通の引き金は **dirty page の蓄積**（79–92 MiB）で、
+  これに slab と file cache が加わる。kfs は file cache（backing）が大きく、
+  ext4 は slab（inode/dentry）が大きい。
+- **ext4 も OOM する**（今回 x64 128M r2）。OOM は kfs 固有ではない。
+- 終了後は両者とも dirty=0 まで書き戻され、kfs は file cache を残す（x64 48.9 MiB）。
+- 成功率改善の候補は (a) dirty throttling の制御、(b) slab削減（VFS共通分が支配的）、
+  (c) kfs の保持する backing cache の回収。kfs 索引の縮小は slab の一部にしか効かない。
+- 単発サンプルのため、OOM した run の直前数サンプルでの再現確認が必要。
+
+
+
 ## 11. 結果の解釈ルール
 
 - 差が IQR より小さいものは「差なし」と判定する。
