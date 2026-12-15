@@ -117,8 +117,8 @@ struct kfs_rec {
 
 struct kfs_child {
 	struct list_head list;
-	char *name;
 	u64 ino;
+	char name[];
 };
 
 struct kfs_extent {
@@ -232,15 +232,12 @@ static struct kfs_child *kfs_child_find(struct kfs_node *n, const char *name,
 static int kfs_child_add(struct kfs_node *n, const char *name, size_t len,
 			 u64 ino)
 {
-	struct kfs_child *c = kmalloc(sizeof(*c), GFP_KERNEL);
+	struct kfs_child *c = kmalloc(sizeof(*c) + len + 1, GFP_KERNEL);
 
 	if (!c)
 		return -ENOMEM;
-	c->name = kstrndup(name, len, GFP_KERNEL);
-	if (!c->name) {
-		kfree(c);
-		return -ENOMEM;
-	}
+	memcpy(c->name, name, len);
+	c->name[len] = 0;
 	c->ino = ino;
 	list_add_tail(&c->list, &n->children);
 	atomic64_inc(&n->sbi->n_children);
@@ -261,7 +258,6 @@ static int kfs_child_del(struct kfs_node *n, const char *name, size_t len,
 	atomic64_dec(&n->sbi->n_children);
 	atomic64_sub(strlen(c->name), &n->sbi->n_names);
 	list_del(&c->list);
-	kfree(c->name);
 	kfree(c);
 	return 0;
 }
@@ -339,6 +335,19 @@ static void kfs_extent_replace(struct kfs_node *n, u64 foff, u64 doff, u64 len)
 			list_del(&e->list);
 			atomic64_dec(&n->sbi->n_extents);
 			kfree(e);
+		}
+	}
+	/* merge with the immediately preceding extent when both ranges are
+	 * contiguous, so sequential writes stay one extent */
+	{
+		struct kfs_extent *e2;
+
+		list_for_each_entry(e2, &n->extents, list) {
+			if (e2->foff + e2->len == foff &&
+			    e2->doff + e2->len == doff) {
+				e2->len += len;
+				return;
+			}
 		}
 	}
 	kfs_extent_add(n, foff, doff, len);
@@ -1786,7 +1795,6 @@ static void kfs_put_super(struct super_block *sb)
 		hash_del(&n->hash);
 		list_for_each_entry_safe(c, ct, &n->children, list) {
 			list_del(&c->list);
-			kfree(c->name);
 			kfree(c);
 		}
 		list_for_each_entry_safe(e, et, &n->extents, list) {
