@@ -21,6 +21,8 @@ if [ -n "${MEM_LIMIT:-}" ] && [ -z "${MEM_WRAPPED:-}" ]; then
 fi
 
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
+# Ignore boot-time noise (e.g. SRSO mitigation warnings) in error checks.
+dmesg -c > /dev/null 2>&1 || true
 mkdir -p "$OUT" "$MNT"
 echo "start $(date -u) mem_limit=${MEM_LIMIT:-none}" > "$OUT/status.txt"
 findmnt -no SOURCE,FSTYPE,OPTIONS -T "$OUT" >> "$OUT/status.txt" 2>&1 || true

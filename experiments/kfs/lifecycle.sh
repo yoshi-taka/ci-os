@@ -21,6 +21,8 @@ if [ -n "${MEM_LIMIT:-}" ] && [ -z "${MEM_WRAPPED:-}" ]; then
 fi
 
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
+# Ignore boot-time noise (e.g. SRSO mitigation warnings) in error checks.
+dmesg -c > /dev/null 2>&1 || true
 mkdir -p "$OUT" "$MNT" "$EXT4_MNT"
 echo "start $(date -u) host=$(uname -m) kernel=$(uname -r) reps=$REPS n=$N img_mb=$IMG_MB" \
 	> "$OUT/status.txt"
