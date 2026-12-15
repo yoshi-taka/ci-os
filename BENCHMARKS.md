@@ -747,6 +747,8 @@ kfs は churn・cache・git で勝ち、npm/cargo で負ける。arm64 の差は
 
 
 
+- **修正後の再検証（2026-12-15）** `[M]`: folio のゼロ埋めと uptodate 化により、`use_pagecache=1` で git/npm/cache/churn/cargo がすべて成功し、カーネルエラーも無し。ただし性能は採用条件を満たさない: x64 では npm 6.61 s（64K経路の別run 1.17 s）、cargo build 10.50 s（0.55 s）。arm64 では npm 4.83 s、cargo 4.13 s（同 5.59 / 5.17 s）。**正しくなったが遅いため棄却**。既定は off のまま。
+
 ## 11. 結果の解釈ルール
 
 - 差が IQR より小さいものは「差なし」と判定する。
