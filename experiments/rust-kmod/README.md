@@ -1,19 +1,42 @@
-# rust-kmod: Rust-for-Linux feasibility probe
+# rust-kmod: Rust kernel module feasibility
 
-Question: can a Rust kernel module be **built, loaded and unloaded** on the
-GitHub Actions x86_64 / arm64 runners?
+Three independent paths are probed. `CONFIG_RUST` alone decides none of them.
 
-`probe.sh` records the runner kernel config (`CONFIG_RUST`, module signing,
-lockdown), the toolchain versions and the headers, then attempts a minimal
-module (`hello_rust.rs`, modeled on `samples/rust/rust_minimal.rs`).
-`verdict.txt` reports `FEASIBLE` or `INFEASIBLE`; the logs explain why.
+## 1. Rust for Linux (normal external module) - `probe.sh`
 
-Known constraints:
+Requires `CONFIG_RUST=y`, prebuilt kernel Rust metadata
+(`rust/libkernel.rmeta`), the exact rustc used for that metadata, bindgen and
+Clang/libclang. The runner cloud kernels do not enable `CONFIG_RUST`, so this
+path is infeasible there today. The probe records that and keeps going; it does
+not use it to rule out the other paths.
 
-- Ubuntu cloud kernels may ship without `CONFIG_RUST=y`, and distro
-  `linux-headers` packages may not include the generated Rust bindings.
-- If infeasible, the fallback is a nested VM with a self-built kernel
-  (x86_64 has `/dev/kvm`; arm64 does not - see `FEASIBILITY.md`), not an
-  unilateral move to FUSE.
+## 2. ZeroFS-style self-contained module - prerequisites in `probe.sh`
+
+ZeroFS (`kernel/README.md`) also supports kernels with `CONFIG_RUST=n`: it
+compiles the exact kernel tree's Rust support and the module together as LLVM
+bitcode, internalizes the Rust implementation, eliminates unreachable support
+code, and passes the resulting object through the target kernel's ordinary
+module and modpost machinery. The finished module imports only exported C
+kernel symbols and does not require Rust support in the running kernel.
+
+Requirements: a configured headers tree with a complete `Module.symvers`, the
+separately packaged matching kernel source, a kernel-compatible Rust compiler
+with standard-library sources, Python 3, bindgen and matching Clang/LLVM
+tools. The self-contained path is x86_64 only and rejects targets using GCC
+plugins, KASAN/KCSAN/KMSAN/GCOV, LTO or CFI. A Rust-aware `pahole` is needed
+when the target emits BTF.
+
+`probe.sh` reports which of these the runner provides. A full reproduction
+needs the matching kernel source tree, which the runner does not ship by
+default.
+
+## 3. Freestanding no_std Rust - `experiments/rust-freestanding/`
+
+No dependency on Rust for Linux: a no_std Rust object is linked with a minimal
+C module. Stages: Rust compile, Kbuild link and modpost, `insmod`, Rust
+function execution in kernel context, `rmmod`, heap-free fallible allocation,
+and a VFS read callback. Unresolved symbols, relocations, ABI, panic,
+floating-point/SIMD, stack protection, the x86 red zone and arm64 constraints
+are what the probe checks.
 
 References: Rust for Linux, ZeroFS.
