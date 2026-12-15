@@ -34,6 +34,19 @@ snapshot() {
 }
 snapshot before > "$OUT/$LABEL.snap" 2>&1
 
+# Time series for OOM analysis: sampled every 100 ms while the workload runs.
+: > "$OUT/$LABEL.series"
+(
+	while :; do
+		now=$(date +%s%N)
+		cur=$(cat "$CG/memory.current" 2>/dev/null || echo 0)
+		st=$(awk '/^(anon|file|kernel|slab|file_dirty|file_writeback|pgscan_direct|pgsteal_direct|workingset_refault_file) /{printf "%s=%s ",$1,$2}' "$CG/memory.stat" 2>/dev/null)
+		echo "$now $cur $st" >> "$OUT/$LABEL.series"
+		sleep 0.1
+	done
+) &
+SAMPLER=$!
+
 /usr/bin/time -f "$LABEL,%e,%U,%S,%M" -o "$OUT/$LABEL.time" "$@"
 rc=$?
 {
@@ -43,6 +56,8 @@ rc=$?
 } >> "$OUT/$LABEL.time"
 
 snapshot after >> "$OUT/$LABEL.snap" 2>&1
+kill "$SAMPLER" 2>/dev/null || true
+wait "$SAMPLER" 2>/dev/null || true
 
 {
 	echo "# memory.max"
