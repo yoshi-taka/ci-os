@@ -5,22 +5,24 @@ RUSTC ?= rustc
 
 ifeq ($(ARCH),arm64)
 RUST_TARGET ?= aarch64-unknown-none
-RUST_EXTRA ?= -C target-feature=-neon
 else
 RUST_TARGET ?= x86_64-unknown-none
-RUST_EXTRA ?=
 endif
 
 RUSTFLAGS := --edition 2021 --target $(RUST_TARGET) \
-	-C panic=abort -C opt-level=2 -C codegen-units=1 $(RUST_EXTRA) \
+	-C panic=abort -C opt-level=2 -C codegen-units=1 \
 	--crate-type lib --emit=obj
 
 ifneq ($(KERNELRELEASE),)
 obj-m := rust_freestanding.o
 rust_freestanding-y := probe_main.o rust_probe.o
 
-$(obj)/rust_probe.o: $(src)/rust_probe.rs
-	$(RUSTC) $(RUSTFLAGS) -o $@ $<
+quiet_cmd_rustc = RUSTC   $@
+      cmd_rustc = $(RUSTC) $(RUSTFLAGS) -o $@ $<
+
+targets += rust_probe.o
+$(obj)/rust_probe.o: $(src)/rust_probe.rs FORCE
+	$(call if_changed,rustc)
 
 else
 all:
