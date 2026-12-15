@@ -65,9 +65,9 @@ static int log_mode = 1; /* 0 direct, 1 buffered, 2 discard (ablation only) */
 module_param(log_mode, int, 0444);
 MODULE_PARM_DESC(log_mode, "0=direct, 1=buffered, 2=discard writes (ablation)");
 
-static unsigned int buf_kb = 256;
+static unsigned int buf_kb = 64;
 module_param(buf_kb, uint, 0444);
-MODULE_PARM_DESC(buf_kb, "bounded write buffer size in KiB");
+MODULE_PARM_DESC(buf_kb, "bounded write buffer size in KiB (default 64, see BENCHMARKS 10.12)");
 
 static bool no_meta_log;
 module_param(no_meta_log, bool, 0444);
@@ -83,7 +83,7 @@ MODULE_PARM_DESC(read_pagecache, "route only read() through the kfs page cache")
 
 static bool invalidate_truncate = true;
 module_param(invalidate_truncate, bool, 0444);
-MODULE_PARM_DESC(invalidate_truncate, "drop backing/kfs pages for truncated ranges");
+MODULE_PARM_DESC(invalidate_truncate, "drop backing pages for truncated ranges");
 
 
 /* ---------------- on-disk log ---------------- */
@@ -272,19 +272,13 @@ static int kfs_child_del(struct kfs_node *n, const char *name, size_t len,
 }
 
 /* caller holds n->lock; extents kept sorted by file offset */
-static void kfs_extent_add(struct kfs_node *n, u64 foff, u64 doff, u64 len)
+static void kfs_extent_link(struct kfs_node *n, struct kfs_extent *e)
 {
-	struct kfs_extent *e = kmalloc(sizeof(*e), GFP_KERNEL);
 	struct kfs_extent *pos;
 
-	if (!e)
-		return;
-	e->foff = foff;
-	e->doff = doff;
-	e->len = len;
 	atomic64_inc(&n->sbi->n_extents);
 	list_for_each_entry(pos, &n->extents, list) {
-		if (pos->foff > foff) {
+		if (pos->foff > e->foff) {
 			list_add_tail(&e->list, &pos->list);
 			return;
 		}
@@ -323,12 +317,35 @@ static void kfs_extent_truncate(struct kfs_node *n, u64 size)
 /*
  * Install a new extent, trimming or splitting any older extent that overlaps
  * it. Extents are copy-on-write versions, so the newest mapping must win.
- * Caller holds n->lock.
+ * All allocations happen before any list mutation: on -ENOMEM the extent list
+ * is left untouched. Caller holds n->lock.
  */
-static void kfs_extent_replace(struct kfs_node *n, u64 foff, u64 doff, u64 len)
+static int kfs_extent_replace(struct kfs_node *n, u64 foff, u64 doff, u64 len)
 {
-	struct kfs_extent *e, *tmp;
+	struct kfs_extent *e, *tmp, *right = NULL, *new;
 	u64 end = foff + len;
+	bool split = false;
+
+	list_for_each_entry(e, &n->extents, list) {
+		u64 eend = e->foff + e->len;
+
+		if (eend <= foff || e->foff >= end)
+			continue;
+		if (e->foff < foff && eend > end) {
+			split = true;
+			break;
+		}
+	}
+	new = kmalloc(sizeof(*new), GFP_KERNEL);
+	if (!new)
+		return -ENOMEM;
+	if (split) {
+		right = kmalloc(sizeof(*right), GFP_NOFS);
+		if (!right) {
+			kfree(new);
+			return -ENOMEM;
+		}
+	}
 
 	list_for_each_entry_safe(e, tmp, &n->extents, list) {
 		u64 eend = e->foff + e->len;
@@ -336,15 +353,12 @@ static void kfs_extent_replace(struct kfs_node *n, u64 foff, u64 doff, u64 len)
 		if (eend <= foff || e->foff >= end)
 			continue;
 		if (e->foff < foff && eend > end) {
-			struct kfs_extent *right = kmalloc(sizeof(*right), GFP_NOFS);
-
-			if (right) {
-				right->foff = end;
-				right->doff = e->doff + (end - e->foff);
-				right->len = eend - end;
-				list_add(&right->list, &e->list);
-				atomic64_inc(&n->sbi->n_extents);
-			}
+			right->foff = end;
+			right->doff = e->doff + (end - e->foff);
+			right->len = eend - end;
+			list_add(&right->list, &e->list);
+			atomic64_inc(&n->sbi->n_extents);
+			right = NULL;
 			e->len = foff - e->foff;
 		} else if (e->foff < foff) {
 			e->len = foff - e->foff;
@@ -358,7 +372,11 @@ static void kfs_extent_replace(struct kfs_node *n, u64 foff, u64 doff, u64 len)
 			kfree(e);
 		}
 	}
-	kfs_extent_add(n, foff, doff, len);
+	new->foff = foff;
+	new->doff = doff;
+	new->len = len;
+	kfs_extent_link(n, new);
+	return 0;
 }
 
 /* ---------------- log writer ---------------- */
@@ -749,10 +767,12 @@ static int kfs_apply_record(struct kfs_sb_info *sbi, struct kfs_rec *rec,
 		if (!n)
 			return -EIO;
 		mutex_lock(&n->lock);
-		kfs_extent_replace(n, foff, doff, len);
-		if (foff + len > n->size)
+		err = kfs_extent_replace(n, foff, doff, len);
+		if (!err && foff + len > n->size)
 			n->size = foff + len;
 		mutex_unlock(&n->lock);
+		if (err)
+			return err;
 		break;
 	case KFS_REC_TRUNCATE:
 		n = kfs_node_find(sbi, ino);
@@ -1167,9 +1187,11 @@ static int kfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
 		i_size_write(inode, n->size);
 		kfs_extent_truncate(n, n->size);
 		mutex_unlock(&n->lock);
-		if (invalidate_truncate)
-			truncate_inode_pages_range(inode->i_mapping, attr->ia_size,
-						  -1);
+		/*
+		 * Always drop kfs's own page cache: stale pages past i_size
+		 * are a correctness bug, independent of backing cache policy.
+		 */
+		truncate_inode_pages_range(inode->i_mapping, attr->ia_size, -1);
 		kfs_log(sbi, KFS_REC_TRUNCATE, n->ino, 0, 0, 0, n->size, 0, NULL,
 			0, NULL, 0);
 	}
@@ -1258,9 +1280,14 @@ static int kfs_symlink(struct mnt_idmap *idmap, struct inode *dir,
 	}
 	n = inode->i_private;
 	mutex_lock(&n->lock);
-	kfs_extent_replace(n, 0, doff, tlen);
-	n->size = tlen;
+	err = kfs_extent_replace(n, 0, doff, tlen);
+	if (!err)
+		n->size = tlen;
 	mutex_unlock(&n->lock);
+	if (err) {
+		iput(inode);
+		return err;
+	}
 	i_size_write(inode, tlen);
 	d_instantiate(dentry, inode);
 	return 0;
@@ -1408,8 +1435,8 @@ static int kfs_write_folio(struct kfs_node *n, struct kfs_sb_info *sbi,
 	mutex_lock(&n->lock);
 	err = kfs_append_write(sbi, n->ino, pos, kaddr, len, &doff);
 	if (!err) {
-		kfs_extent_replace(n, pos, doff, len);
-		if ((u64)pos + len > n->size)
+		err = kfs_extent_replace(n, pos, doff, len);
+		if (!err && (u64)pos + len > n->size)
 			n->size = pos + len;
 	}
 	mutex_unlock(&n->lock);
@@ -1619,8 +1646,7 @@ static ssize_t kfs_read_iter(struct kiocb *iocb, struct iov_iter *to)
 					next = it->foff;
 			}
 			chunk = min_t(u64, left, next - (u64)pos);
-			memset(buf, 0, chunk);
-			copied = copy_to_iter(buf, chunk, to);
+			copied = iov_iter_zero(chunk, to);
 			done += copied;
 			pos += copied;
 			left -= copied;
@@ -1655,6 +1681,7 @@ static ssize_t kfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	ssize_t done = 0;
 	size_t bufsz;
 	u8 *buf;
+	int err = 0;
 
 	if (ret <= 0)
 		return ret;
@@ -1671,14 +1698,15 @@ static ssize_t kfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 		size_t chunk = min_t(size_t, left, KFS_CHUNK);
 		size_t got = copy_from_iter(buf, chunk, from);
 		u64 doff;
-		int err;
 
 		if (!got)
 			break;
 		err = kfs_append_write(sbi, n->ino, (u64)pos, buf, got, &doff);
 		if (err)
 			break;
-		kfs_extent_replace(n, (u64)pos, doff, got);
+		err = kfs_extent_replace(n, (u64)pos, doff, got);
+		if (err)
+			break;
 		if ((u64)pos + got > n->size)
 			n->size = (u64)pos + got;
 		pos += got;
@@ -1698,7 +1726,7 @@ static ssize_t kfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 		iocb->ki_pos += done;
 		return done;
 	}
-	return -EIO;
+	return err ? err : -EIO;
 }
 
 /* ---------------- directory iteration ---------------- */

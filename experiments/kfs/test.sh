@@ -61,6 +61,24 @@ ln -s f3 "$MNT/a/b/sym3"
 [ "$(cat "$MNT/a/b/sym3")" = "hello 3" ] || mismatch "symlink read"
 rm -f "$MNT/a/b/hard2" "$MNT/a/b/sym3"
 
+echo "== semantics: sparse reads across holes =="
+SP="$MNT/a/b/sparse"
+truncate -s 1M "$SP"
+dd if=/dev/zero of="$SP" bs=4096 count=1 conv=notrunc 2>/dev/null
+printf 'DATA' | dd of="$SP" bs=1 seek=$((512 * 1024)) conv=notrunc 2>/dev/null
+[ "$(stat -c %s "$SP")" = 1048576 ] || mismatch "sparse size"
+# hole-only read larger than KFS_CHUNK (256 KiB)
+hole=$(dd if="$SP" bs=4096 skip=1 count=100 2>/dev/null | od -An -v -tx1 | tr -d ' \n0')
+[ -z "$hole" ] || mismatch "sparse hole not zero"
+# full read crosses multiple extents and holes
+cat "$SP" > /dev/null || mismatch "sparse full read"
+[ "$(dd if="$SP" bs=1 skip=$((512 * 1024)) count=4 2>/dev/null)" = DATA ] || mismatch "sparse extent read"
+# partial read with unaligned offset and size
+dd if="$SP" bs=1000 skip=520 count=500 of=/tmp/kfs-part 2>/dev/null
+[ "$(stat -c %s /tmp/kfs-part)" = 500000 ] || mismatch "partial read size"
+[ "$(dd if=/tmp/kfs-part bs=1 skip=4288 count=4 2>/dev/null)" = DATA ] || mismatch "partial read extent"
+rm -f /tmp/kfs-part "$SP"
+
 sync
 umount "$MNT"
 magic=$(od -An -tx4 -N4 "$IMG" | tr -d ' \n')
@@ -72,6 +90,42 @@ echo "count after remount: $(ls "$MNT/a/b" | wc -l)"
 echo "f500 after remount: $(cat "$MNT/a/b/f500")"
 [ "$(ls "$MNT/a/b" | wc -l)" = 999 ] || mismatch "expected 999"
 [ "$(cat "$MNT/a/b/f500")" = "hello 500" ] || mismatch "f500"
+
+echo "== fault injection: failed extent allocation must keep old data =="
+FI=/sys/kernel/debug/failslab
+if [ -d "$FI" ] && [ -e /proc/self/make-it-fail ] && [ -w "$FI/probability" ]; then
+	mkdir -p "$MNT/fi"
+	F="$MNT/fi/f"
+	# one 8 KiB extent, then overwrite its middle so replace must split it
+	dd if=/dev/urandom of="$F" bs=8192 count=1 2>/dev/null
+	dd if=/dev/urandom of=/tmp/fi-new bs=2048 count=1 2>/dev/null
+	cp "$F" /tmp/fi-expected
+	dd if=/tmp/fi-new of=/tmp/fi-expected bs=2048 seek=1 count=1 conv=notrunc 2>/dev/null
+	old=$(md5sum < "$F")
+	want=$(md5sum < /tmp/fi-expected)
+	[ -w "$FI/ignore-gfp-wait" ] && echo N > "$FI/ignore-gfp-wait"
+	[ -w "$FI/cache-filter" ] && echo kmalloc-64 > "$FI/cache-filter"
+	echo 1 > "$FI/task-filter"
+	echo 100 > "$FI/probability"
+	for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
+		echo 1 > "$FI/times"
+		# mark only the dd child, never the test shell itself
+		sh -c 'echo 1 > /proc/self/make-it-fail
+		       exec dd if="$1" of="$2" bs=2048 seek=1 count=1 conv=notrunc 2>/dev/null' \
+			_ /tmp/fi-new "$F"
+	done
+	echo 0 > "$FI/probability"
+	echo 0 > "$FI/times"
+	[ -w "$FI/cache-filter" ] && echo > "$FI/cache-filter"
+	now=$(md5sum < "$F")
+	[ "$now" = "$old" ] || [ "$now" = "$want" ] ||
+		mismatch "fault-injected write corrupted existing data"
+	[ "$(stat -c %s "$F")" = 8192 ] || mismatch "fault-injected write changed size"
+	rm -f /tmp/fi-new /tmp/fi-expected
+	rm -rf "$MNT/fi"
+else
+	echo "failslab unavailable, skipping fault injection"
+fi
 
 if [ -x "$BENCH" ]; then
 	echo "== metadata benchmark on kfs =="
@@ -114,7 +168,7 @@ if [ "${E2E:-0}" = 1 ]; then
 		fi
 		e2e "$label-cache-extract" sh -c "tar -C '$base/npm' -cf /tmp/e2e-nm.tar node_modules && mkdir -p '$base/cache' && tar -xf /tmp/e2e-nm.tar -C '$base/cache'"
 		e2e "$label-agent-parallel" sh -c "for i in 1 2 3 4; do rg -l 'fn ' '$base/repo' >/dev/null & done; wait"
-		e2e "$label-churn" sh -c "mkdir -p '$base/churn' && for i in \$(seq 1 5000); do echo x > '$base/churn/f\$i'; done && n=\$(ls '$base/churn' | wc -l) && [ \"\$n\" = 5000 ] && rm -rf '$base/churn'"
+		e2e "$label-churn" sh -c "mkdir -p '$base/churn' && for i in \$(seq 1 5000); do echo x > \"$base/churn/f\$i\"; done && n=\$(ls '$base/churn' | wc -l) && [ \"\$n\" = 5000 ] && rm -rf '$base/churn'"
 		e2e "$label-cargo-new" sh -c "cd '$base' && cargo new -q app --vcs none"
 		e2e "$label-cargo-build" sh -c "cd '$base/app' && cargo build"
 		e2e "$label-agent-grep" sh -c "rg -l 'fn ' '$base/repo' >/dev/null"
