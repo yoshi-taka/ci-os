@@ -77,9 +77,6 @@ static bool use_pagecache;
 module_param(use_pagecache, bool, 0444);
 MODULE_PARM_DESC(use_pagecache, "route buffered I/O through the kfs page cache (mmap-coherent)");
 
-static unsigned int writeback_mb;
-module_param(writeback_mb, uint, 0444);
-MODULE_PARM_DESC(writeback_mb, "start backing writeback every N MiB (0 = off)");
 
 /* ---------------- on-disk log ---------------- */
 
@@ -155,7 +152,6 @@ struct kfs_sb_info {
 	size_t wbuf_cap;
 	size_t wbuf_used;
 	u64 wbuf_off;
-	u64 last_wb;
 	atomic64_t tail_atomic; /* mode 4: lock-free offset reservation */
 	atomic64_t st_atomics;
 	atomic64_t st_wait_ns;
@@ -398,14 +394,6 @@ static int kfs_flush_locked(struct kfs_sb_info *sbi)
 	atomic64_add(dt, &sbi->st_flush_ns);
 	sbi->wbuf_off += sbi->wbuf_used;
 	sbi->wbuf_used = 0;
-	if (writeback_mb &&
-	    sbi->wbuf_off - sbi->last_wb >= (u64)writeback_mb * 1024 * 1024) {
-		unsigned int nofs = memalloc_nofs_save();
-
-		filemap_fdatawrite(sbi->backing->f_mapping);
-		memalloc_nofs_restore(nofs);
-		sbi->last_wb = sbi->wbuf_off;
-	}
 	return 0;
 }
 
@@ -1361,6 +1349,9 @@ static int kfs_write_begin(const struct kiocb *iocb, struct address_space *mappi
 				   mapping_gfp_mask(mapping));
 	if (IS_ERR(folio))
 		return PTR_ERR(folio);
+	/* zero a new folio so partial writes cannot expose stale bytes */
+	if (!folio_test_uptodate(folio))
+		folio_zero_range(folio, 0, folio_size(folio));
 	*foliop = folio;
 	*fsdata = NULL;
 	return 0;
@@ -1370,6 +1361,8 @@ static int kfs_write_end(const struct kiocb *iocb, struct address_space *mapping
 			 loff_t pos, unsigned len, unsigned copied,
 			 struct folio *folio, void *fsdata)
 {
+	/* the cached folio is authoritative; writeback is asynchronous */
+	folio_mark_uptodate(folio);
 	return generic_write_end(iocb, mapping, pos, len, copied, folio, fsdata);
 }
 
@@ -1917,7 +1910,6 @@ static int kfs_fill_super(struct super_block *sb, struct fs_context *fc)
 			goto err_file;
 		}
 		sbi->wbuf_off = sbi->tail;
-		sbi->last_wb = sbi->tail;
 	}
 	atomic64_set(&sbi->tail_atomic, sbi->tail);
 	/*

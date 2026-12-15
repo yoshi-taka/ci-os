@@ -93,7 +93,6 @@ CONFIGS=(
 	"buf-4M 1 4096"
 	"no-meta-log 1 64 no_meta_log=1"
 	"pcache-64K 1 64 use_pagecache=1"
-	"wb16-64K 1 64 writeback_mb=16"
 )
 for rep in 1 2; do
 	for c in "${CONFIGS[@]}"; do
