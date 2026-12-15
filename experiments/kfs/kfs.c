@@ -1395,14 +1395,14 @@ static int kfs_write_folio(struct kfs_node *n, struct kfs_sb_info *sbi,
 	if ((u64)len > (u64)(isize - pos))
 		len = isize - pos;
 	kaddr = kmap_local_folio(folio, 0);
+	mutex_lock(&n->lock);
 	err = kfs_append_write(sbi, n->ino, pos, kaddr, len, &doff);
 	if (!err) {
-		mutex_lock(&n->lock);
 		kfs_extent_replace(n, pos, doff, len);
 		if ((u64)pos + len > n->size)
 			n->size = pos + len;
-		mutex_unlock(&n->lock);
 	}
+	mutex_unlock(&n->lock);
 	kunmap_local(kaddr);
 	return err;
 }
