@@ -79,8 +79,15 @@ pub unsafe extern "C" fn rust_read(buf: *mut u8, n: usize, pos: *mut i64) -> isi
         return 0;
     }
     let count = core::cmp::min(n, MSG.len() - off);
+    // A volatile byte loop avoids Rust libcalls (memcpy), which x86_64
+    // lowers to an indirect GOT call that the module loader rejects.
+    let mut i = 0;
+    while i < count {
+        let b = unsafe { core::ptr::read_volatile(MSG.as_ptr().add(off + i)) };
+        unsafe { core::ptr::write_volatile(buf.add(i), b) };
+        i += 1;
+    }
     unsafe {
-        core::ptr::copy_nonoverlapping(MSG.as_ptr().add(off), buf, count);
         *pos += count as i64;
     }
     count as isize
