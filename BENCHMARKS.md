@@ -664,6 +664,42 @@ root記録のsuperblock上書きバグ修正後の結果。実CIは同一runner�
 
 
 
+### 10.20 ライフサイクルと領域回収の整理（2026-12-15）`[M]`/`[H]`
+
+1 GiB cgroup 下のフルCIスイート（meta_bench＋e2e）実測:
+- peak memory: x64 599 MB / arm64 613 MB（上限1 GiB、OOM なし）
+- store: x64 155 MB / arm64 159 MB
+- 成功率: 両archで完走。意味論テスト・再マウント・superblock magic は通過。
+
+**単発CI Jobのライフサイクル（§10.18 の e2e フェーズ合計、秒）**
+| FS | x64 | arm64 |
+|---|---:|---:|
+| kfs | 2.24 | 12.46 |
+| ext4 | 1.97 | 1.83 |
+
+kfs は churn・cache・git で勝ち、npm/cargo で負ける。arm64 の差は npm 5.59 s と cargo 6.76 s が原因。
+
+**領域回収の排除**
+- 単発 Job: 個々の unlink で物理回収する必要はない。store 全体を Job 終了時に破棄すれば GC 自体が不要。
+  kfs は既に回収を遅延し、image の削除で全領域を返す。したがって単発では「GC を排除」できる。
+- churn: kfs は追記のみで、5 K create+delete 後も store は増えたまま（155 MB はスイート全体）。
+  ext4 は同期的に回収する。churn の 41倍は先送り分を含むため、公平には GC コストを区間に含める。
+- 長時間 Agent: store が無制限に増えるため、回収（GC）が必要。単発 Job と意味論が異なる。
+  実測の増加量: フルスイートで約155 MB。反復churnでの増加率は要測定。
+
+**128 MiB の OOM**
+- 内訳（x64, §10.14）: file 55.3 MB（回収可能）、slab 22.4 MB、kernel 22.8 MB、anon 0.2 MB。
+  大半は回収可能な page cache で、leak ではなく「回収がバーストに追いつかない」状態と解釈できる `[H]`。
+- Job失敗（OOM kill）と FS 整合性破壊は別。整合性テストは通っており、名前空間破損は観測していない。
+- mount 消失: 厳密な `findmnt -no FSTYPE` 判定では再現していない。以前のイベントは OOM か測定基盤に由来する
+  可能性が高いが、確定はしていない。FS 破損の証拠は無い。
+
+**耐久性**
+- kfs の fsync は backing の page cache まで（30–66 µs）。ext4 は durable（0.67–15.7 ms）。
+  内部実装の比較には同等耐久性のプロファイルが必要。実CIへの導入効果としては ephemeral 比較も有用。
+
+
+
 ## 11. 結果の解釈ルール
 
 - 差が IQR より小さいものは「差なし」と判定する。
