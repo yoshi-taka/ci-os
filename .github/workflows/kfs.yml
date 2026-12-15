@@ -52,6 +52,45 @@ jobs:
           retention-days: 30
           if-no-files-found: warn
 
+  lifecycle:
+    name: lifecycle-${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: install headers and tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential
+          sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
+
+      - name: build
+        run: make -C experiments/kfs
+
+      - name: run lifecycle benchmark
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" MEM_LIMIT=1G \
+            bash experiments/kfs/lifecycle.sh "lifecycle-${{ matrix.arch }}"
+          sudo chown -R "$(id -u):$(id -g)" "lifecycle-${{ matrix.arch }}" || true
+
+      - name: upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lifecycle-${{ matrix.arch }}
+          path: lifecycle-${{ matrix.arch }}/
+          retention-days: 30
+          if-no-files-found: warn
+
   ablation:
     name: ablation-${{ matrix.arch }}
     strategy:
