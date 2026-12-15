@@ -60,6 +60,9 @@ rm -f "$MNT/a/b/hard2" "$MNT/a/b/sym3"
 
 sync
 umount "$MNT"
+magic=$(od -An -tx4 -N4 "$IMG" | tr -d ' \n')
+echo "superblock magic after unmount: $magic (expect 53464b43)"
+[ "$magic" = "53464b43" ] || echo "MISMATCH: superblock magic clobbered"
 echo "== remount and verify persistence =="
 mount -t kfs "$IMG" "$MNT" || { dmesg | tail; rmmod kfs; exit 1; }
 echo "count after remount: $(ls "$MNT/a/b" | wc -l)"

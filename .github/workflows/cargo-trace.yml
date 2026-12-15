@@ -1,0 +1,55 @@
+name: cargo-trace
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "experiments/cargo-trace/**"
+      - ".github/workflows/cargo-trace.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  trace:
+    name: cargo-trace-${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: install tools and headers
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential strace python3
+          sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
+
+      - name: build module
+        run: make -C experiments/kfs
+
+      - name: trace cargo new / git init / fsync
+        run: |
+          chmod +x experiments/cargo-trace/trace.sh
+          sudo env "PATH=$PATH" "HOME=$HOME" bash experiments/cargo-trace/trace.sh \
+            "cargo-trace-${{ matrix.arch }}" || true
+          sudo chown -R "$(id -u):$(id -g)" "cargo-trace-${{ matrix.arch }}" || true
+
+      - name: upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cargo-trace-${{ matrix.arch }}
+          path: cargo-trace-${{ matrix.arch }}/
+          if-no-files-found: warn
