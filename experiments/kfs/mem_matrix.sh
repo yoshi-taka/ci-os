@@ -12,6 +12,8 @@ IMG=/tmp/kfs-mem.img
 
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
 mkdir -p "$OUT" "$MNT"
+cat /proc/self/mountinfo > "$OUT/mountinfo.start" 2>&1
+: > "$OUT/invalid.txt"
 rm -f "$IMG"
 truncate -s 4G "$IMG"
 insmod "$KO" log_mode=1 buf_kb=64 || exit 1
@@ -24,16 +26,23 @@ run_task() { # fs limit case n size rep
 
 	if [ "$fs" = kfs ]; then
 		dir="$MNT/m-$case-$lim-r$rep"
-		if ! findmnt -q -T "$MNT"; then
-			echo "$label: mount missing, remounting" >> "$OUT/mount-events.txt"
-			mount -t kfs "$IMG" "$MNT" || echo "$label: remount failed" >> "$OUT/mount-events.txt"
+		[ -d "$MNT" ] || { echo "$label: mountpoint missing, recreating" >> "$OUT/mount-events.txt"; mkdir -p "$MNT"; }
+		if ! findmnt -no FSTYPE -T "$MNT" 2>/dev/null | grep -q kfs; then
+			echo "$label: kfs not mounted (fstype=$(findmnt -no FSTYPE -T "$MNT" 2>&1)), remounting" >> "$OUT/mount-events.txt"
+			mount -t kfs "$IMG" "$MNT" || echo "$label: remount failed: $?" >> "$OUT/mount-events.txt"
 		fi
+		findmnt -no SOURCE,FSTYPE,OPTIONS -T "$MNT" >> "$OUT/mount-events.txt" 2>&1
 	else
 		dir="/tmp/m-ext4-$case-$lim-r$rep"
 	fi
 	bash "$HERE/memrun.sh" "$lim" "$label" "$OUT" -- \
 		"$BENCH" -n "$n" -t 4 -s "$sz" -d "$dir" --layout tree \
 		> "$OUT/$label.csv" 2>&1
+	# A run that lost the mount or was killed must not be averaged as a fast run.
+	if grep -q -E 'No such file or directory|Operation not permitted|Cannot allocate memory' "$OUT/$label.csv" 2>/dev/null ||
+		grep -q -E 'Command terminated|exit=[1-9]' "$OUT/$label.time" 2>/dev/null; then
+		echo "$label" >> "$OUT/invalid.txt"
+	fi
 	rm -rf "$dir"
 }
 
@@ -64,5 +73,6 @@ rm -f "$TASKS"
 
 umount "$MNT"
 rmmod kfs
+cat /proc/self/mountinfo > "$OUT/mountinfo.end" 2>&1
 echo "== memory matrix =="
 cat "$OUT"/*.time

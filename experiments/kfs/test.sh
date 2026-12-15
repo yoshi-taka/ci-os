@@ -11,8 +11,16 @@ MNT="${KFS_MNT:-/tmp/kfs-mnt}"
 OUT="${1:-$HERE/kfs-results}"
 N="${N:-5000}"
 
+# Optional: run the whole suite under a cgroup memory budget (same-budget CI).
+if [ -n "${MEM_LIMIT:-}" ] && [ -z "${MEM_WRAPPED:-}" ]; then
+	export MEM_WRAPPED=1
+	exec bash "$HERE/memrun.sh" "$MEM_LIMIT" "test-$$" "$OUT" -- bash "$0" "$@"
+fi
+
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
 mkdir -p "$OUT" "$MNT"
+echo "start $(date -u) mem_limit=${MEM_LIMIT:-none}" > "$OUT/status.txt"
+findmnt -no SOURCE,FSTYPE,OPTIONS -T "$OUT" >> "$OUT/status.txt" 2>&1 || true
 rm -f "$IMG"
 truncate -s 2G "$IMG"
 
@@ -120,5 +128,6 @@ du -h "$IMG" > "$OUT/store-size.txt"
 cat "$OUT/store-size.txt"
 echo "== index memory / store =="
 grep 'kfs: index' "$OUT/dmesg.txt" || true
+echo "done $(date -u)" >> "$OUT/status.txt"
 [ -s "$OUT/kernel-errors.txt" ] && { echo "KERNEL ERRORS:"; cat "$OUT/kernel-errors.txt"; exit 1; }
 exit 0
