@@ -24,7 +24,7 @@ findmnt -no SOURCE,FSTYPE,OPTIONS -T "$OUT" >> "$OUT/status.txt" 2>&1 || true
 rm -f "$IMG"
 truncate -s 2G "$IMG"
 
-insmod "$KO" || { dmesg | tail -20; exit 1; }
+insmod "$KO" ${KFS_PARAMS:-} || { dmesg | tail -20; exit 1; }
 mount -t kfs "$IMG" "$MNT" || { dmesg | tail -20; rmmod kfs; exit 1; }
 
 echo "== basic namespace =="

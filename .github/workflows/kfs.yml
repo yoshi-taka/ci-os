@@ -39,7 +39,7 @@ jobs:
 
       - name: run kfs test
         run: |
-          sudo env "PATH=$PATH" "HOME=$HOME" MEM_LIMIT=1G BENCH="$PWD/experiments/kfs/meta_bench" E2E=1 \
+          sudo env "PATH=$PATH" "HOME=$HOME" MEM_LIMIT=1G KFS_PARAMS="use_pagecache=1" BENCH="$PWD/experiments/kfs/meta_bench" E2E=1 \
             bash experiments/kfs/test.sh "kfs-${{ matrix.arch }}" || true
           sudo chown -R "$(id -u):$(id -g)" "kfs-${{ matrix.arch }}" || true
 

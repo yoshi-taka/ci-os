@@ -700,6 +700,23 @@ kfs は churn・cache・git で勝ち、npm/cargo で負ける。arm64 の差は
 
 
 
+### 10.21 Page-cache data path（2026-12-15 `[M]`）
+
+2回反復の平均秒（`use_pagecache=1` は `generic_file_read_iter/write_iter` を使い、
+`read_folio`/`write_begin`/`write_end`/`writepages` 経由で kfs の page cache に載せる）。
+
+| config | meta x64/arm64 | npm x64/arm64 | cargo-build x64/arm64 |
+|---|---:|---:|---:|
+| buf-64K（従来） | 0.21 / 0.16 | 0.62 / 0.68 | 0.11 / 0.19 |
+| **pcache-64K** | **0.19 / 0.12** | **0.19 / 0.23** | **0.01 / 0.01** |
+
+- npm は 3.0–3.3倍、cargo build は 11–19倍改善。同じrunner上の ext4
+  （npm 0.44/0.69、cargo 0.08/0.17）を上回る。
+- 機構 `[H]`: 同一ページの再読みがpage cacheでヒットする、writebackがバッチ化される、
+  mmap と read/write が一貫する。二重page cacheによるメモリ増は要測定。
+- **採用条件**: フル意味論テスト（git/npm/cargo/tar/agent、hardlink/symlink/mmap/
+  rename/truncate/open-unlink）を `use_pagecache=1` で通過すること。現在検証中。
+
 ## 11. 結果の解釈ルール
 
 - 差が IQR より小さいものは「差なし」と判定する。
