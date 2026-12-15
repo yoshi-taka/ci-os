@@ -67,6 +67,16 @@ run_cfg() { # label mode kb [extra module params]
 		sh -c "cd '$MNT/e2e/cargo/app' && cargo build" \
 		> "$OUT/$label-cargo.log" 2>&1
 
+	mkdir -p "$MNT/trunc"
+	for i in $(seq 1 1000); do
+		dd if=/dev/zero of="$MNT/trunc/f$i" bs=64k count=1 status=none
+	done
+	t0=$(date +%s%N)
+	find "$MNT/trunc" -type f -exec truncate -s 0 {} +
+	t1=$(date +%s%N)
+	echo "$label,truncate-ms,$(( (t1 - t0) / 1000000 ))" >> "$OUT/truncate.csv"
+	rm -rf "$MNT/trunc"
+
 	t0=$(date +%s%N)
 	umount "$MNT" || umount -l "$MNT"
 	t1=$(date +%s%N)
@@ -94,6 +104,8 @@ CONFIGS=(
 	"no-meta-log 1 64 no_meta_log=1"
 	"pcache-64K 1 64 use_pagecache=1"
 	"rcache-64K 1 64 read_pagecache=1"
+	"trunc-on 1 64"
+	"trunc-off 1 64 invalidate_truncate=0"
 )
 for rep in 1 2; do
 	for c in "${CONFIGS[@]}"; do
