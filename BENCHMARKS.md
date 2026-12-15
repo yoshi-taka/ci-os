@@ -749,6 +749,27 @@ kfs は churn・cache・git で勝ち、npm/cargo で負ける。arm64 の差は
 
 - **修正後の再検証（2026-12-15）** `[M]`: folio のゼロ埋めと uptodate 化により、`use_pagecache=1` で git/npm/cache/churn/cargo がすべて成功し、カーネルエラーも無し。ただし性能は採用条件を満たさない: x64 では npm 6.61 s（64K経路の別run 1.17 s）、cargo build 10.50 s（0.55 s）。arm64 では npm 4.83 s、cargo 4.13 s（同 5.59 / 5.17 s）。**正しくなったが遅いため棄却**。既定は off のまま。
 
+### 10.23 Lifecycle: mount / export / destroy（2026-12-15 `[M]`）
+
+`experiments/kfs/lifecycle.sh`（CI の lifecycle job、MEM_LIMIT=1G、5回平均、単位 ms）。
+2 GiB イメージ、5000 個の小ファイル（100 ディレクトリ）＋ 8 MiB blob を populate し、
+全ツリーの `tar -cf /dev/null` を export とみなす。ext4 は同一イメージサイズを loop mount。
+kfs は `buf_kb=64` 既定。
+
+| phase | x86 kfs | x86 ext4 | arm kfs | arm ext4 |
+|---|---:|---:|---:|---:|
+| mount | 2.4 | 4.4 | 3.4 | 7.8 |
+| populate | 61.2 | 84.0 | 102.8 | 135.8 |
+| export | 7.8 | 9.4 | 9.8 | 11.4 |
+| destroy (umount+rm) | 25.6 | 58.0 | **699.0** | 194.4 |
+| total | **97.0** | 155.8 | 815.0 | **349.4** |
+
+**観察**
+- x86_64 は全フェーズで kfs が速い（total 1.6 倍）。
+- arm64 は mount/populate/export で速いが、destroy（unmount 時の flush）が 3.6 倍遅く、
+  total では負ける。§10.19 の「arm64 の Azure ディスクが遅い」と整合する。
+- 1 runner・1 run の 5 反復。差の有意性は今後の反復で確認する。
+
 ## 11. 結果の解釈ルール
 
 - 差が IQR より小さいものは「差なし」と判定する。
