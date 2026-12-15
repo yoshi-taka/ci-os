@@ -1644,6 +1644,7 @@ static ssize_t kfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	struct kfs_sb_info *sbi = KFS_SBI(inode->i_sb);
 	ssize_t ret = generic_write_checks(iocb, from);
 	loff_t pos = iocb->ki_pos;
+	loff_t start = pos;
 	size_t left;
 	ssize_t done = 0;
 	size_t bufsz;
