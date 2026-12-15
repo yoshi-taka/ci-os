@@ -295,7 +295,7 @@ static void kfs_extent_truncate(struct kfs_node *n, u64 size)
 
 	list_for_each_entry_safe(e, tmp, &n->extents, list) {
 		if (e->foff >= size) {
-			if (e->len)
+			if (invalidate_truncate && e->len)
 				invalidate_mapping_pages(
 					n->sbi->backing->f_mapping,
 					e->doff >> PAGE_SHIFT,
@@ -306,7 +306,7 @@ static void kfs_extent_truncate(struct kfs_node *n, u64 size)
 		} else if (e->foff + e->len > size) {
 			u64 newlen = size - e->foff;
 
-			if (e->len > newlen)
+			if (invalidate_truncate && e->len > newlen)
 				invalidate_mapping_pages(
 					n->sbi->backing->f_mapping,
 					(e->doff + newlen) >> PAGE_SHIFT,
@@ -1163,7 +1163,9 @@ static int kfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
 		i_size_write(inode, n->size);
 		kfs_extent_truncate(n, n->size);
 		mutex_unlock(&n->lock);
-		truncate_inode_pages_range(inode->i_mapping, attr->ia_size, -1);
+		if (invalidate_truncate)
+			truncate_inode_pages_range(inode->i_mapping, attr->ia_size,
+						  -1);
 		kfs_log(sbi, KFS_REC_TRUNCATE, n->ino, 0, 0, 0, n->size, 0, NULL,
 			0, NULL, 0);
 	}
