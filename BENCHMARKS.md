@@ -714,8 +714,12 @@ kfs は churn・cache・git で勝ち、npm/cargo で負ける。arm64 の差は
   （npm 0.44/0.69、cargo 0.08/0.17）を上回る。
 - 機構 `[H]`: 同一ページの再読みがpage cacheでヒットする、writebackがバッチ化される、
   mmap と read/write が一貫する。二重page cacheによるメモリ増は要測定。
-- **採用条件**: フル意味論テスト（git/npm/cargo/tar/agent、hardlink/symlink/mmap/
-  rename/truncate/open-unlink）を `use_pagecache=1` で通過すること。現在検証中。
+- **採用条件**: フル意味論テストを `use_pagecache=1` で通過すること。
+- **検証結果（棄却）** `[M]`: フルスイートでは git clone/status、npm install、cache extract が失敗した。
+  npm は package.json を NUL バイトとして読んだ（`EJSONPARSE ... "\u0000"`）、cargo も
+  `key with no value` で失敗。カーネル oops は無いが、**書き込んだデータが読めていない**。
+  したがって上の短時間は失敗した操作の時間であり、**速度改善として採用しない**。
+  `use_pagecache` の既定は off のまま。原因（dirty folio と extent の可視性）は未解決。
 
 ## 11. 結果の解釈ルール
 
