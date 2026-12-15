@@ -77,6 +77,10 @@ static bool use_pagecache;
 module_param(use_pagecache, bool, 0444);
 MODULE_PARM_DESC(use_pagecache, "route buffered I/O through the kfs page cache (mmap-coherent)");
 
+static unsigned int writeback_mb;
+module_param(writeback_mb, uint, 0444);
+MODULE_PARM_DESC(writeback_mb, "start backing writeback every N MiB (0 = off)");
+
 /* ---------------- on-disk log ---------------- */
 
 enum kfs_rec_type {
@@ -151,6 +155,7 @@ struct kfs_sb_info {
 	size_t wbuf_cap;
 	size_t wbuf_used;
 	u64 wbuf_off;
+	u64 last_wb;
 	atomic64_t tail_atomic; /* mode 4: lock-free offset reservation */
 	atomic64_t st_atomics;
 	atomic64_t st_wait_ns;
@@ -393,6 +398,14 @@ static int kfs_flush_locked(struct kfs_sb_info *sbi)
 	atomic64_add(dt, &sbi->st_flush_ns);
 	sbi->wbuf_off += sbi->wbuf_used;
 	sbi->wbuf_used = 0;
+	if (writeback_mb &&
+	    sbi->wbuf_off - sbi->last_wb >= (u64)writeback_mb * 1024 * 1024) {
+		unsigned int nofs = memalloc_nofs_save();
+
+		filemap_fdatawrite(sbi->backing->f_mapping);
+		memalloc_nofs_restore(nofs);
+		sbi->last_wb = sbi->wbuf_off;
+	}
 	return 0;
 }
 
@@ -1904,6 +1917,7 @@ static int kfs_fill_super(struct super_block *sb, struct fs_context *fc)
 			goto err_file;
 		}
 		sbi->wbuf_off = sbi->tail;
+		sbi->last_wb = sbi->tail;
 	}
 	atomic64_set(&sbi->tail_atomic, sbi->tail);
 	/*
