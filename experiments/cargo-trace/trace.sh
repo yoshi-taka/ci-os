@@ -39,6 +39,38 @@ trace_cargo() { # fs base
 trace_cargo kfs "$MNT"
 trace_cargo ext4 "$EXT4/t"
 
+trace_npm() { # fs base
+	local fs=$1 base=$2 d
+	for d in npm1 npm2; do
+		mkdir -p "$base/$d"
+		printf '{"name":"x","version":"1.0.0","dependencies":{"typescript":"^5","lodash":"^4"}}' \
+			> "$base/$d/package.json"
+	done
+	strace -f -c -w -o "$OUT/$fs-npm.strace" \
+		sh -c "cd '$base/npm1' && npm install --no-audit --no-fund" >/dev/null 2>&1
+	strace -f -c -w -e trace=openat,newfstatat,fsync,fdatasync,flock,fcntl,mmap,munmap,getdents64 \
+		-o "$OUT/$fs-npm.filtered" \
+		sh -c "cd '$base/npm2' && npm install --no-audit --no-fund" >/dev/null 2>&1
+	/usr/bin/time -f "$fs-npm,%e,%U,%S,%M" -a -o "$OUT/times.csv" \
+		sh -c "cd '$base/npm2' && npm install --no-audit --no-fund" >/dev/null 2>&1
+}
+
+trace_build() { # fs base
+	local fs=$1 base=$2
+	mkdir -p "$base"
+	( cd "$base" && cargo new -q app --vcs none )
+	strace -f -c -w -o "$OUT/$fs-cargo-build.strace" \
+		sh -c "cd '$base/app' && cargo build" >/dev/null 2>&1
+	touch "$base/app/src/main.rs"
+	/usr/bin/time -f "$fs-cargo-build,%e,%U,%S,%M" -a -o "$OUT/times.csv" \
+		sh -c "cd '$base/app' && cargo build" >/dev/null 2>&1
+}
+
+trace_npm kfs "$MNT"
+trace_npm ext4 "$EXT4/t"
+trace_build kfs "$MNT"
+trace_build ext4 "$EXT4/t"
+
 umount "$MNT"
 rmmod kfs
 dmesg | tail -20 > "$OUT/dmesg.txt"
