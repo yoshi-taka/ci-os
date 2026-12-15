@@ -77,6 +77,10 @@ static bool use_pagecache;
 module_param(use_pagecache, bool, 0444);
 MODULE_PARM_DESC(use_pagecache, "route buffered I/O through the kfs page cache (mmap-coherent)");
 
+static bool read_pagecache;
+module_param(read_pagecache, bool, 0444);
+MODULE_PARM_DESC(read_pagecache, "route only read() through the kfs page cache");
+
 
 /* ---------------- on-disk log ---------------- */
 
@@ -1679,6 +1683,9 @@ static ssize_t kfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	i_size_write(inode, n->size);
 	mutex_unlock(&n->lock);
 	kfree(buf);
+	if (read_pagecache && pos > start)
+		invalidate_mapping_pages(inode->i_mapping, start >> PAGE_SHIFT,
+					 (pos - 1) >> PAGE_SHIFT);
 
 	if (done) {
 		iocb->ki_pos += done;
@@ -1745,6 +1752,15 @@ static const struct file_operations kfs_file_operations = {
 static const struct file_operations kfs_file_operations_pc = {
 	.read_iter = generic_file_read_iter,
 	.write_iter = generic_file_write_iter,
+	.llseek = generic_file_llseek,
+	.fsync = kfs_fsync,
+	.mmap = generic_file_mmap,
+};
+
+/* Cached reads, custom writes. The write path invalidates written folios. */
+static const struct file_operations kfs_file_operations_rc = {
+	.read_iter = generic_file_read_iter,
+	.write_iter = kfs_write_iter,
 	.llseek = generic_file_llseek,
 	.fsync = kfs_fsync,
 	.mmap = generic_file_mmap,
