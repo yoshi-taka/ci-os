@@ -73,6 +73,10 @@ static bool no_meta_log;
 module_param(no_meta_log, bool, 0444);
 MODULE_PARM_DESC(no_meta_log, "ablation: skip metadata records (runtime correct, not remountable)");
 
+static bool use_pagecache;
+module_param(use_pagecache, bool, 0444);
+MODULE_PARM_DESC(use_pagecache, "route buffered I/O through the kfs page cache (mmap-coherent)");
+
 /* ---------------- on-disk log ---------------- */
 
 enum kfs_rec_type {
@@ -838,6 +842,7 @@ static const struct inode_operations kfs_file_inode_operations;
 static const struct inode_operations kfs_symlink_inode_operations;
 static const struct file_operations kfs_dir_operations;
 static const struct file_operations kfs_file_operations;
+static const struct file_operations kfs_file_operations_pc;
 static const struct address_space_operations kfs_aops;
 
 static struct inode *kfs_iget(struct super_block *sb, u64 ino)
@@ -872,7 +877,8 @@ static struct inode *kfs_iget(struct super_block *sb, u64 ino)
 		inode->i_op = &kfs_symlink_inode_operations;
 	} else {
 		inode->i_op = &kfs_file_inode_operations;
-		inode->i_fop = &kfs_file_operations;
+		inode->i_fop = use_pagecache ? &kfs_file_operations_pc
+					     : &kfs_file_operations;
 		inode->i_mapping->a_ops = &kfs_aops;
 	}
 	unlock_new_inode(inode);
@@ -1715,6 +1721,15 @@ static const struct inode_operations kfs_symlink_inode_operations = {
 static const struct file_operations kfs_file_operations = {
 	.read_iter = kfs_read_iter,
 	.write_iter = kfs_write_iter,
+	.llseek = generic_file_llseek,
+	.fsync = kfs_fsync,
+	.mmap = generic_file_mmap,
+};
+
+/* Same FS, but buffered I/O goes through the page cache (mmap-coherent). */
+static const struct file_operations kfs_file_operations_pc = {
+	.read_iter = generic_file_read_iter,
+	.write_iter = generic_file_write_iter,
 	.llseek = generic_file_llseek,
 	.fsync = kfs_fsync,
 	.mmap = generic_file_mmap,
