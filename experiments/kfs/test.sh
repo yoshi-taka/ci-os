@@ -3,6 +3,9 @@
 # Usage: sudo bash test.sh [outdir]
 set -uo pipefail
 
+FAIL=0
+mismatch() { echo "MISMATCH: $*" >&2; FAIL=1; }
+
 HERE="$(cd "$(dirname "$0")" && pwd)"
 KO="$HERE/kfs.ko"
 BENCH="${BENCH:-$HERE/meta_bench}"
@@ -39,36 +42,36 @@ echo "== semantics: open-unlink, truncate, rename-over =="
 echo open-data > "$MNT/a/b/openfile"
 exec 3< "$MNT/a/b/openfile"
 rm "$MNT/a/b/openfile"
-[ "$(cat <&3)" = "open-data" ] || echo "MISMATCH: open-unlink"
+[ "$(cat <&3)" = "open-data" ] || mismatch "open-unlink"
 exec 3<&-
 echo 123456789 > "$MNT/a/b/trunc"
 truncate -s 4 "$MNT/a/b/trunc"
-[ "$(cat "$MNT/a/b/trunc")" = "1234" ] || echo "MISMATCH: truncate"
+[ "$(cat "$MNT/a/b/trunc")" = "1234" ] || mismatch "truncate"
 echo aaa > "$MNT/a/b/rx"
 echo bbb > "$MNT/a/b/ry"
 mv "$MNT/a/b/rx" "$MNT/a/b/ry"
-[ "$(cat "$MNT/a/b/ry")" = "aaa" ] || echo "MISMATCH: rename-over"
+[ "$(cat "$MNT/a/b/ry")" = "aaa" ] || mismatch "rename-over"
 rm -f "$MNT/a/b/trunc" "$MNT/a/b/ry"
 
 echo "== semantics: hardlink and symlink =="
 ln "$MNT/a/b/f2" "$MNT/a/b/hard2"
-[ "$(cat "$MNT/a/b/hard2")" = "hello 2" ] || echo "MISMATCH: hardlink"
+[ "$(cat "$MNT/a/b/hard2")" = "hello 2" ] || mismatch "hardlink"
 ln -s f3 "$MNT/a/b/sym3"
-[ "$(readlink "$MNT/a/b/sym3")" = "f3" ] || echo "MISMATCH: readlink"
-[ "$(cat "$MNT/a/b/sym3")" = "hello 3" ] || echo "MISMATCH: symlink read"
+[ "$(readlink "$MNT/a/b/sym3")" = "f3" ] || mismatch "readlink"
+[ "$(cat "$MNT/a/b/sym3")" = "hello 3" ] || mismatch "symlink read"
 rm -f "$MNT/a/b/hard2" "$MNT/a/b/sym3"
 
 sync
 umount "$MNT"
 magic=$(od -An -tx4 -N4 "$IMG" | tr -d ' \n')
 echo "superblock magic after unmount: $magic (expect 53464b43)"
-[ "$magic" = "53464b43" ] || echo "MISMATCH: superblock magic clobbered"
+[ "$magic" = "53464b43" ] || mismatch "superblock magic clobbered"
 echo "== remount and verify persistence =="
 mount -t kfs "$IMG" "$MNT" || { dmesg | tail; rmmod kfs; exit 1; }
 echo "count after remount: $(ls "$MNT/a/b" | wc -l)"
 echo "f500 after remount: $(cat "$MNT/a/b/f500")"
-[ "$(ls "$MNT/a/b" | wc -l)" = 999 ] || echo "MISMATCH: expected 999"
-[ "$(cat "$MNT/a/b/f500")" = "hello 500" ] || echo "MISMATCH: f500"
+[ "$(ls "$MNT/a/b" | wc -l)" = 999 ] || mismatch "expected 999"
+[ "$(cat "$MNT/a/b/f500")" = "hello 500" ] || mismatch "f500"
 
 if [ -x "$BENCH" ]; then
 	echo "== metadata benchmark on kfs =="
@@ -111,7 +114,7 @@ if [ "${E2E:-0}" = 1 ]; then
 		fi
 		e2e "$label-cache-extract" sh -c "tar -C '$base/npm' -cf /tmp/e2e-nm.tar node_modules && mkdir -p '$base/cache' && tar -xf /tmp/e2e-nm.tar -C '$base/cache'"
 		e2e "$label-agent-parallel" sh -c "for i in 1 2 3 4; do rg -l 'fn ' '$base/repo' >/dev/null & done; wait"
-		e2e "$label-churn" sh -c "mkdir -p '$base/churn' && for i in \$(seq 1 5000); do echo x > '$base/churn/f\$i'; done && rm -rf '$base/churn'"
+		e2e "$label-churn" sh -c "mkdir -p '$base/churn' && for i in \$(seq 1 5000); do echo x > '$base/churn/f\$i'; done && n=\$(ls '$base/churn' | wc -l) && [ \"\$n\" = 5000 ] && rm -rf '$base/churn'"
 		e2e "$label-cargo-new" sh -c "cd '$base' && cargo new -q app --vcs none"
 		e2e "$label-cargo-build" sh -c "cd '$base/app' && cargo build"
 		e2e "$label-agent-grep" sh -c "rg -l 'fn ' '$base/repo' >/dev/null"
@@ -121,6 +124,11 @@ if [ "${E2E:-0}" = 1 ]; then
 	run_suite "$MNT/e2e" kfs
 	run_suite /tmp/e2e-ext4 ext4
 	cat "$E2E_OUT"
+	if grep -q ',FAIL' "$E2E_OUT"; then
+		echo "E2E FAILURES:" >&2
+		grep ',FAIL' "$E2E_OUT" >&2
+		FAIL=1
+	fi
 fi
 
 umount "$MNT"
@@ -133,4 +141,5 @@ echo "== index memory / store =="
 grep 'kfs: index' "$OUT/dmesg.txt" || true
 echo "done $(date -u)" >> "$OUT/status.txt"
 [ -s "$OUT/kernel-errors.txt" ] && { echo "KERNEL ERRORS:"; cat "$OUT/kernel-errors.txt"; exit 1; }
+[ "$FAIL" = 0 ] || { echo "FAILURES detected" >&2; exit 1; }
 exit 0
