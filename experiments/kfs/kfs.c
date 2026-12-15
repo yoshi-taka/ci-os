@@ -81,6 +81,10 @@ static bool read_pagecache;
 module_param(read_pagecache, bool, 0444);
 MODULE_PARM_DESC(read_pagecache, "route only read() through the kfs page cache");
 
+static bool invalidate_truncate = true;
+module_param(invalidate_truncate, bool, 0444);
+MODULE_PARM_DESC(invalidate_truncate, "drop backing/kfs pages for truncated ranges");
+
 
 /* ---------------- on-disk log ---------------- */
 
