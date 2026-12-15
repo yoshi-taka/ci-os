@@ -1,0 +1,60 @@
+name: rust-kmod
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "experiments/rust-kmod/**"
+      - ".github/workflows/rust-kmod.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: probe-${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: install headers and tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential clang lld llvm libelf-dev
+          sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
+
+      - name: install rust and bindgen
+        run: |
+          if ! command -v rustc >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
+              sh -s -- -y --default-toolchain stable
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          . "$HOME/.cargo/env" 2>/dev/null || true
+          if ! command -v bindgen >/dev/null; then
+            cargo install --locked bindgen-cli
+          fi
+
+      - name: probe
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            bash experiments/rust-kmod/probe.sh "rust-kmod-${{ matrix.arch }}"
+          sudo chown -R "$(id -u):$(id -g)" "rust-kmod-${{ matrix.arch }}"
+
+      - name: upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-kmod-${{ matrix.arch }}
+          path: rust-kmod-${{ matrix.arch }}/
+          retention-days: 30
+          if-no-files-found: warn
