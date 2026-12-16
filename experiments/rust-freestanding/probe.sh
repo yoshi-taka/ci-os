@@ -7,6 +7,8 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 OUT="${1:-$HERE/rust-freestanding-results}"
 
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
+# Ignore boot-time noise (e.g. SRSO mitigation warnings) in error checks.
+dmesg -c > /dev/null 2>&1 || true
 mkdir -p "$OUT"
 
 {
