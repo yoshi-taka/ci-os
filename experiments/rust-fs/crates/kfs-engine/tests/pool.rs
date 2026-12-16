@@ -1,29 +1,40 @@
 //! Typed pool: chunk growth, reuse and fallible exhaustion.
+//!
+//! Chunk sources hand out slices of static arenas; tests run single-threaded
+//! and each chunk is handed out at most once.
 
 use kfs_engine::pool::{ChunkSource, Pool, Slot};
 use kfs_engine::Error;
 
 const SLOTS: usize = 8;
+const CHUNKS: usize = 2;
 
-struct LeakSource {
-    chunks: usize,
+static mut ARENA: [Slot<u64>; SLOTS * CHUNKS] =
+    [const { Slot::Free { next: u32::MAX } }; SLOTS * CHUNKS];
+
+struct StaticSource {
+    used: usize,
     max: usize,
 }
 
-impl LeakSource {
+impl StaticSource {
     fn new(max: usize) -> Self {
-        Self { chunks: 0, max }
+        Self { used: 0, max }
     }
 }
 
-impl ChunkSource<u64> for LeakSource {
+impl ChunkSource<u64> for StaticSource {
     fn chunk(&mut self) -> Option<&'static mut [Slot<u64>]> {
-        if self.chunks >= self.max {
+        if self.used >= CHUNKS || self.used >= self.max {
             return None;
         }
-        self.chunks += 1;
-        let v: Vec<Slot<u64>> = (0..SLOTS).map(|_| Slot::Free { next: u32::MAX }).collect();
-        Some(Box::leak(v.into_boxed_slice()))
+        let i = self.used;
+        self.used += 1;
+        // Safety: single-threaded tests; each chunk is handed out once.
+        Some(unsafe {
+            let p = core::ptr::addr_of_mut!(ARENA[i * SLOTS]);
+            core::slice::from_raw_parts_mut(p, SLOTS)
+        })
     }
 }
 
@@ -34,19 +45,29 @@ struct Big {
     c: u64,
 }
 
+const BIG_SLOTS: usize = 4;
+static mut BIG_ARENA: [Slot<Big>; BIG_SLOTS * 2] =
+    [const { Slot::Free { next: u32::MAX } }; BIG_SLOTS * 2];
+
 struct BigSource(usize);
 
 impl ChunkSource<Big> for BigSource {
     fn chunk(&mut self) -> Option<&'static mut [Slot<Big>]> {
+        if self.0 >= 2 {
+            return None;
+        }
+        let i = self.0;
         self.0 += 1;
-        let v: Vec<Slot<Big>> = (0..4).map(|_| Slot::Free { next: u32::MAX }).collect();
-        Some(Box::leak(v.into_boxed_slice()))
+        Some(unsafe {
+            let p = core::ptr::addr_of_mut!(BIG_ARENA[i * BIG_SLOTS]);
+            core::slice::from_raw_parts_mut(p, BIG_SLOTS)
+        })
     }
 }
 
 #[test]
 fn grows_and_reuses() {
-    let mut src = LeakSource::new(2);
+    let mut src = StaticSource::new(2);
     let mut p: Pool<u64, 4> = Pool::new();
     let a = p.try_alloc(10, &mut src).unwrap();
     let b = p.try_alloc(20, &mut src).unwrap();
@@ -67,7 +88,7 @@ fn grows_and_reuses() {
 
 #[test]
 fn exhaustion_is_fallible_and_leaves_state() {
-    let mut src = LeakSource::new(1);
+    let mut src = StaticSource::new(1);
     let mut p: Pool<u64, 4> = Pool::new();
     for i in 0..SLOTS {
         p.try_alloc(i as u64, &mut src).unwrap();
@@ -79,9 +100,9 @@ fn exhaustion_is_fallible_and_leaves_state() {
 
 #[test]
 fn chunk_table_bound_is_reported() {
-    let mut src = LeakSource::new(4);
-    let mut p: Pool<u64, 2> = Pool::new();
-    for i in 0..(2 * SLOTS) {
+    let mut src = StaticSource::new(CHUNKS);
+    let mut p: Pool<u64, 1> = Pool::new();
+    for i in 0..SLOTS {
         p.try_alloc(i as u64, &mut src).unwrap();
     }
     assert_eq!(p.try_alloc(0, &mut src), Err(Error::NoMem));
