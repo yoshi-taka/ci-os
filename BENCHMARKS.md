@@ -770,6 +770,22 @@ kfs は `buf_kb=64` 既定。
   total では負ける。§10.19 の「arm64 の Azure ディスクが遅い」と整合する。
 - 1 runner・1 run の 5 反復。差の有意性は今後の反復で確認する。
 
+### 10.24 同一カーネル内での C vs Rust extent engine（2026-12-16 `[M]`）
+
+`experiments/rust-freestanding/extent_bench`: 同一アルゴリズム（foff 順の extent 配列、split/trim、隣接マージ）、固定容量 4096、20,000 ops（insert/truncate/lookup）、x86_64 runner kernel 7.0.0-1020-azure、`ktime_get_ns`、2ラウンド（単位 ns）。
+
+| round | C | Rust |
+|---|---:|---:|
+| 0 | 575,767 | 501,591 |
+| 1 | 437,016 | 417,408 |
+
+両者 hash `29b2020c6ce9835a`、extents=10、errors=0、**MATCH**。
+
+**観察**
+- この1 runでは Rust が両ラウンドとも C よりわずかに速い（−13%、−4.5%）。
+- 別 run では C 560,866/413,060、Rust 494,732/483,891 で、ラウンド間・run間のばらつきが差より大きい。**有意差は未確定**。反復が必要。
+- arm64 はモジュールの insmod が hang するため未計測（RCU stall、タスクは R 状態のまま NMI 不応答）。同じコードは userspace の arm64 では完走し、x86_64 カーネル内でも一致する。原因は未特定で、CI では arm64 を保留中。
+
 ## 11. 結果の解釈ルール
 
 - 差が IQR より小さいものは「差なし」と判定する。
