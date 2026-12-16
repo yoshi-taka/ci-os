@@ -32,7 +32,11 @@ struct bench_op {
 	u64 foff, doff, len;
 };
 
-extern u64 rust_bench(const struct bench_op *ops, size_t n);
+extern u64 rust_bench(const struct bench_op *ops, size_t n, u64 mask);
+
+static int bench_mask = 15;
+module_param(bench_mask, int, 0444);
+MODULE_PARM_DESC(bench_mask, "Rust phase mask: 1 insert, 2 truncate, 4 lookup, 8 hash");
 
 static void c_shift_right(struct cmap *m, size_t from, size_t to, size_t count)
 {
@@ -245,6 +249,19 @@ static int __init eb_init(void)
 		ops[i].len = 1 + next_seed(&seed) % 4096;
 	}
 
+	if (bench_mask != 15) {
+		u64 t0, t1, hr;
+
+		pr_info("kfs_ext_bench: masked rust mask=%d\n", bench_mask);
+		t0 = ktime_get_ns();
+		hr = rust_bench(ops, OP_N, (u64)bench_mask);
+		t1 = ktime_get_ns();
+		pr_info("kfs_ext_bench: masked rust_ns=%llu hash=%llx\n",
+			t1 - t0, hr);
+		kfree(ops);
+		return 0;
+	}
+
 	for (round = 0; round < 2; round++) {
 		u64 t0, t1;
 
@@ -256,7 +273,7 @@ static int __init eb_init(void)
 
 		pr_info("kfs_ext_bench: round %d rust\n", round);
 		t0 = ktime_get_ns();
-		hr[round] = rust_bench(ops, OP_N);
+		hr[round] = rust_bench(ops, OP_N, 15);
 		t1 = ktime_get_ns();
 		r_ns[round] = t1 - t0;
 	}

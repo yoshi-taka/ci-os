@@ -258,7 +258,7 @@ pub struct BenchOp {
 }
 
 #[no_mangle]
-pub extern "C" fn rust_bench(ops: *const BenchOp, n: usize) -> u64 {
+pub extern "C" fn rust_bench(ops: *const BenchOp, n: usize, mask: u64) -> u64 {
     reset();
     let mut h: u64 = 0;
     let mut i = 0;
@@ -267,13 +267,13 @@ pub extern "C" fn rust_bench(ops: *const BenchOp, n: usize) -> u64 {
         let op = unsafe { ops.add(i).read() };
         let k = op.kind;
 
-        if k == 0 {
+        if k == 0 && mask & 1 != 0 {
             if unsafe { insert(op.foff, op.doff, op.len) }.is_err() {
                 unsafe { ERRORS += 1 };
             }
-        } else if k == 1 {
+        } else if k == 1 && mask & 2 != 0 {
             unsafe { truncate(op.foff) };
-        } else if k == 2 {
+        } else if k == 2 && mask & 4 != 0 {
             h = h.wrapping_mul(31);
             h = h.wrapping_add(match unsafe { lookup(op.foff) } {
                 Some((d, a)) => d.wrapping_mul(3) ^ a,
@@ -283,5 +283,9 @@ pub extern "C" fn rust_bench(ops: *const BenchOp, n: usize) -> u64 {
         i += 1;
     }
     h = h.wrapping_mul(31).wrapping_add(unsafe { ERRORS });
-    unsafe { hash(h) }
+    if mask & 8 != 0 {
+        unsafe { hash(h) }
+    } else {
+        h
+    }
 }

@@ -25,47 +25,49 @@ if ! timeout 600 make -C "$HERE" > "$OUT/build.log" 2>&1; then
 	exit 1
 fi
 
-echo "== insmod =="
-insmod "$HERE/extent_bench.ko" &
-pid=$!
-hung=0
-for _ in $(seq 1 120); do
-	kill -0 "$pid" 2>/dev/null || break
-	sleep 1
-done
-if kill -0 "$pid" 2>/dev/null; then
-	hung=1
-	echo "INSMOD HUNG (120s)"
-	# Force a backtrace of every CPU/task while the stuck task is alive.
-	echo l > /proc/sysrq-trigger 2>/dev/null || true
-	echo w > /proc/sysrq-trigger 2>/dev/null || true
-	sleep 2
-	dmesg | grep -E "kfs_ext_bench" | tee "$OUT/stages.txt"
-	dmesg | tee "$OUT/dmesg.txt"
-	kill -9 "$pid" 2>/dev/null || true
-	# Do not wait: a task stuck in the kernel cannot be reaped here, and
-	# waiting would keep the step alive past its timeout and lose the log.
-	exit 1
-fi
-wait "$pid" 2>/dev/null
-rc=$?
-if [ "$hung" = 1 ] || [ "$rc" != 0 ]; then
-	if [ "$hung" = 0 ]; then
-		echo "INSMOD FAILED (rc=$rc)"
-		dmesg | tail -20 | tee -a "$OUT/dmesg.txt"
+run_mode() {
+	local mask=$1 pid rc
+
+	echo "== mask $mask =="
+	insmod "$HERE/extent_bench.ko" bench_mask="$mask" &
+	pid=$!
+	for _ in $(seq 1 45); do
+		kill -0 "$pid" 2>/dev/null || break
+		sleep 1
+	done
+	if kill -0 "$pid" 2>/dev/null; then
+		echo "INSMOD HUNG (mask $mask)"
+		# Force a backtrace of every CPU/task while the stuck task is alive.
+		echo l > /proc/sysrq-trigger 2>/dev/null || true
+		echo w > /proc/sysrq-trigger 2>/dev/null || true
+		sleep 2
+		dmesg | grep -E "kfs_ext_bench" | tee "$OUT/stages.txt"
+		dmesg | tee "$OUT/dmesg.txt"
+		kill -9 "$pid" 2>/dev/null || true
+		# Do not wait: a task stuck in the kernel cannot be reaped here, and
+		# waiting would keep the step alive past its timeout and lose the log.
+		exit 1
 	fi
-	exit 1
-fi
+	wait "$pid" 2>/dev/null
+	rc=$?
+	if [ "$rc" != 0 ]; then
+		echo "INSMOD FAILED (mask $mask, rc=$rc)"
+		dmesg | tail -20 | tee -a "$OUT/dmesg.txt"
+		exit 1
+	fi
+	if ! timeout 60 rmmod extent_bench; then
+		echo "RMMOD FAILED (mask $mask)"
+		dmesg | tail -20 | tee -a "$OUT/dmesg.txt"
+		exit 1
+	fi
+}
+
+for mask in 1 3 5 15; do
+	run_mode "$mask"
+done
 
 echo "== dmesg =="
 dmesg | grep kfs_ext_bench | tee "$OUT/bench.txt"
-
-echo "== rmmod =="
-if ! timeout 60 rmmod extent_bench; then
-	echo "RMMOD FAILED"
-	dmesg | tail -20 | tee -a "$OUT/dmesg.txt"
-	exit 1
-fi
 
 dmesg | grep -E 'WARNING:|BUG:|Oops|general protection|Unable to handle' \
 	> "$OUT/kernel-errors.txt" || true
