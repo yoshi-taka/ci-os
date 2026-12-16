@@ -248,11 +248,13 @@ static int __init eb_init(void)
 	for (round = 0; round < 2; round++) {
 		u64 t0, t1;
 
+		pr_info("kfs_ext_bench: round %d c\n", round);
 		t0 = ktime_get_ns();
 		hc[round] = c_run(ops, OP_N);
 		t1 = ktime_get_ns();
 		c_ns[round] = t1 - t0;
 
+		pr_info("kfs_ext_bench: round %d rust\n", round);
 		t0 = ktime_get_ns();
 		hr[round] = rust_bench(ops, OP_N);
 		t1 = ktime_get_ns();

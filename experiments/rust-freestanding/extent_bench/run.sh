@@ -19,16 +19,33 @@ mkdir -p "$OUT"
 } > "$OUT/env.txt" 2>&1
 
 echo "== build =="
-make -C "$HERE" > "$OUT/build.log" 2>&1 || {
+if ! timeout 600 make -C "$HERE" > "$OUT/build.log" 2>&1; then
 	echo "BUILD FAILED"
 	tail -40 "$OUT/build.log"
 	exit 1
-}
+fi
 
 echo "== insmod =="
-if ! insmod "$HERE/extent_bench.ko"; then
-	echo "INSMOD FAILED"
-	dmesg | tail -20 | tee "$OUT/dmesg.txt"
+insmod "$HERE/extent_bench.ko" &
+pid=$!
+hung=0
+for _ in $(seq 1 120); do
+	kill -0 "$pid" 2>/dev/null || break
+	sleep 1
+done
+if kill -0 "$pid" 2>/dev/null; then
+	hung=1
+	echo "INSMOD HUNG (120s)"
+	dmesg | tail -60 | tee "$OUT/dmesg.txt"
+	kill -9 "$pid" 2>/dev/null || true
+fi
+wait "$pid" 2>/dev/null
+rc=$?
+if [ "$hung" = 1 ] || [ "$rc" != 0 ]; then
+	if [ "$hung" = 0 ]; then
+		echo "INSMOD FAILED (rc=$rc)"
+		dmesg | tail -20 | tee -a "$OUT/dmesg.txt"
+	fi
 	exit 1
 fi
 
@@ -36,7 +53,7 @@ echo "== dmesg =="
 dmesg | grep kfs_ext_bench | tee "$OUT/bench.txt"
 
 echo "== rmmod =="
-if ! rmmod extent_bench; then
+if ! timeout 60 rmmod extent_bench; then
 	echo "RMMOD FAILED"
 	dmesg | tail -20 | tee -a "$OUT/dmesg.txt"
 	exit 1
