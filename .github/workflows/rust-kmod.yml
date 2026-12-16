@@ -130,6 +130,7 @@ jobs:
           sudo timeout 300 apt-get install -y -qq "linux-headers-$(uname -r)" || true
 
       - name: build/load/benchmark/unload
+        timeout-minutes: 5
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" \
             bash experiments/rust-freestanding/extent_bench/run.sh "extent-bench-${{ matrix.arch }}"
