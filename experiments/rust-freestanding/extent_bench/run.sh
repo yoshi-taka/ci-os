@@ -36,6 +36,7 @@ done
 if kill -0 "$pid" 2>/dev/null; then
 	hung=1
 	echo "INSMOD HUNG (120s)"
+	dmesg | grep -E "kfs_ext_bench" | tee "$OUT/stages.txt"
 	dmesg | tail -60 | tee "$OUT/dmesg.txt"
 	kill -9 "$pid" 2>/dev/null || true
 fi
