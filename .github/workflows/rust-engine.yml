@@ -26,6 +26,13 @@ jobs:
         working-directory: experiments/rust-fs
         run: cargo test -p kfs-engine -- --test-threads=1
 
+      - name: formal (z3)
+        working-directory: experiments/rust-fs/crates/kfs-engine
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq z3
+          bash formal/check.sh
+
       - name: miri
         working-directory: experiments/rust-fs
         run: |
