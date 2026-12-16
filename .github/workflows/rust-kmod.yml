@@ -101,3 +101,45 @@ jobs:
           path: rust-freestanding-${{ matrix.arch }}/
           retention-days: 30
           if-no-files-found: warn
+
+  extent-bench:
+    name: extent-bench-${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+            rust_target: x86_64-unknown-none
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            rust_target: aarch64-unknown-none
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - name: install headers and tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential
+          sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
+
+      - name: build/load/benchmark/unload
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            bash experiments/rust-freestanding/extent_bench/run.sh "extent-bench-${{ matrix.arch }}"
+          sudo chown -R "$(id -u):$(id -g)" "extent-bench-${{ matrix.arch }}"
+
+      - name: upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: extent-bench-${{ matrix.arch }}
+          path: extent-bench-${{ matrix.arch }}/
+          retention-days: 30
+          if-no-files-found: warn
