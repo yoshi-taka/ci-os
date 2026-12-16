@@ -39,6 +39,9 @@ if kill -0 "$pid" 2>/dev/null; then
 	dmesg | grep -E "kfs_ext_bench" | tee "$OUT/stages.txt"
 	dmesg | tail -60 | tee "$OUT/dmesg.txt"
 	kill -9 "$pid" 2>/dev/null || true
+	# Do not wait: a task stuck in the kernel cannot be reaped here, and
+	# waiting would keep the step alive past its timeout and lose the log.
+	exit 1
 fi
 wait "$pid" 2>/dev/null
 rc=$?
