@@ -1,0 +1,39 @@
+name: rust-engine
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "experiments/rust-fs/crates/kfs-engine/**"
+      - "experiments/rust-fs/Cargo.toml"
+      - "experiments/rust-fs/Cargo.lock"
+      - ".github/workflows/rust-engine.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  engine:
+    name: engine
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: test (property + allocation failure)
+        working-directory: experiments/rust-fs
+        run: cargo test -p kfs-engine -- --test-threads=1
+
+      - name: miri
+        working-directory: experiments/rust-fs
+        run: |
+          rustup toolchain install nightly --component miri
+          cargo +nightly miri test -p kfs-engine
+
+      - name: fuzz smoke
+        working-directory: experiments/rust-fs/crates/kfs-engine
+        run: |
+          cargo install cargo-fuzz --locked
+          cargo +nightly fuzz run extent_ops -- -max_total_time=60

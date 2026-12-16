@@ -1,0 +1,13 @@
+[package]
+name = "kfs-engine"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "kfs_engine"
+path = "src/lib.rs"
+
+[dependencies]
+
+[dev-dependencies]
+proptest = "1"
