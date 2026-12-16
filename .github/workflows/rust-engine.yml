@@ -24,7 +24,7 @@ jobs:
 
       - name: test (property + allocation failure)
         working-directory: experiments/rust-fs
-        run: cargo test -p kfs-engine -- --test-threads=1
+        run: cargo test -p kfs-engine -p kfs-engine-kernel -- --test-threads=1
 
       - name: formal (z3)
         working-directory: experiments/rust-fs/crates/kfs-engine
@@ -44,7 +44,7 @@ jobs:
         working-directory: experiments/rust-fs
         run: |
           rustup toolchain install nightly --component miri
-          cargo +nightly miri test -p kfs-engine
+          cargo +nightly miri test -p kfs-engine -p kfs-engine-kernel
 
       - name: fuzz smoke
         working-directory: experiments/rust-fs/crates/kfs-engine
