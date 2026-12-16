@@ -9,6 +9,10 @@ OUT="${1:-$HERE/extent-bench-results}"
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
 # Ignore boot-time noise in the error checks.
 dmesg -c > /dev/null 2>&1 || true
+# Keep messages in the ring buffer but off the console: fbcon on the arm64
+# Azure VM can block in vblank waits inside printk.
+echo 0 > /proc/sys/kernel/printk 2>/dev/null || true
+trap 'echo 7 > /proc/sys/kernel/printk 2>/dev/null || true' EXIT
 mkdir -p "$OUT"
 
 {
