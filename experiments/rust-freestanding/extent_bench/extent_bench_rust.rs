@@ -51,6 +51,12 @@ static mut V: [Ext; CAP] = [
 ];
 static mut LEN: usize = 0;
 static mut ERRORS: u64 = 0;
+static mut ABORT: u64 = 0;
+
+// Bounds guards: a runaway loop aborts and reports which one.
+fn bail(id: u64, at: usize) {
+    unsafe { ABORT = id * 1000000 + at as u64 };
+}
 
 #[inline(always)]
 unsafe fn base() -> *mut Ext {
@@ -71,6 +77,10 @@ unsafe fn set(i: usize, e: Ext) {
 unsafe fn shift_right(from: usize, to: usize, count: usize) {
     let mut i = count;
 
+    if count > CAP || from.max(to) + count > CAP {
+        bail(2, count);
+        return;
+    }
     while i > 0 {
         i -= 1;
         let e = unsafe { base().add(from + i).read_volatile() };
@@ -81,6 +91,10 @@ unsafe fn shift_right(from: usize, to: usize, count: usize) {
 unsafe fn shift_left(from: usize, to: usize, count: usize) {
     let mut i = 0;
 
+    if count > CAP || from.max(to) + count > CAP {
+        bail(3, count);
+        return;
+    }
     while i < count {
         let e = unsafe { base().add(from + i).read_volatile() };
         unsafe { base().add(to + i).write_volatile(e) };
@@ -92,6 +106,7 @@ fn reset() {
     unsafe {
         LEN = 0;
         ERRORS = 0;
+        ABORT = 0;
     }
 }
 
@@ -119,6 +134,10 @@ unsafe fn insert(foff: u64, doff: u64, len: u64) -> Result<(), ()> {
 
     let mut i = 0;
     while i < n {
+        if n > CAP || i > CAP {
+            bail(1, i);
+            return Err(());
+        }
         let e = unsafe { get(i) };
         let eend = e.foff.wrapping_add(e.len);
 
@@ -247,6 +266,10 @@ unsafe fn lookup(off: u64) -> Option<(u64, u64)> {
 unsafe fn hash(mut h: u64) -> u64 {
     let n = unsafe { LEN };
 
+    if n > CAP {
+        bail(4, n);
+        return 0;
+    }
     h = h.wrapping_mul(31).wrapping_add(n as u64);
     let mut i = 0;
     while i < n {
@@ -294,9 +317,10 @@ pub extern "C" fn rust_bench(ops: *const BenchOp, n: usize, mask: u64) -> u64 {
         i += 1;
     }
     h = h.wrapping_mul(31).wrapping_add(unsafe { ERRORS });
-    if mask & 8 != 0 {
-        unsafe { hash(h) }
-    } else {
-        h
+    let r = if mask & 8 != 0 { unsafe { hash(h) } } else { h };
+
+    if unsafe { ABORT } != 0 {
+        return 0xAB0D_0000_0000_0000 | unsafe { ABORT };
     }
+    r
 }
