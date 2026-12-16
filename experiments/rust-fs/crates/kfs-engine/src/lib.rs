@@ -29,7 +29,9 @@ pub type Result<T> = core::result::Result<T, Error>;
 pub mod extent;
 pub mod log;
 pub mod namespace;
+pub mod pool;
 
 pub use extent::{Extent, ExtentMap, Segment};
 pub use log::{Rec, RecKind, Super};
 pub use namespace::{Ino, Kind, Namespace, Stat};
+pub use pool::Pool;

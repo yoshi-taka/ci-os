@@ -61,7 +61,7 @@ fn wire_format_matches_c_layout() {
     let mut out = Vec::new();
     rec.encode(b"a", &mut out).unwrap();
     assert_eq!(out.len(), 64);
-    let mut want = vec![0u8; 64];
+    let mut want = [0u8; 64];
     want[0..4].copy_from_slice(&MAGIC.to_le_bytes());
     want[4..6].copy_from_slice(&1u16.to_le_bytes());
     want[6..8].copy_from_slice(&1u16.to_le_bytes());
@@ -70,14 +70,14 @@ fn wire_format_matches_c_layout() {
     want[48..52].copy_from_slice(&0o100644u32.to_le_bytes());
     want[52..56].copy_from_slice(&1u32.to_le_bytes());
     want[56] = b'a';
-    assert_eq!(out, want);
+    assert_eq!(&out[..], &want[..]);
 }
 
 #[test]
 fn decode_rejects_short_and_bad_magic() {
     assert_eq!(decode(&[]).unwrap_err(), Error::Invalid);
     assert_eq!(decode(&[0u8; HDR]).unwrap_err(), Error::Invalid);
-    let mut buf = vec![0u8; 64];
+    let mut buf = [0u8; 64];
     buf[0..4].copy_from_slice(&MAGIC.to_le_bytes());
     buf[4..6].copy_from_slice(&1u16.to_le_bytes()); // Create
                                                     // name_len 0, header only: decodes with zero-length name
