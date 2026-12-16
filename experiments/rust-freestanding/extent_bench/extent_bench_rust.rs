@@ -16,6 +16,17 @@ use core::panic::PanicInfo;
 
 #[panic_handler]
 fn panic(_info: &PanicInfo) -> ! {
+    // Make a panic visible as a kernel oops (with a call stack) instead of
+    // spinning silently with interrupts masked.
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        core::arch::asm!("ud2", options(noreturn));
+    }
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        core::arch::asm!("brk #0x1234", options(noreturn));
+    }
+    #[allow(unreachable_code)]
     loop {
         core::hint::spin_loop();
     }
