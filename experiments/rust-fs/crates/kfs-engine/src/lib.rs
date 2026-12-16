@@ -9,5 +9,7 @@
 extern crate alloc;
 
 pub mod extent;
+pub mod namespace;
 
 pub use extent::{Error, Extent, ExtentMap, Segment};
+pub use namespace::{Ino, Kind, Namespace, Stat};
