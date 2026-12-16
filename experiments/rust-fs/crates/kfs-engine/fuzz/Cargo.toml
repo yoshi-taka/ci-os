@@ -18,5 +18,12 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "log_decode"
+path = "fuzz_targets/log_decode.rs"
+test = false
+doc = false
+bench = false
+
 # Detach from the rust-fs workspace: cargo-fuzz builds this package alone.
 [workspace]

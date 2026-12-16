@@ -7,6 +7,8 @@
 
 use alloc::vec::Vec;
 
+use crate::{Error, Result};
+
 pub type Ino = u64;
 
 pub const ROOT: Ino = 1;
@@ -18,19 +20,6 @@ pub enum Kind {
     File,
     Symlink,
 }
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Error {
-    NoMem,
-    NotFound,
-    Exists,
-    NotDir,
-    IsDir,
-    NotEmpty,
-    Invalid,
-}
-
-pub type Result<T> = core::result::Result<T, Error>;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Stat {

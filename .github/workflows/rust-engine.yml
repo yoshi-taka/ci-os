@@ -51,3 +51,4 @@ jobs:
         run: |
           cargo install cargo-fuzz --locked
           cargo +nightly fuzz run extent_ops -- -max_total_time=60
+          cargo +nightly fuzz run log_decode -- -max_total_time=30

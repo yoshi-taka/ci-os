@@ -1,6 +1,7 @@
 //! Namespace semantics: links, rename-over, open-unlink lifetime, errors.
 
-use kfs_engine::namespace::{Error, Kind, Namespace, ROOT};
+use kfs_engine::namespace::{Kind, Namespace, ROOT};
+use kfs_engine::Error;
 
 fn ns() -> Namespace {
     Namespace::new().unwrap()

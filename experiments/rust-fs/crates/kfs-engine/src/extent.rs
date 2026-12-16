@@ -7,14 +7,7 @@
 use alloc::vec::Vec;
 use core::cmp::{self, Ordering};
 
-/// Engine-level error, mapped to an errno by the kernel shim.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Error {
-    /// An allocation needed for the operation failed.
-    NoMem,
-    /// A file or data range overflowed `u64`.
-    Overflow,
-}
+use crate::Error;
 
 /// One contiguous mapping: `len` bytes at file offset `foff` live at data
 /// offset `doff`. `foff + len` and `doff + len` never overflow inside a map.
