@@ -33,6 +33,13 @@ jobs:
           sudo apt-get install -y -qq z3
           bash formal/check.sh
 
+      - name: formal (tla+)
+        working-directory: experiments/rust-fs/crates/kfs-engine
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/tla2tools.jar" \
+            https://github.com/tlaplus/tlaplus/releases/latest/download/tla2tools.jar
+          TLA2TOOLS="$RUNNER_TEMP/tla2tools.jar" bash formal/tla/run.sh
+
       - name: miri
         working-directory: experiments/rust-fs
         run: |
