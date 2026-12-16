@@ -18,7 +18,8 @@ extent_bench-y := extent_bench_main.o extent_bench_rust.o
 
 # The Rust object has no ORC/objtool-compatible metadata (Rust jump tables
 # are not understood by objtool); skip objtool for this benchmark module.
-OBJECT_FILES_NON_STANDARD := y
+OBJECT_FILES_NON_STANDARD_extent_bench.o := y
+OBJECT_FILES_NON_STANDARD_extent_bench_rust.o := y
 
 quiet_cmd_rustc = RUSTC   $@
       cmd_rustc = $(RUSTC) $(RUSTFLAGS) -o $@ $<

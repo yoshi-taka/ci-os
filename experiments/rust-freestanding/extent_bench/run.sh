@@ -18,20 +18,24 @@ mkdir -p "$OUT"
 	gcc --version | head -1
 } > "$OUT/env.txt" 2>&1
 
+echo "== build =="
 make -C "$HERE" > "$OUT/build.log" 2>&1 || {
 	echo "BUILD FAILED"
 	tail -40 "$OUT/build.log"
 	exit 1
 }
 
+echo "== insmod =="
 if ! insmod "$HERE/extent_bench.ko"; then
 	echo "INSMOD FAILED"
 	dmesg | tail -20 | tee "$OUT/dmesg.txt"
 	exit 1
 fi
 
+echo "== dmesg =="
 dmesg | grep kfs_ext_bench | tee "$OUT/bench.txt"
 
+echo "== rmmod =="
 if ! rmmod extent_bench; then
 	echo "RMMOD FAILED"
 	dmesg | tail -20 | tee -a "$OUT/dmesg.txt"

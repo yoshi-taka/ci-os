@@ -115,7 +115,7 @@ jobs:
             arch: arm64
             rust_target: aarch64-unknown-none
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
