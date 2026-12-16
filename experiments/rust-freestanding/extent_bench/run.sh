@@ -37,6 +37,9 @@ run_mode() {
 	done
 	if kill -0 "$pid" 2>/dev/null; then
 		echo "INSMOD HUNG (mask $mask)"
+		# Another route to the stuck task's kernel stack besides NMI.
+		cat "/proc/$pid/stack" > "$OUT/stack.txt" 2>&1 || true
+		ps -o pid,stat,wchan,comm -p "$pid" >> "$OUT/stack.txt" 2>&1 || true
 		# Force a backtrace of every CPU/task while the stuck task is alive.
 		echo l > /proc/sysrq-trigger 2>/dev/null || true
 		echo w > /proc/sysrq-trigger 2>/dev/null || true
