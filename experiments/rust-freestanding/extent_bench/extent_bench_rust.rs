@@ -265,22 +265,20 @@ pub extern "C" fn rust_bench(ops: *const BenchOp, n: usize) -> u64 {
 
     while i < n {
         let op = unsafe { ops.add(i).read() };
+        let k = op.kind;
 
-        match op.kind & 3 {
-            0 => {
-                if unsafe { insert(op.foff, op.doff, op.len) }.is_err() {
-                    unsafe { ERRORS += 1 };
-                }
+        if k == 0 {
+            if unsafe { insert(op.foff, op.doff, op.len) }.is_err() {
+                unsafe { ERRORS += 1 };
             }
-            1 => unsafe { truncate(op.foff) },
-            2 => {
-                h = h.wrapping_mul(31);
-                h = h.wrapping_add(match unsafe { lookup(op.foff) } {
-                    Some((d, a)) => d.wrapping_mul(3) ^ a,
-                    None => 0xdead,
-                });
-            }
-            _ => {}
+        } else if k == 1 {
+            unsafe { truncate(op.foff) };
+        } else if k == 2 {
+            h = h.wrapping_mul(31);
+            h = h.wrapping_add(match unsafe { lookup(op.foff) } {
+                Some((d, a)) => d.wrapping_mul(3) ^ a,
+                None => 0xdead,
+            });
         }
         i += 1;
     }

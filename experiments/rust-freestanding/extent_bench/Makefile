@@ -10,7 +10,6 @@ endif
 
 RUSTFLAGS := --edition 2021 --target $(RUST_TARGET) \
 	-C panic=abort -C opt-level=2 -C codegen-units=1 -C debug-assertions=off \
-	-C llvm-args=--minimum-jump-tables=1000 \
 	--crate-type lib --emit=obj
 # The last flag keeps LLVM from emitting switch jump tables, which objtool
 # cannot parse for Rust objects.
