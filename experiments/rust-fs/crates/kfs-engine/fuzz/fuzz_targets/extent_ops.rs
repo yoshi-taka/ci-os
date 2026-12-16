@@ -30,7 +30,13 @@ fuzz_target!(|data: &[u8]| {
             assert!(seg.len > 0);
             if let Some(d) = seg.doff {
                 for i in 0..seg.len {
-                    assert_eq!(map.lookup(seg.foff + i), Some((d + i, seg.len - i)));
+                    match map.lookup(seg.foff + i) {
+                        Some((d2, avail)) => {
+                            assert_eq!(d2, d + i, "data offset mismatch");
+                            assert!(avail >= seg.len - i, "mapping shorter than segment");
+                        }
+                        None => panic!("segment byte not mapped"),
+                    }
                 }
             } else {
                 for i in 0..seg.len {

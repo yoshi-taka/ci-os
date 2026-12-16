@@ -110,6 +110,19 @@ fn overflow_is_rejected_without_change() {
 }
 
 #[test]
+fn fuzz_crash_replay() {
+    // Input [10, 0xff x 10] from the extent_ops fuzzer: one insert at the
+    // end of the span with a large data offset and a 64-byte extent.
+    let doff = u32::MAX as u64;
+    let mut map = ExtentMap::new();
+    map.insert(511, doff, 64).unwrap();
+    assert_eq!(map.lookup(511), Some((doff, 64)));
+    let segs: Vec<_> = map.segments(0, 512).collect();
+    let last = segs.last().unwrap();
+    assert_eq!((last.foff, last.len, last.doff), (511, 1, Some(doff)));
+}
+
+#[test]
 fn zero_length_is_a_noop() {
     let mut map = ExtentMap::new();
     map.insert(4, 8, 0).unwrap();
