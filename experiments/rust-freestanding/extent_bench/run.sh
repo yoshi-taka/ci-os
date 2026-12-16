@@ -36,6 +36,10 @@ done
 if kill -0 "$pid" 2>/dev/null; then
 	hung=1
 	echo "INSMOD HUNG (120s)"
+	# Force a backtrace of every CPU/task while the stuck task is alive.
+	echo l > /proc/sysrq-trigger 2>/dev/null || true
+	echo w > /proc/sysrq-trigger 2>/dev/null || true
+	sleep 2
 	dmesg | grep -E "kfs_ext_bench" | tee "$OUT/stages.txt"
 	dmesg | tee "$OUT/dmesg.txt"
 	kill -9 "$pid" 2>/dev/null || true
