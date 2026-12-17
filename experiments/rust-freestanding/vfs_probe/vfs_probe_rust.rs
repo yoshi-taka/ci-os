@@ -273,7 +273,8 @@ pub extern "C" fn rustfs_write(h: u32, buf: *const u8, n: usize, pos: u64) -> is
         };
         let mut tmp = [0u8; block::BLOCK];
 
-        if st.read_block(id, &mut tmp).is_err() {
+        // A whole-block overwrite needs no read-modify-write.
+        if !(boff == 0 && take == block::BLOCK) && st.read_block(id, &mut tmp).is_err() {
             return if done > 0 { done as isize } else { -5 };
         }
         unsafe { core::ptr::copy_nonoverlapping(buf.add(done), tmp.as_mut_ptr().add(boff), take) };
