@@ -91,6 +91,24 @@ for rep in $(seq 1 "$REPS"); do
 	record ext4 "$rep" "$t0" "$t1" "$t2" "$t3" "$t4"
 done
 
+if [ -n "${RUSTFS_KO:-}" ]; then
+	insmod "$RUSTFS_KO" || exit 1
+	for rep in $(seq 1 "$REPS"); do
+		t0=$(now_ms)
+		mount -t rustfs none "$MNT" || exit 1
+		t1=$(now_ms)
+		cp -a "$SRC/." "$MNT/"
+		t2=$(now_ms)
+		tar -C "$MNT" -cf /dev/null .
+		t3=$(now_ms)
+		sync
+		umount "$MNT"
+		t4=$(now_ms)
+		record rustfs "$rep" "$t0" "$t1" "$t2" "$t3" "$t4"
+	done
+	rmmod rustfs_probe
+fi
+
 rm -rf "$SRC"
 cat "$CSV"
 echo "== mean per fs (ms) =="

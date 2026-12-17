@@ -28,8 +28,8 @@ extern ssize_t rustfs_write(u32 h, const u8 *buf, size_t n, u64 pos);
 
 static const struct inode_operations rustfs_dir_inode_operations;
 static const struct inode_operations rustfs_file_inode_operations;
-static const struct file_operations rustfs_dir_operations;
 static const struct file_operations rustfs_file_operations;
+extern const struct file_operations simple_dir_operations;
 static const struct super_operations rustfs_super_operations;
 
 void *kfs_chunk_alloc(size_t bytes);
@@ -150,13 +150,6 @@ static const struct file_operations rustfs_file_operations = {
 
 /* ---------------- directory ---------------- */
 
-static struct dentry *rustfs_lookup(struct inode *dir, struct dentry *dentry,
-				   unsigned int flags)
-{
-	d_add(dentry, NULL);
-	return NULL;
-}
-
 static int rustfs_create(struct mnt_idmap *idmap, struct inode *dir,
 			 struct dentry *dentry, umode_t mode, bool excl)
 {
@@ -178,6 +171,22 @@ static int rustfs_create(struct mnt_idmap *idmap, struct inode *dir,
 	return 0;
 }
 
+static int rustfs_mkdir(struct mnt_idmap *idmap, struct inode *dir,
+			struct dentry *dentry, umode_t mode)
+{
+	struct inode *inode = new_inode(dir->i_sb);
+
+	if (!inode)
+		return -ENOMEM;
+	inode->i_mode = S_IFDIR | mode;
+	inode->i_op = &rustfs_dir_inode_operations;
+	inode->i_fop = &simple_dir_operations;
+	set_nlink(inode, 2);
+	inc_nlink(dir);
+	d_instantiate(dentry, inode);
+	return 0;
+}
+
 static int rustfs_unlink(struct inode *dir, struct dentry *dentry)
 {
 	struct inode *inode = d_inode(dentry);
@@ -185,51 +194,33 @@ static int rustfs_unlink(struct inode *dir, struct dentry *dentry)
 	if (inode) {
 		rustfs_drop_file(inode_handle(inode));
 		inode->i_private = NULL;
-		drop_nlink(inode);
 	}
-	dput(dentry);
-	inode_set_mtime_to_ts(dir, inode_set_ctime_current(dir));
+	simple_unlink(dir, dentry);
 	return 0;
 }
 
-static int rustfs_dir_iterate(struct file *file, struct dir_context *ctx)
+static int rustfs_rmdir(struct inode *dir, struct dentry *dentry)
 {
-	if (!dir_emit_dots(file, ctx))
-		return 0;
-	return 0;
+	return simple_rmdir(dir, dentry);
 }
-
-static const struct file_operations rustfs_dir_operations = {
-	.iterate_shared = rustfs_dir_iterate,
-	.llseek = generic_file_llseek,
-};
 
 static const struct inode_operations rustfs_dir_inode_operations = {
-	.lookup = rustfs_lookup,
+	.lookup = simple_lookup,
 	.create = rustfs_create,
+	.mkdir = rustfs_mkdir,
 	.unlink = rustfs_unlink,
+	.rmdir = rustfs_rmdir,
+	.setattr = simple_setattr,
 };
 
 static const struct inode_operations rustfs_file_inode_operations = {
+	.setattr = simple_setattr,
 };
 
 /* ---------------- mount ---------------- */
 
-static int rustfs_statfs(struct dentry *dentry, struct kstatfs *buf)
-{
-	buf->f_type = 0x52555354; /* "RUST" */
-	buf->f_bsize = 4096;
-	buf->f_blocks = 1024;
-	buf->f_bfree = 1024;
-	buf->f_bavail = 1024;
-	buf->f_files = 1024;
-	buf->f_ffree = 1024;
-	buf->f_namelen = 255;
-	return 0;
-}
-
 static const struct super_operations rustfs_super_operations = {
-	.statfs = rustfs_statfs,
+	.statfs = simple_statfs,
 };
 
 static int rustfs_fill_super(struct super_block *sb, struct fs_context *fc)
@@ -240,7 +231,7 @@ static int rustfs_fill_super(struct super_block *sb, struct fs_context *fc)
 		return -ENOMEM;
 	inode->i_mode = S_IFDIR | 0755;
 	inode->i_op = &rustfs_dir_inode_operations;
-	inode->i_fop = &rustfs_dir_operations;
+	inode->i_fop = &simple_dir_operations;
 	set_nlink(inode, 2);
 	sb->s_op = &rustfs_super_operations;
 	sb->s_root = d_make_root(inode);

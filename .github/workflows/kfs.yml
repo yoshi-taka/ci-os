@@ -74,11 +74,19 @@ jobs:
           sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
 
       - name: build
-        run: make -C experiments/kfs
+        run: |
+          make -C experiments/kfs
+          if [ "${{ matrix.arch }}" = x86_64 ]; then
+            make -C experiments/rust-freestanding/vfs_probe
+          fi
 
       - name: run lifecycle benchmark
         run: |
-          sudo env "PATH=$PATH" "HOME=$HOME" MEM_LIMIT=1G \
+          args=()
+          if [ "${{ matrix.arch }}" = x86_64 ]; then
+            args+=("RUSTFS_KO=$PWD/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko")
+          fi
+          sudo env "PATH=$PATH" "HOME=$HOME" MEM_LIMIT=1G "${args[@]}" \
             bash experiments/kfs/lifecycle.sh "lifecycle-${{ matrix.arch }}"
           sudo chown -R "$(id -u):$(id -g)" "lifecycle-${{ matrix.arch }}" || true
 
