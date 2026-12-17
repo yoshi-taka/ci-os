@@ -167,7 +167,7 @@ static int rustfs_create(struct mnt_idmap *idmap, struct inode *dir,
 	inode->i_mode = mode;
 	inode->i_op = &rustfs_file_inode_operations;
 	inode->i_fop = &rustfs_file_operations;
-	d_instantiate(dentry, inode);
+	d_make_persistent(dentry, inode);
 	return 0;
 }
 
@@ -183,7 +183,7 @@ static struct dentry *rustfs_mkdir(struct mnt_idmap *idmap, struct inode *dir,
 	inode->i_fop = &simple_dir_operations;
 	set_nlink(inode, 2);
 	inc_nlink(dir);
-	d_instantiate(dentry, inode);
+	d_make_persistent(dentry, inode);
 	return NULL;
 }
 
