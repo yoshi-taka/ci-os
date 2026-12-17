@@ -25,6 +25,10 @@ fail() {
 	exit 1
 }
 
+# Always keep dmesg (a hung phase leaves the last marker as evidence).
+trap 'dmesg > "$OUT/dmesg-last.txt" 2>/dev/null || true' EXIT
+stamp() { echo "[$(date +%H:%M:%S)] $*"; }
+
 echo "== build =="
 timeout 600 make -C "$HERE" > "$OUT/build.log" 2>&1 || {
 	echo "BUILD FAILED"
@@ -39,7 +43,7 @@ run_mode() {
 	local label=$1
 	local pid t0 t1 w r
 	shift
-	echo "== $label =="
+	stamp "== $label: insmod =="
 	insmod "$HERE/rustfs_probe.ko" "$@" &
 	pid=$!
 	for _ in $(seq 1 90); do
@@ -54,6 +58,7 @@ run_mode() {
 		exit 1
 	fi
 	wait "$pid" 2>/dev/null || fail "insmod $label"
+	stamp "== $label: mount =="
 	rm -f "$RIMG"
 	truncate -s 256M "$RIMG"
 	timeout 60 mount -t rustfs "$RIMG" "$MNT" || {
@@ -61,6 +66,7 @@ run_mode() {
 		fail "mount $label"
 	}
 
+	stamp "== $label: create/write =="
 	echo "keep-a" > "$MNT/a" || fail "$label write a"
 	mkdir "$MNT/sub" || fail "$label mkdir"
 	echo nested > "$MNT/sub/f" || fail "$label write nested"
@@ -68,9 +74,11 @@ run_mode() {
 	ls "$MNT" > /dev/null || fail "$label readdir"
 	# Drop dentries and inodes: names and inode metadata must come back from
 	# the Rust namespace, not from the VFS cache.
+	stamp "== $label: drop caches =="
 	echo 3 > /proc/sys/vm/drop_caches || fail "$label drop caches"
 	[ "$(cat "$MNT/a")" = "keep-a" ] || fail "$label a after drop"
 	[ "$(cat "$MNT/sub/f")" = nested ] || fail "$label nested after drop"
+	stamp "== $label: big file =="
 	dd if=/dev/urandom of=/tmp/rustfs-big bs=4096 count=256 status=none
 	t0=$(date +%s%N)
 	cp /tmp/rustfs-big "$MNT/huge" || fail "$label write huge"
@@ -83,16 +91,24 @@ run_mode() {
 	[ "$(cat "$MNT/a")" = "keep-a" ] || fail "$label cross-file isolation"
 	printf '%s,%d,%d\n' "$label" "$w" "$r" >> "$CSV"
 	rm -f /tmp/rustfs-big
+	stamp "== $label: unlink =="
 	rm "$MNT/a" "$MNT/huge" "$MNT/sub/f" || fail "$label unlink"
 	rmdir "$MNT/sub" || fail "$label rmdir"
-	umount "$MNT" || fail "$label umount"
-	rmmod rustfs_probe || fail "$label rmmod"
+	stamp "== $label: umount =="
+	timeout 120 umount "$MNT" || fail "$label umount"
+	stamp "== $label: rmmod =="
+	timeout 120 rmmod rustfs_probe || fail "$label rmmod"
 	rm -f "$RIMG"
 }
 
-run_mode direct rustfs_mem_blocks=0
-run_mode lru4 rustfs_mem_blocks=4
-run_mode lru16 rustfs_mem_blocks=16
+for mode in ${MODES:-direct lru4 lru16}; do
+	case $mode in
+	direct) run_mode direct rustfs_mem_blocks=0 ;;
+	lru4) run_mode lru4 rustfs_mem_blocks=4 ;;
+	lru16) run_mode lru16 rustfs_mem_blocks=16 ;;
+	*) fail "unknown mode $mode" ;;
+	esac
+done
 
 ev=$(dmesg | grep -o 'evictions=[0-9]*' | tail -1 | cut -d= -f2)
 [ "${ev:-0}" -gt 0 ] || fail "no cache evictions in LRU mode"
