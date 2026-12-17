@@ -18,7 +18,6 @@
 #include <linux/types.h>
 #include <linux/uaccess.h>
 #include <linux/uio.h>
-#include <linux/version.h>
 
 extern bool rustfs_init(u64 mem_blocks);
 extern void rustfs_exit(void);
@@ -285,9 +284,8 @@ static void rustfs_evict_inode(struct inode *inode)
 		inode->i_private = NULL;
 	}
 	rustfs_ns_close(inode->i_ino);
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 5, 0)
+	/* The VFS requires I_FREEING|I_CLEAR after evict_inode. */
 	clear_inode(inode);
-#endif
 }
 
 /* ---------------- directory operations ---------------- */
