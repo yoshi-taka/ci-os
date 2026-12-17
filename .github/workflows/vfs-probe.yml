@@ -28,7 +28,7 @@ jobs:
       - name: build/mount/io/unlink/umount
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" \
-            timeout 900 bash experiments/rust-freestanding/vfs_probe/run.sh "vfs-probe-x86_64"
+            timeout -k 10 420 bash experiments/rust-freestanding/vfs_probe/run.sh "vfs-probe-x86_64"
           sudo chown -R "$(id -u):$(id -g)" "vfs-probe-x86_64"
 
       - name: upload

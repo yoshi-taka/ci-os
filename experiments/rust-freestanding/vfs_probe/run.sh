@@ -27,7 +27,10 @@ fail() {
 
 # Always keep dmesg (a hung phase leaves the last marker as evidence).
 trap 'dmesg > "$OUT/dmesg-last.txt" 2>/dev/null || true' EXIT
-stamp() { echo "[$(date +%H:%M:%S)] $*"; }
+stamp() {
+	echo "[$(date +%H:%M:%S)] $*"
+	echo "[$(date +%H:%M:%S)] $*" >> "$OUT/progress.txt"
+}
 
 echo "== build =="
 timeout 600 make -C "$HERE" > "$OUT/build.log" 2>&1 || {
@@ -84,10 +87,12 @@ run_mode() {
 	cp /tmp/rustfs-big "$MNT/huge" || fail "$label write huge"
 	t1=$(date +%s%N)
 	w=$(((t1 - t0) / 1000000))
+	stamp "== $label: cp huge done (${w}ms) =="
 	t0=$(date +%s%N)
 	cmp /tmp/rustfs-big "$MNT/huge" || fail "$label cmp huge"
 	t1=$(date +%s%N)
 	r=$(((t1 - t0) / 1000000))
+	stamp "== $label: cmp huge done (${r}ms) =="
 	[ "$(cat "$MNT/a")" = "keep-a" ] || fail "$label cross-file isolation"
 	printf '%s,%d,%d\n' "$label" "$w" "$r" >> "$CSV"
 	rm -f /tmp/rustfs-big

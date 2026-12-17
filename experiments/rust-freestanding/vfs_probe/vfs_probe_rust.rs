@@ -176,9 +176,9 @@ fn next_block() -> u64 {
 // value is built on the kernel stack (16 KiB on x86_64). The probe needs
 // single-digit nodes; large-scale namespace runs use the userspace harness.
 // Growing past this needs in-place construction, not bigger constants.
-const NS_NODE_CHUNKS: usize = 128;
-const NS_TABLE_CHUNKS: usize = 64;
-const NS_NAME_CHUNKS: usize = 32;
+const NS_NODE_CHUNKS: usize = 16;
+const NS_TABLE_CHUNKS: usize = 16;
+const NS_NAME_CHUNKS: usize = 8;
 
 type Ns = namespace_kernel::KernelNamespace<
     KernelSource,
