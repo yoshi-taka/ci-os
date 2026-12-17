@@ -57,11 +57,11 @@ unsafe impl GlobalAlloc for FailingAlloc {
 #[global_allocator]
 static ALLOC: FailingAlloc = FailingAlloc;
 
-fn snapshot(map: &ExtentMap) -> Vec<Extent> {
+fn snapshot(map: &ExtentMap<Vec<Extent>>) -> Vec<Extent> {
     map.extents().collect()
 }
 
-fn rebuild(extents: &[Extent]) -> ExtentMap {
+fn rebuild(extents: &[Extent]) -> ExtentMap<Vec<Extent>> {
     let mut map = ExtentMap::new();
     for e in extents {
         map.insert(e.foff, e.doff, e.len).unwrap();

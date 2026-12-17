@@ -1,0 +1,36 @@
+# Minimal VFS filesystem: C shim + freestanding no_std Rust data path.
+KDIR ?= /lib/modules/$(shell uname -r)/build
+RUSTC ?= rustc
+
+ifeq ($(ARCH),arm64)
+RUST_TARGET ?= aarch64-unknown-none
+else
+RUST_TARGET ?= x86_64-unknown-none
+endif
+
+# -Z plt=yes makes Rust -> C calls use direct PLT32 relocations, which the
+# module loader supports (the default fno-plt form emits GOTPCREL). It is a
+# nightly flag reached through RUSTC_BOOTSTRAP=1 in the recipe.
+RUSTFLAGS := --edition 2021 --target $(RUST_TARGET) \
+	-C panic=abort -C opt-level=2 -C codegen-units=1 -C debug-assertions=off \
+	-Z plt=yes --crate-type lib --emit=obj
+
+ifneq ($(KERNELRELEASE),)
+obj-m := rustfs_probe.o
+rustfs_probe-y := vfs_probe_main.o vfs_probe_rust.o
+
+quiet_cmd_rustc = RUSTC   $@
+      cmd_rustc = RUSTC_BOOTSTRAP=1 $(RUSTC) $(RUSTFLAGS) -o $@ $<
+
+targets += vfs_probe_rust.o
+$(obj)/vfs_probe_rust.o: $(src)/vfs_probe_rust.rs FORCE
+	$(call if_changed,rustc)
+
+else
+all:
+	$(MAKE) -C $(KDIR) M=$(CURDIR) modules
+
+clean:
+	$(MAKE) -C $(KDIR) M=$(CURDIR) clean
+	rm -f vfs_probe_rust.o
+endif

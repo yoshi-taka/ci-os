@@ -1,7 +1,7 @@
 //! Model-based property tests: the extent map must agree with a byte-granular
 //! reference model after every operation.
 
-use kfs_engine::extent::ExtentMap;
+use kfs_engine::extent::{Extent, ExtentMap};
 use proptest::prelude::*;
 
 const MAX: usize = 512;
@@ -32,7 +32,7 @@ fn model_insert(model: &mut [Option<u64>], foff: u64, doff: u64, len: u64) {
     }
 }
 
-fn check_model(map: &ExtentMap, model: &[Option<u64>]) {
+fn check_model(map: &ExtentMap<Vec<Extent>>, model: &[Option<u64>]) {
     for off in 0..model.len() as u64 {
         match (map.lookup(off), model[off as usize]) {
             (Some((d, _)), Some(m)) => assert_eq!(d, m, "lookup at {off}"),
@@ -60,7 +60,7 @@ fn check_model(map: &ExtentMap, model: &[Option<u64>]) {
     assert_eq!(pos, MAX as u64);
 }
 
-fn check_shape(map: &ExtentMap) {
+fn check_shape(map: &ExtentMap<Vec<Extent>>) {
     let extents: Vec<_> = map.extents().collect();
     for w in extents.windows(2) {
         assert!(w[0].foff + w[0].len <= w[1].foff, "extents overlap");

@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Build, mount, exercise create/read/write/unlink, unmount and unload.
+# Must run as root (insmod/mount). Usage: sudo bash run.sh [outdir]
+set -uo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+OUT="${1:-$HERE/vfs-probe-results}"
+MNT="${MNT:-/tmp/rustfs-mnt}"
+
+[ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
+dmesg -c > /dev/null 2>&1 || true
+mkdir -p "$OUT" "$MNT"
+
+{
+	echo "date=$(date -u)"
+	uname -a
+	rustc --version
+} > "$OUT/env.txt" 2>&1
+
+fail() {
+	echo "FAILED: $*"
+	dmesg | tail -30 | tee -a "$OUT/dmesg.txt"
+	exit 1
+}
+
+echo "== build =="
+timeout 600 make -C "$HERE" > "$OUT/build.log" 2>&1 || {
+	echo "BUILD FAILED"
+	tail -40 "$OUT/build.log"
+	exit 1
+}
+
+echo "== insmod/mount =="
+insmod "$HERE/rustfs_probe.ko" || fail "insmod"
+mount -t rustfs none "$MNT" || {
+	rmmod rustfs_probe
+	fail "mount"
+}
+
+echo "== create/write/read =="
+echo "hello rustfs" > "$MNT/a" || fail "write a"
+cat "$MNT/a" > "$OUT/read-small.txt" || fail "read a"
+grep -q "hello rustfs" "$OUT/read-small.txt" || fail "small content"
+
+dd if=/dev/urandom of=/tmp/rustfs-src bs=4096 count=4 status=none
+cp /tmp/rustfs-src "$MNT/big" || fail "write big"
+cmp /tmp/rustfs-src "$MNT/big" || fail "big content"
+md5sum /tmp/rustfs-src "$MNT/big" | tee "$OUT/md5.txt"
+
+echo "== unlink =="
+rm "$MNT/a" "$MNT/big" || fail "unlink"
+if [ -e "$MNT/a" ]; then
+	fail "unlinked file still visible"
+fi
+
+echo "== umount/rmmod =="
+umount "$MNT" || fail "umount"
+rmmod rustfs_probe || fail "rmmod"
+
+dmesg | grep -E "rustfs" | tee "$OUT/dmesg.txt"
+grep -E 'WARNING:|BUG:|Oops|general protection|Unable to handle' "$OUT/dmesg.txt" \
+	> "$OUT/kernel-errors.txt" || true
+if [ -s "$OUT/kernel-errors.txt" ]; then
+	echo "KERNEL ERRORS:"
+	cat "$OUT/kernel-errors.txt"
+	exit 1
+fi
+echo "RUSTFS_VFS_OK"

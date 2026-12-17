@@ -4,6 +4,8 @@
 //! size, no size classes and no arbitrary alignment. Handles are `u32`
 //! indices (16 bits chunk, 16 bits slot) so the engine never chases pointers.
 
+use core::ptr::NonNull;
+
 use crate::{Error, Result};
 
 /// End of the intrusive free list.
@@ -18,6 +20,9 @@ pub enum Slot<T> {
 /// `kmalloc(GFP_KERNEL_ACCOUNT)`; tests implement it over leaked memory.
 pub trait ChunkSource<T> {
     fn chunk(&mut self) -> Option<&'static mut [Slot<T>]>;
+
+    /// Return a chunk obtained from `chunk`. Defaults to a no-op.
+    fn free(&mut self, _ptr: NonNull<u8>, _bytes: usize) {}
 }
 
 pub struct Pool<T: 'static, const MAX_CHUNKS: usize> {
@@ -43,6 +48,30 @@ impl<T: 'static, const MAX_CHUNKS: usize> Pool<T, MAX_CHUNKS> {
 
     pub fn chunks(&self) -> usize {
         self.n_chunks
+    }
+
+    pub fn slots_per_chunk(&self) -> usize {
+        self.chunks
+            .iter()
+            .flatten()
+            .next()
+            .map(|c| c.len())
+            .unwrap_or(0)
+    }
+
+    /// Return all chunks to the source and reset the pool.
+    pub fn release<S: ChunkSource<T>>(&mut self, src: &mut S) {
+        for c in self.chunks.iter_mut() {
+            if let Some(chunk) = c.take() {
+                let bytes = chunk.len() * core::mem::size_of::<Slot<T>>();
+                if let Some(p) = NonNull::new(chunk.as_mut_ptr().cast()) {
+                    src.free(p, bytes);
+                }
+            }
+        }
+        self.n_chunks = 0;
+        self.free_head = NIL;
+        self.used = 0;
     }
 
     /// Allocate one slot. On `Err` the pool is unchanged.
@@ -101,13 +130,20 @@ impl<T: 'static, const MAX_CHUNKS: usize> Pool<T, MAX_CHUNKS> {
         let c = self.n_chunks as u32;
         let mut next = self.free_head;
         for i in (0..n).rev() {
-            chunk[i] = Slot::Free { next };
+            if let Some(s) = chunk.get_mut(i) {
+                *s = Slot::Free { next };
+            }
             next = (c << 16) | i as u32;
         }
         self.free_head = next;
-        self.chunks[self.n_chunks] = Some(chunk);
-        self.n_chunks += 1;
-        Ok(())
+        match self.chunks.get_mut(self.n_chunks) {
+            Some(slot) => {
+                *slot = Some(chunk);
+                self.n_chunks += 1;
+                Ok(())
+            }
+            None => Err(Error::NoMem),
+        }
     }
 
     fn slot(&self, h: u32) -> Option<&Slot<T>> {

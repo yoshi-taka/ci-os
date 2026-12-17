@@ -7,7 +7,6 @@
 //! The storage is generic (`ExtentStore`): `Vec<Extent>` in userspace and a
 //! kernel-provided chunked store in the module, with the same algorithm.
 
-use alloc::vec::Vec;
 use core::cmp::{self, Ordering};
 
 use crate::Error;
@@ -48,42 +47,6 @@ pub trait ExtentStore {
     }
 }
 
-impl ExtentStore for Vec<Extent> {
-    fn len(&self) -> usize {
-        <[Extent]>::len(self)
-    }
-
-    fn get(&self, i: usize) -> Option<Extent> {
-        <[Extent]>::get(self, i).copied()
-    }
-
-    fn set(&mut self, i: usize, e: Extent) {
-        if let Some(s) = <[Extent]>::get_mut(self, i) {
-            *s = e;
-        }
-    }
-
-    fn try_reserve(&mut self, extra: usize) -> Result<(), Error> {
-        Vec::try_reserve(self, extra).map_err(|_| Error::NoMem)
-    }
-
-    fn insert(&mut self, i: usize, e: Extent) {
-        if i <= <[Extent]>::len(self) {
-            Vec::insert(self, i, e);
-        }
-    }
-
-    fn remove(&mut self, i: usize) {
-        if i < <[Extent]>::len(self) {
-            Vec::remove(self, i);
-        }
-    }
-
-    fn truncate(&mut self, n: usize) {
-        Vec::truncate(self, n);
-    }
-}
-
 /// A piece of a requested file range: mapped data or a hole.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Segment {
@@ -94,20 +57,12 @@ pub struct Segment {
 }
 
 /// Extent map with fallible mutation.
-pub struct ExtentMap<S: ExtentStore = Vec<Extent>> {
+pub struct ExtentMap<S: ExtentStore> {
     extents: S,
 }
 
-impl ExtentMap<Vec<Extent>> {
-    pub const fn new() -> Self {
-        Self {
-            extents: Vec::new(),
-        }
-    }
-}
-
 impl<S: ExtentStore> ExtentMap<S> {
-    pub fn from_store(extents: S) -> Self {
+    pub const fn from_store(extents: S) -> Self {
         Self { extents }
     }
 
