@@ -447,12 +447,15 @@ fn next_block() -> u64 {
 // single-digit nodes; large-scale namespace runs use the userspace harness.
 // Growing past this needs in-place construction, not bigger constants.
 const NS_INLINE: usize = 2;
+// Node slots are the largest need (one node per file); tables and names
+// need fewer chunks at 1M files. Kept small enough for the kernel stack.
+const NS_NODE_INDEX: usize = 32;
 const NS_INDEX: usize = 8;
 
 type Ns = namespace_kernel::KernelNamespace<
     KernelSource,
     NS_INLINE,
-    NS_INDEX,
+    NS_NODE_INDEX,
     NS_INLINE,
     NS_INDEX,
     NS_INLINE,
