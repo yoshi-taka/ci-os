@@ -7,6 +7,7 @@
 
 #![cfg_attr(not(test), no_std)]
 
+pub use kfs_engine::block;
 pub use kfs_engine::extent;
 pub use kfs_engine::Error;
 

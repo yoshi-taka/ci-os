@@ -101,3 +101,43 @@ fn exhaustion_is_fallible_and_leaves_state() {
     assert_eq!(b.insert(10_000, 10_000, 2), Err(Error::NoMem));
     assert_eq!(b.extents().collect::<Vec<_>>(), before);
 }
+
+const BYTE_CHUNKS: usize = 4;
+static mut BYTE_ARENA: [MaybeUninit<u8>; 4096 * BYTE_CHUNKS] =
+    [const { MaybeUninit::uninit() }; 4096 * BYTE_CHUNKS];
+
+struct ByteSource {
+    used: usize,
+}
+
+impl ChunkSource for ByteSource {
+    fn chunk(&mut self, bytes: usize) -> Option<NonNull<u8>> {
+        assert_eq!(bytes, 4096);
+        if self.used >= BYTE_CHUNKS {
+            return None;
+        }
+        let i = self.used;
+        self.used += 1;
+        let p = unsafe { core::ptr::addr_of_mut!(BYTE_ARENA[i * 4096]) } as *mut u8;
+        NonNull::new(p)
+    }
+}
+
+#[test]
+fn memblocks_slots_over_chunks() {
+    use kfs_engine::block::MemBlocks;
+
+    let mut v =
+        kfs_engine_kernel::chunked::ChunkedVec::<ByteSource, u8, BYTE_CHUNKS>::new(ByteSource {
+            used: 0,
+        });
+    let i = v.push_zeroed().unwrap();
+    assert_eq!(i, 0);
+    assert_eq!(MemBlocks::get(&v, i).unwrap().len(), 4096);
+    assert!(MemBlocks::get(&v, i).unwrap().iter().all(|&b| b == 0));
+    MemBlocks::get_mut(&mut v, i).unwrap()[3] = 7;
+    assert_eq!(MemBlocks::get(&v, i).unwrap()[3], 7);
+    let j = v.push_zeroed().unwrap();
+    assert_eq!(j, 1);
+    assert_eq!(MemBlocks::get(&v, j).unwrap()[3], 0);
+}

@@ -206,7 +206,24 @@ impl<S: ChunkSource, T: 'static, const MAX_CHUNKS: usize> ChunkedVec<S, T, MAX_C
             .get_mut(i % self.slots)
     }
 
-    fn grow(&mut self) -> Result<(), Error> {
+    /// Whole chunk `c` as raw slots.
+    pub fn chunk(&self, c: usize) -> Option<&[MaybeUninit<T>]> {
+        match self.chunks.get(c)? {
+            Some(s) => Some(s),
+            None => None,
+        }
+    }
+
+    /// Whole chunk `c` as raw slots.
+    pub fn chunk_mut(&mut self, c: usize) -> Option<&mut [MaybeUninit<T>]> {
+        match self.chunks.get_mut(c)? {
+            Some(s) => Some(&mut s[..]),
+            None => None,
+        }
+    }
+
+    /// Grow by one chunk from the source.
+    pub fn grow(&mut self) -> Result<(), Error> {
         if self.n_chunks >= MAX_CHUNKS || self.n_chunks >= u16::MAX as usize {
             return Err(Error::NoMem);
         }
@@ -282,5 +299,49 @@ impl<S: ChunkSource, T: 'static, const MAX_CHUNKS: usize> Drop for ChunkedVec<S,
                 }
             }
         }
+    }
+}
+
+impl<S: ChunkSource, const MAX_CHUNKS: usize> crate::block::MemBlocks
+    for ChunkedVec<S, u8, MAX_CHUNKS>
+{
+    fn slots(&self) -> usize {
+        debug_assert_eq!(CHUNK_BYTES, crate::block::SLOT);
+        self.chunks()
+    }
+
+    fn try_reserve(&mut self, extra: usize) -> Result<(), Error> {
+        let need = self.slots().checked_add(extra).ok_or(Error::Overflow)?;
+        while self.slots() < need {
+            self.grow()?;
+        }
+        Ok(())
+    }
+
+    fn push_zeroed(&mut self) -> Result<usize, Error> {
+        self.grow()?;
+        let c = self.chunks() - 1;
+        match self.chunk_mut(c) {
+            Some(chunk) => {
+                for slot in chunk {
+                    slot.write(0);
+                }
+                Ok(c)
+            }
+            None => Err(Error::NoMem),
+        }
+    }
+
+    fn get(&self, i: usize) -> Option<&[u8]> {
+        let chunk = self.chunk(i)?;
+        // Safety: every byte of a pushed chunk was initialized to zero; u8
+        // has no invalid bit patterns.
+        Some(unsafe { &*(chunk as *const [MaybeUninit<u8>] as *const [u8]) })
+    }
+
+    fn get_mut(&mut self, i: usize) -> Option<&mut [u8]> {
+        let chunk = self.chunk_mut(i)?;
+        // Safety: as above.
+        Some(unsafe { &mut *(chunk as *mut [MaybeUninit<u8>] as *mut [u8]) })
     }
 }
