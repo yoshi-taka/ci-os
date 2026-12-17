@@ -31,8 +31,24 @@ timeout 600 make -C "$HERE" > "$OUT/build.log" 2>&1 || {
 }
 
 echo "== insmod/mount =="
-insmod "$HERE/rustfs_probe.ko" || fail "insmod"
-mount -t rustfs none "$MNT" || {
+insmod "$HERE/rustfs_probe.ko" &
+pid=$!
+for _ in $(seq 1 90); do
+	kill -0 "$pid" 2>/dev/null || break
+	sleep 1
+done
+if kill -0 "$pid" 2>/dev/null; then
+	echo "INSMOD HUNG"
+	cat "/proc/$pid/stack" > "$OUT/stack.txt" 2>&1 || true
+	ps -o pid,stat,wchan,comm -p "$pid" >> "$OUT/stack.txt" 2>&1 || true
+	echo l > /proc/sysrq-trigger 2>/dev/null || true
+	sleep 2
+	dmesg | tee "$OUT/dmesg.txt"
+	kill -9 "$pid" 2>/dev/null || true
+	exit 1
+fi
+wait "$pid" 2>/dev/null || fail "insmod"
+timeout 60 mount -t rustfs none "$MNT" || {
 	rmmod rustfs_probe
 	fail "mount"
 }

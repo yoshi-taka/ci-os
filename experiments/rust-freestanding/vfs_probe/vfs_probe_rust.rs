@@ -138,6 +138,12 @@ pub extern "C" fn rustfs_init() -> bool {
 #[no_mangle]
 pub extern "C" fn rustfs_exit() {
     unsafe {
+        if let Some(f) = (*core::ptr::addr_of_mut!(FILES)).as_mut() {
+            f.release(&mut KernelSource);
+        }
+        if let Some(d) = (*core::ptr::addr_of_mut!(DATA)).as_mut() {
+            d.release(&mut KernelSource);
+        }
         FILES = None;
         DATA = None;
     }
