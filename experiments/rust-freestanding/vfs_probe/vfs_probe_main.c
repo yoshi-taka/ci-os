@@ -171,20 +171,20 @@ static int rustfs_create(struct mnt_idmap *idmap, struct inode *dir,
 	return 0;
 }
 
-static int rustfs_mkdir(struct mnt_idmap *idmap, struct inode *dir,
-			struct dentry *dentry, umode_t mode)
+static struct dentry *rustfs_mkdir(struct mnt_idmap *idmap, struct inode *dir,
+				  struct dentry *dentry, umode_t mode)
 {
 	struct inode *inode = new_inode(dir->i_sb);
 
 	if (!inode)
-		return -ENOMEM;
+		return ERR_PTR(-ENOMEM);
 	inode->i_mode = S_IFDIR | mode;
 	inode->i_op = &rustfs_dir_inode_operations;
 	inode->i_fop = &simple_dir_operations;
 	set_nlink(inode, 2);
 	inc_nlink(dir);
 	d_instantiate(dentry, inode);
-	return 0;
+	return NULL;
 }
 
 static int rustfs_unlink(struct inode *dir, struct dentry *dentry)
