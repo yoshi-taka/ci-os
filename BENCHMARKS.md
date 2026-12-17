@@ -970,6 +970,37 @@ engine 呼び出しの橋渡しだけを持つ。専用 `vfs-probe.yml` の x86_
 - 既知の制限: pool が ino を再利用したとき、古い VFS inode がまだ icache にあると衝突しうる。
   実運用には generation（`i_generation`）が必要。
 
+### 10.32 Rust namespace の操作別スケーリングとメモリ増幅（ユーザ空間、macOS aarch64、2026-12-18 `[M]`）
+
+`namespace_scale`（Vec ストア）と `namespace_scale_kernel`（chunk ストア）で 1M ファイルを作り、
+create → 全 lookup → 半数 rename → 全 unlink → churn の順に各フェーズを測定した。
+dirs=100 / 10k / 100k（密度は 10,000 / 100 / 10 files/dir）。単位 µs/op。
+
+| 操作 | Vec 100 | Vec 10k | Vec 100k | chunk 100 | chunk 10k | chunk 100k |
+|---|---:|---:|---:|---:|---:|---:|
+| create | 0.268 | 0.893 | 2.588 | 0.371 | 0.382 | 0.211 |
+| lookup | 0.256 | 0.186 | 0.090 | 0.232 | 0.206 | 0.119 |
+| rename | 0.548 | 0.359 | **17.861** | 0.953 | 0.541 | 0.545 |
+| unlink | 0.203 | 0.216 | 0.121 | 0.328 | 0.325 | 0.234 |
+| churn | 0.181 | 0.267 | 2.942 | 0.306 | 0.420 | 0.326 |
+
+- chunk ストアは dir 数が増えても全操作で per-op が横ばい。Vec ストアは 100k dirs で
+  create 12×、rename 33×、churn 9× 遅い。原因は探索ではなく、dir ごとの小さなヒープ確保が
+  散在すること（probe 数は両者で同じ）。
+- probe は 1–7/op、最大 probe は 192。FNV-1a の低ビットのクラスタによるもので、平均は小さい。
+- rehash: create 1M で Vec/chunk とも moves/op 0.6–1.9（償却 O(1)）。rename 時の同サイズ
+  tombstone 掃除は 100k dirs で 178k 回だが、1 回が小さいため per-op は横ばい。
+- buddy の arena/live（実際に割り当てた slots に対するアリーナ全体）は 1.13–1.63。
+  テーブルを解放すると buddy が再利用するため、Vec ストアのように高水位を保持しない。
+- unlink 後の `slots/entry` が大きいのは空になったテーブルを縮小しないため。
+  job 終了時の破棄は sb/namespace ごとで、`destroy` は O(1) に近い（全体解放）。
+- ino 再利用 vs 単調増加: 2,000 回の create/free churn で、再利用は 2 chunks、単調増加は
+  32 chunks。再利用は churn 中のメモリを live 数に保つ。VFS は evict 中の inode を
+  `I_FREEING` で待つため、free を evict_inode に限定すれば ino 再利用は安全。
+  generation が必要なのは ino をマウント外へ出す場合（NFS export など）。
+- **注意**: これはユーザ空間 engine の測定であり、FS 全体の性能ではない。VFS・データパス・
+  カーネルメモリ管理を含む比較は §10.31 と今後の実 CI で行う。
+
 ## 11. 結果の解釈ルール
 
 - 差が IQR より小さいものは「差なし」と判定する。
