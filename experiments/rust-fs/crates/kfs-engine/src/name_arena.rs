@@ -30,6 +30,7 @@ pub trait ByteStorage {
     fn set(&mut self, off: usize, value: u8);
 }
 
+#[cfg(not(kernel_build))]
 impl ByteStorage for alloc::vec::Vec<u8> {
     fn len(&self) -> usize {
         <[u8]>::len(self)

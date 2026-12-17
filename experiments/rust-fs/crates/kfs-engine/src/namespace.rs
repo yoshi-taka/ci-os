@@ -17,6 +17,7 @@
 //! Tombstone and live counts are tracked per directory: counting them by
 //! scanning the table on every insert would itself be quadratic.
 
+#[cfg(not(kernel_build))]
 use alloc::vec::Vec;
 use core::cell::Cell;
 use core::cmp::Ordering;
@@ -84,6 +85,8 @@ pub struct Node {
     children_len: u32,
     /// Tombstones in `table`, tracked so reserve is O(1).
     tombs: u32,
+    /// Caller payload (e.g. a file-data handle); the engine never reads it.
+    aux: u64,
 }
 
 impl Node {
@@ -100,6 +103,7 @@ impl Node {
             table: 0,
             children_len: 0,
             tombs: 0,
+            aux: 0,
         }
     }
 }
@@ -149,14 +153,19 @@ struct Counters {
     slots: Cell<u64>,
 }
 
-pub struct Namespace<N: NodeStore = VecNodes, T: TableStore = VecTables, S: ByteStorage = Vec<u8>> {
+pub struct NamespaceOver<N: NodeStore, T: TableStore, S: ByteStorage> {
     nodes: N,
     tables: T,
     names: NameArena<S>,
     counters: Counters,
 }
 
-impl Namespace<VecNodes, VecTables, Vec<u8>> {
+/// Userspace default: `Vec` storage everywhere.
+#[cfg(not(kernel_build))]
+pub type Namespace = NamespaceOver<VecNodes, VecTables, Vec<u8>>;
+
+#[cfg(not(kernel_build))]
+impl Namespace {
     pub fn new() -> Result<Self> {
         Self::with_stores(
             VecNodes::default(),
@@ -166,7 +175,7 @@ impl Namespace<VecNodes, VecTables, Vec<u8>> {
     }
 }
 
-impl<N: NodeStore, T: TableStore, S: ByteStorage> Namespace<N, T, S> {
+impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
     /// Build a namespace over explicit storage. The node store must hand out
     /// handle 0 for the root, so the root keeps inode number [`ROOT`].
     pub fn with_stores(nodes: N, tables: T, names: NameArena<S>) -> Result<Self> {
@@ -233,11 +242,12 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> Namespace<N, T, S> {
     }
 
     /// Visit live entries without materializing name slices (kernel-safe).
-    /// `visit` returns false to stop early.
+    /// `visit` gets the table slot (a stable readdir offset), the child ino,
+    /// its kind and the name range; it returns false to stop early.
     pub fn readdir_ranges(
         &self,
         dir: Ino,
-        mut visit: impl FnMut(Ino, NameRange) -> bool,
+        mut visit: impl FnMut(usize, Ino, Kind, NameRange) -> bool,
     ) -> Result<()> {
         let n = self.node(dir)?;
         if n.kind != Kind::Dir {
@@ -250,11 +260,12 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> Namespace<N, T, S> {
             if !c.is_live() {
                 continue;
             }
+            let kind = self.nodes.get(c.ino).map(|c| c.kind).unwrap_or(Kind::File);
             let r = NameRange {
                 off: c.name_off,
                 len: c.name_len as u32,
             };
-            if !visit(c.ino as Ino + 1, r) {
+            if !visit(i, c.ino as Ino + 1, kind, r) {
                 break;
             }
         }
@@ -264,6 +275,16 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> Namespace<N, T, S> {
     /// Copy a stored name into `out`.
     pub fn name(&self, r: NameRange, out: &mut [u8]) -> bool {
         self.names.get(r, out)
+    }
+
+    /// Caller payload attached to a node (the engine never interprets it).
+    pub fn aux(&self, ino: Ino) -> Result<u64> {
+        Ok(self.node(ino)?.aux)
+    }
+
+    pub fn set_aux(&mut self, ino: Ino, aux: u64) -> Result<()> {
+        self.node_mut(ino)?.aux = aux;
+        Ok(())
     }
 
     pub fn lookup(&self, dir: Ino, name: &[u8]) -> Result<Option<Ino>> {
@@ -800,12 +821,14 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> Namespace<N, T, S> {
 }
 
 /// `NodeStore` over a `Vec` with a reuse free list (userspace default).
+#[cfg(not(kernel_build))]
 #[derive(Default)]
 pub struct VecNodes {
     nodes: Vec<Node>,
     free: Vec<u32>,
 }
 
+#[cfg(not(kernel_build))]
 impl NodeStore for VecNodes {
     fn alloc(&mut self, node: Node) -> Result<u32> {
         if let Some(h) = self.free.pop() {
@@ -838,12 +861,14 @@ impl NodeStore for VecNodes {
 }
 
 /// `TableStore` over per-table `Vec`s (userspace default).
+#[cfg(not(kernel_build))]
 #[derive(Default)]
 pub struct VecTables {
     tables: Vec<Vec<Child>>,
     free: Vec<u32>,
 }
 
+#[cfg(not(kernel_build))]
 impl TableStore for VecTables {
     fn alloc(&mut self, min: usize) -> Result<u64> {
         let cap = min.max(8).next_power_of_two();

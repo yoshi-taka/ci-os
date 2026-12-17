@@ -6,7 +6,7 @@ use core::ptr::NonNull;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use kfs_engine::name_arena::ByteStorage;
-use kfs_engine::namespace::{Ino, Kind, Namespace, NodeStore, TableStore, ROOT};
+use kfs_engine::namespace::{Ino, Kind, Namespace, NamespaceOver, NodeStore, TableStore, ROOT};
 use kfs_engine::pool::Slot;
 use kfs_engine::Error;
 use kfs_engine_kernel::chunked::{ChunkSource, CHUNK_BYTES};
@@ -68,11 +68,11 @@ type TinyNs = KernelNamespace<Tiny, 2, 2, 2>;
 /// Sorted `(name, kind)` view: inode numbers are opaque and differ between
 /// stores (the pool encodes chunk and slot), so compare structure instead.
 fn entries<N: NodeStore, T: TableStore, S: ByteStorage>(
-    ns: &Namespace<N, T, S>,
+    ns: &NamespaceOver<N, T, S>,
     dir: Ino,
 ) -> Vec<(Vec<u8>, Kind)> {
     let mut v = Vec::new();
-    ns.readdir_ranges(dir, |ino, r| {
+    ns.readdir_ranges(dir, |_slot, ino, _kind, r| {
         let mut buf = [0u8; 255];
         assert!(ns.name(r, &mut buf));
         v.push((buf[..r.len as usize].to_vec(), ns.stat(ino).unwrap().kind));
@@ -94,7 +94,7 @@ fn kernel_namespace_matches_vec_namespace() {
         k.create(ROOT, name.as_bytes(), Kind::File).unwrap();
         v.create(ROOT, name.as_bytes(), Kind::File).unwrap();
     }
-    assert_eq!(entries(&k, ROOT), entries(&v, ROOT));
+    assert_eq!(entries(&*k, ROOT), entries(&v, ROOT));
 
     // Free half, then reuse the slots.
     for i in (0..400).step_by(2) {
@@ -107,7 +107,7 @@ fn kernel_namespace_matches_vec_namespace() {
         k.create(ROOT, name.as_bytes(), Kind::File).unwrap();
         v.create(ROOT, name.as_bytes(), Kind::File).unwrap();
     }
-    assert_eq!(entries(&k, ROOT), entries(&v, ROOT));
+    assert_eq!(entries(&*k, ROOT), entries(&v, ROOT));
 
     // Directories, nesting, rename and links.
     k.mkdir(ROOT, b"dir").unwrap();
@@ -119,10 +119,10 @@ fn kernel_namespace_matches_vec_namespace() {
         k.create(kd, name.as_bytes(), Kind::File).unwrap();
         v.create(vd, name.as_bytes(), Kind::File).unwrap();
     }
-    assert_eq!(entries(&k, kd), entries(&v, vd));
+    assert_eq!(entries(&*k, kd), entries(&v, vd));
     k.rename(kd, b"n0", ROOT, b"moved").unwrap();
     v.rename(vd, b"n0", ROOT, b"moved").unwrap();
-    assert_eq!(entries(&k, ROOT), entries(&v, ROOT));
+    assert_eq!(entries(&*k, ROOT), entries(&v, ROOT));
 
     let kf = k.lookup(ROOT, b"moved").unwrap().unwrap();
     let vf = v.lookup(ROOT, b"moved").unwrap().unwrap();
@@ -177,7 +177,7 @@ fn exhaustion_is_explicit_and_preserves_entries() {
         );
     }
     let mut count = 0;
-    k.readdir_ranges(ROOT, |_, _| {
+    k.readdir_ranges(ROOT, |_, _, _, _| {
         count += 1;
         true
     })

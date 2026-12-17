@@ -58,7 +58,7 @@ fn run(n: usize, dirs: usize) {
     let mut total = 0;
     for &dir in &d {
         let mut c = 0;
-        ns.readdir_ranges(dir, |_, _| {
+        ns.readdir_ranges(dir, |_, _, _, _| {
             c += 1;
             true
         })

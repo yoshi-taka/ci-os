@@ -12,9 +12,7 @@
 use core::ops::{Deref, DerefMut};
 
 use kfs_engine::name_arena::NameArena;
-use kfs_engine::namespace::{
-    Child, Namespace, Node, NodeStore, TableStore,
-};
+use kfs_engine::namespace::{Child, NamespaceOver, Node, NodeStore, TableStore};
 use kfs_engine::pool::{ChunkSource as PoolSource, Pool};
 use kfs_engine::{Error, Result};
 
@@ -331,7 +329,7 @@ pub struct KernelNamespace<
     const TABLE_CHUNKS: usize,
     const NAME_CHUNKS: usize,
 > {
-    ns: Namespace<
+    ns: NamespaceOver<
         PoolNodes<S, NODE_CHUNKS>,
         ChunkedTables<S, TABLE_CHUNKS>,
         ChunkedVec<S, u8, NAME_CHUNKS>,
@@ -352,7 +350,7 @@ impl<
         let tables = ChunkedTables::new(src.clone());
         let names = NameArena::new(ChunkedVec::new(src));
         Ok(Self {
-            ns: Namespace::with_stores(nodes, tables, names)?,
+            ns: NamespaceOver::with_stores(nodes, tables, names)?,
         })
     }
 }
@@ -364,7 +362,7 @@ impl<
         const NAME_CHUNKS: usize,
     > Deref for KernelNamespace<S, NODE_CHUNKS, TABLE_CHUNKS, NAME_CHUNKS>
 {
-    type Target = Namespace<
+    type Target = NamespaceOver<
         PoolNodes<S, NODE_CHUNKS>,
         ChunkedTables<S, TABLE_CHUNKS>,
         ChunkedVec<S, u8, NAME_CHUNKS>,
