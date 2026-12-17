@@ -12,6 +12,7 @@ MNT="${KFS_MNT:-/tmp/kfs-scale-mnt}"
 IMG="${KFS_IMG:-/tmp/kfs-scale.img}"
 EXT4_IMG="${EXT4_IMG:-/tmp/ext4-scale.img}"
 N_LIST="${N_LIST:-100000}"
+FS_LIST="${FS_LIST:-tmpfs ext4 kfs}"
 DIRS="${DIRS:-100}"
 DENSITY="${DENSITY:-}"
 REPS="${REPS:-1}"
@@ -138,7 +139,7 @@ for n in $N_LIST; do
 		dirs=$DIRS
 	fi
 	for rep in $(seq 1 "$REPS"); do
-		for fs in tmpfs ext4 kfs; do
+		for fs in $FS_LIST; do
 			run_one "$fs" "$n" "$dirs" "$rep"
 		done
 	done

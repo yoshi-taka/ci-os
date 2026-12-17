@@ -21,6 +21,9 @@ on:
       scale_mem_limit:
         description: "memory limit for the scale job"
         default: "1G"
+      scale_fs:
+        description: "filesystems to measure (space separated)"
+        default: "tmpfs ext4 kfs"
   push:
     paths:
       - "experiments/kfs/**"
@@ -230,6 +233,7 @@ jobs:
             DENSITY="${{ github.event.inputs.scale_density || '' }}" \
             REPS="${{ github.event.inputs.scale_reps || '1' }}" \
             IMG_MB="${{ github.event.inputs.scale_img_mb || '4096' }}" \
+            FS_LIST="${{ github.event.inputs.scale_fs || 'tmpfs ext4 kfs' }}" \
             bash experiments/kfs/scale.sh "scale-x86_64"
           sudo chown -R "$(id -u):$(id -g)" "scale-x86_64" || true
 
