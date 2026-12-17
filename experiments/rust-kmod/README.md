@@ -40,3 +40,13 @@ floating-point/SIMD, stack protection, the x86 red zone and arm64 constraints
 are what the probe checks.
 
 References: Rust for Linux, ZeroFS.
+
+## Known arm64 runner issue
+
+`extent-bench` and `vfs-probe` both hang in `insmod` on the arm64 Azure
+runner (RCU stall, task left in R state, NMI unresponsive), while the same
+modules pass on x86_64 and the Rust code compiles for
+`aarch64-unknown-none`. The kernel log cannot be captured because reading
+`/dev/kmsg` blocks while the stuck CPU holds the console lock. Both arm64
+jobs are parked until the cause is understood; the freestanding probe does
+load and unload successfully on arm64.
