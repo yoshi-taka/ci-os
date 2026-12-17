@@ -69,6 +69,16 @@ cc -O2 -o "$OUT/scale_files" "$HERE/scale_files.c" || exit 1
 CSV="$OUT/scale.csv"
 printf 'fs,n,dirs,rep,create_ms,read_ms,remove_ms,peak_delta_kb,cached_kb,slab_kb,sreclaim_kb,shmem_kb\n' > "$CSV"
 
+# Ask the mounted kfs instance for its counters, then save and clear dmesg.
+# Only kfs has the stats_dump parameter; other filesystems are a no-op.
+kfs_snapshot() { # fs outdir n dirs rep phase
+	local fs=$1 out=$2 n=$3 dirs=$4 rep=$5 phase=$6
+
+	[ "$fs" = kfs ] || return 0
+	cat /sys/module/kfs/parameters/stats_dump > /dev/null 2>&1 || true
+	dmesg -c > "$out/dmesg-$fs-n$n-dirs$dirs-rep$rep-$phase.txt" 2>/dev/null || true
+}
+
 run_one() {
 	local fs=$1 n=$2 dirs=$3 rep=$4
 	local t0 t1 t2 t3 base stop peakfile sampler peak
@@ -108,12 +118,15 @@ run_one() {
 	"$OUT/scale_files" create "$MNT" "$n" "$FILE_BYTES" "$dirs" ||
 		echo "$fs: create failed" >&2
 	t1=$(now_ms)
+	kfs_snapshot "$fs" "$OUT" "$n" "$dirs" "$rep" create
 	"$OUT/scale_files" read "$MNT" "$n" 0 "$dirs" ||
 		echo "$fs: read failed" >&2
 	t2=$(now_ms)
+	kfs_snapshot "$fs" "$OUT" "$n" "$dirs" "$rep" read
 	"$OUT/scale_files" remove "$MNT" "$n" 0 "$dirs" ||
 		echo "$fs: remove failed" >&2
 	t3=$(now_ms)
+	kfs_snapshot "$fs" "$OUT" "$n" "$dirs" "$rep" remove
 	touch "$stop"
 	wait "$sampler"
 	peak=$(cat "$peakfile" 2>/dev/null || echo "$base")
@@ -125,6 +138,7 @@ run_one() {
 	echo "$fs n=$n dirs=$dirs rep=$rep create=$((t1 - t0))ms read=$((t2 - t1))ms remove=$((t3 - t2))ms peak+$((peak - base))KiB"
 
 	umount "$MNT"
+	kfs_snapshot "$fs" "$OUT" "$n" "$dirs" "$rep" umount
 	case $fs in
 	kfs) rmmod kfs ;;
 	ext4) rm -f "$EXT4_IMG" ;;
