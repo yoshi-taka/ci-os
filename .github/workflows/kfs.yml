@@ -18,6 +18,9 @@ on:
       scale_img_mb:
         description: "image size in MiB"
         default: "4096"
+      scale_mem_limit:
+        description: "memory limit for the scale job"
+        default: "1G"
   push:
     paths:
       - "experiments/kfs/**"
@@ -220,7 +223,8 @@ jobs:
 
       - name: run scaling
         run: |
-          sudo env "PATH=$PATH" "HOME=$HOME" MEM_LIMIT=1G \
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            MEM_LIMIT="${{ github.event.inputs.scale_mem_limit || '1G' }}" \
             N_LIST="${{ github.event.inputs.scale_n || '10000' }}" \
             DIRS="${{ github.event.inputs.scale_dirs || '100' }}" \
             DENSITY="${{ github.event.inputs.scale_density || '' }}" \
