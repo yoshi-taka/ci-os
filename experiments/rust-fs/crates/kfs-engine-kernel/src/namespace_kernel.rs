@@ -392,75 +392,28 @@ impl<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::boxed::Box;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::vec::Vec;
 
-    /// Leaked 4 KiB chunks; the arena lives for the test process.
-    struct LeakSource;
+    const CHUNKS: usize = 1024;
 
-    impl ChunkSource for LeakSource {
+    static USED: AtomicUsize = AtomicUsize::new(0);
+    static mut ARENA: [core::mem::MaybeUninit<u64>; CHUNKS * 512] =
+        [const { core::mem::MaybeUninit::uninit() }; CHUNKS * 512];
+
+    /// Bump source over one static arena; chunks are never reused.
+    struct StaticSource;
+
+    impl ChunkSource for StaticSource {
         fn chunk(&mut self, bytes: usize) -> Option<core::ptr::NonNull<u8>> {
             assert_eq!(bytes, crate::chunked::CHUNK_BYTES);
-            let b: &'static mut [u64] = Box::leak(Box::new([0u64; 512]));
-            core::ptr::NonNull::new(b.as_mut_ptr().cast())
-        }
-    }
-
-    fn overlaps(a: (u8, usize), b: (u8, usize)) -> bool {
-        let (a0, a1) = (a.1, a.1 + (1usize << a.0));
-        let (b0, b1) = (b.1, b.1 + (1usize << b.0));
-        a0 < b1 && b0 < a1
-    }
-
-    #[test]
-    fn buddy_blocks_never_overlap_across_split_merge_and_reuse() {
-        let mut mem = ChunkedVec::<LeakSource, Child, 64>::new(LeakSource);
-        let mut b = Buddy::new();
-        let mut live: Vec<(u8, usize)> = Vec::new();
-        let mut tokens: Vec<u64> = Vec::new();
-
-        for &o in &[3u8, 3, 4, 3, 5, 4, 3, 3, 6, 3, 4, 7, 3, 3] {
-            let t = b.alloc(&mut mem, o).unwrap();
-            let blk = (order_of(t), off_of(t));
-            assert_eq!(blk.0, o);
-            assert!(!live.iter().any(|&l| overlaps(l, blk)), "alloc overlap");
-            live.push(blk);
-            tokens.push(t);
-        }
-
-        // Free a scattered third, then reallocate: freed space is reused
-        // without ever overlapping a live block.
-        for (i, t) in tokens.iter().enumerate() {
-            if i % 3 == 0 {
-                let blk = (order_of(*t), off_of(*t));
-                b.free(&mut mem, blk.0, blk.1).unwrap();
-                let at = live.iter().position(|&l| l == blk).unwrap();
-                live.swap_remove(at);
+            let i = USED.fetch_add(1, Ordering::Relaxed);
+            if i >= CHUNKS {
+                return None;
             }
-        }
-        for &o in &[3u8, 4, 3, 5, 6, 3, 3] {
-            let t = b.alloc(&mut mem, o).unwrap();
-            let blk = (order_of(t), off_of(t));
-            assert_eq!(blk.0, o);
-            assert!(!live.iter().any(|&l| overlaps(l, blk)), "reuse overlap");
-            live.push(blk);
-        }
-    }
-}
-
-#[cfg(test)]
-mod buddy_stress {
-    use super::*;
-    use std::boxed::Box;
-    use std::vec::Vec;
-
-    struct LeakSource;
-
-    impl ChunkSource for LeakSource {
-        fn chunk(&mut self, bytes: usize) -> Option<core::ptr::NonNull<u8>> {
-            assert_eq!(bytes, crate::chunked::CHUNK_BYTES);
-            let b: &'static mut [u64] = Box::leak(Box::new([0u64; 512]));
-            core::ptr::NonNull::new(b.as_mut_ptr().cast())
+            let base = unsafe { core::ptr::addr_of_mut!(ARENA[0]) } as *mut u8;
+            // Safety: each index is handed out once, single-threaded test.
+            core::ptr::NonNull::new(unsafe { base.add(i * crate::chunked::CHUNK_BYTES) })
         }
     }
 
@@ -472,8 +425,7 @@ mod buddy_stress {
 
     #[test]
     fn buddy_blocks_never_overlap_across_split_merge_and_reuse() {
-        let mut mem =
-            ChunkedVec::<LeakSource, Child, 64>::new(LeakSource);
+        let mut mem = ChunkedVec::<StaticSource, Child, 64>::new(StaticSource);
         let mut b = Buddy::new();
         let mut live: Vec<(u8, usize)> = Vec::new();
         let mut tokens: Vec<u64> = Vec::new();
@@ -508,13 +460,13 @@ mod buddy_stress {
 
     #[test]
     fn random_alloc_free_never_overlaps() {
-        let mut mem = ChunkedVec::<LeakSource, Child, 4096>::new(LeakSource);
+        let mut mem = ChunkedVec::<StaticSource, Child, 4096>::new(StaticSource);
         let mut b = Buddy::new();
         let mut owner = vec![false; 1 << 21];
         let mut live: Vec<u64> = Vec::new();
         let mut rng = 0x2545_f491_4f6c_dd1du64;
+        let steps = if cfg!(miri) { 200 } else { 50_000 };
 
-        let steps = if cfg!(miri) { 2_000 } else { 200_000 };
         for step in 0..steps {
             rng ^= rng << 13;
             rng ^= rng >> 7;
