@@ -278,7 +278,7 @@ static struct inode *rustfs_iget(struct super_block *sb, u64 ino)
 
 static void rustfs_evict_inode(struct inode *inode)
 {
-	truncate_inode_pages_final(&inode->i_mapping);
+	truncate_inode_pages_final(inode->i_mapping);
 	/* A still-linked file keeps its data; aux reattaches it on re-iget. */
 	if (S_ISREG(inode->i_mode) && inode->i_nlink == 0 && inode->i_private) {
 		rustfs_drop_file((u32)(unsigned long)inode->i_private);
@@ -379,7 +379,7 @@ static int rustfs_unlink(struct inode *dir, struct dentry *dentry)
 
 	if (err)
 		return (int)err;
-	simple_unlink(dir, dentry);
+	__simple_unlink(dir, dentry);
 	return 0;
 }
 
@@ -391,8 +391,8 @@ static int rustfs_rmdir(struct inode *dir, struct dentry *dentry)
 
 	if (err)
 		return (int)err;
-	shrink_dcache_parent(dentry);
-	return simple_rmdir(dir, dentry);
+	__simple_rmdir(dir, dentry);
+	return 0;
 }
 
 static bool rustfs_dir_emit(void *ctx, u64 slot, u64 ino, u32 kind,
