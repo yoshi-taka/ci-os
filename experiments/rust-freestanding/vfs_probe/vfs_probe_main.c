@@ -242,10 +242,59 @@ static ssize_t rustfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	return done ? done : ret;
 }
 
+static int rustfs_fsync(struct file *file, loff_t start, loff_t end, int datasync)
+{
+	(void)file;
+	(void)start;
+	(void)end;
+	(void)datasync;
+	return rustfs_backing ? vfs_fsync(rustfs_backing, 0) : 0;
+}
+
 static const struct file_operations rustfs_file_operations = {
 	.read_iter = rustfs_read_iter,
 	.write_iter = rustfs_write_iter,
+	.mmap = generic_file_mmap,
+	.fsync = rustfs_fsync,
 	.llseek = generic_file_llseek,
+};
+
+/* ---------------- page cache (mmap) ---------------- */
+
+/* Read-only page cache path for mmap: git maps config, index and pack files.
+ * Writes still go through the direct data path, so a page cached here can be
+ * stale after a write; the probe does not mix both on one file. */
+static int rustfs_read_folio(struct file *file, struct folio *folio)
+{
+	struct inode *inode = folio->mapping->host;
+	loff_t pos = folio_pos(folio);
+	size_t len = folio_size(folio);
+	size_t want;
+	u8 *dst = kmap_local_folio(folio, 0);
+	ssize_t n = 0;
+
+	(void)file;
+	memset(dst, 0, len);
+	want = (size_t)min_t(loff_t, len,
+			     max_t(loff_t, i_size_read(inode) - pos, 0));
+	if (want) {
+		n = rustfs_read((u32)(unsigned long)inode->i_private, dst, want,
+				(u64)pos);
+		if (n < 0) {
+			kunmap_local(dst);
+			folio_unlock(folio);
+			return (int)n;
+		}
+	}
+	flush_dcache_folio(folio);
+	kunmap_local(dst);
+	folio_mark_uptodate(folio);
+	folio_unlock(folio);
+	return 0;
+}
+
+static const struct address_space_operations rustfs_aops = {
+	.read_folio = rustfs_read_folio,
 };
 
 /* ---------------- inode bridge ---------------- */
@@ -299,6 +348,7 @@ static struct inode *rustfs_iget(struct super_block *sb, u64 ino)
 	} else {
 		inode->i_op = &rustfs_file_inode_operations;
 		inode->i_fop = &rustfs_file_operations;
+		inode->i_mapping->a_ops = &rustfs_aops;
 		if (kind == RUSTFS_KIND_REG) {
 			u64 aux = rustfs_ns_aux(ino);
 

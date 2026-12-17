@@ -76,6 +76,12 @@ run_mode() {
 	mv "$MNT/sub/f" "$MNT/sub/g" || fail "$label rename"
 	[ "$(cat "$MNT/sub/g")" = nested ] || fail "$label read renamed"
 	ls "$MNT" > /dev/null || fail "$label readdir"
+	python3 - "$MNT/a" <<-'PY' || fail "$label mmap"
+		import mmap, sys
+		f = open(sys.argv[1], "rb")
+		m = mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ)
+		assert m[:] == b"keep-a\n", m[:]
+	PY
 	# Drop dentries and inodes: names and inode metadata must come back from
 	# the Rust namespace, not from the VFS cache.
 	stamp "== $label: drop caches =="
