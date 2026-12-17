@@ -818,6 +818,22 @@ kfs は `buf_kb=64` 既定。
 - lru4 の統計: reloads=520、evictions=516、writeback=260、written≈1.06 MB、read≈2.11 MB。
 - この 1 run では LRU の read が 5→3 ms、write は同等。差は小さく、**1 run では LRU の必要性も page cache の優劣も結論できない**。反復が必要。
 
+### 10.27 スケーリング: 10k files（x86_64、2026-12-17 `[M]`）
+
+`experiments/kfs/scale.sh`（100 dirs、64 B/file、`MEM_LIMIT=1G`、1 run、単位 ms）。
+peak Δ は cgroup `memory.peak` の前後差（KiB）。
+
+| fs | create | read | remove | peak ΔKiB |
+|---|---:|---:|---:|---:|
+| tmpfs | 95 | 57 | 69 | 5,536 |
+| ext4 | 203 | 69 | 133 | 45,024 |
+| kfs | 101 | 62 | 51 | 4,392 |
+
+**観察**
+- kfs の create は tmpfs 並みで ext4 の約半分、remove は最速。
+- peak メモリ増分は kfs 4.4 MB、tmpfs 5.5 MB、ext4 45 MB。1 run の cgroup peak 差分で、ばらつきは未評価。
+- 100k / 1M / 10M は `workflow_dispatch` の `scale_n` で実行する。
+
 ## 11. 結果の解釈ルール
 
 - 差が IQR より小さいものは「差なし」と判定する。
