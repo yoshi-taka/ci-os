@@ -26,6 +26,15 @@ extern ssize_t rustfs_write(u32 h, const u8 *buf, size_t n, u64 pos);
 #define RUSTFS_NO_HANDLE ((u32)~0U)
 #define RUSTFS_CHUNKS_MAX 4096
 
+static const struct inode_operations rustfs_dir_inode_operations;
+static const struct inode_operations rustfs_file_inode_operations;
+static const struct file_operations rustfs_dir_operations;
+static const struct file_operations rustfs_file_operations;
+static const struct super_operations rustfs_super_operations;
+
+void *kfs_chunk_alloc(size_t bytes);
+void kfs_chunk_free(void *p, size_t bytes);
+
 static void *rustfs_chunks[RUSTFS_CHUNKS_MAX];
 static int rustfs_nchunks;
 
