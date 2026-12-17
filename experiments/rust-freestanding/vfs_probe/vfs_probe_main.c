@@ -2,8 +2,10 @@
 // Minimal VFS shim for the freestanding Rust data path.
 //
 // C owns the VFS objects (superblock, inode, dentry, file operations) and the
-// kernel memory registry; Rust owns file data extents and blocks. Kernel
-// memory is charged to the job's memory cgroup (GFP_KERNEL_ACCOUNT).
+// kernel memory registry; Rust owns the namespace (names, inodes, directory
+// entries), file data extents and blocks. Kernel memory is charged to the
+// job's memory cgroup (GFP_KERNEL_ACCOUNT).
+#include <linux/cred.h>
 #include <linux/fs.h>
 #include <linux/fs_context.h>
 #include <linux/init.h>
@@ -15,6 +17,7 @@
 #include <linux/types.h>
 #include <linux/uaccess.h>
 #include <linux/uio.h>
+#include <linux/version.h>
 
 extern bool rustfs_init(u64 mem_blocks);
 extern void rustfs_exit(void);
@@ -24,13 +27,33 @@ extern void rustfs_drop_file(u32 h);
 extern ssize_t rustfs_read(u32 h, u8 *buf, size_t n, u64 pos);
 extern ssize_t rustfs_write(u32 h, const u8 *buf, size_t n, u64 pos);
 
+extern u64 rustfs_ns_root(void);
+extern u64 rustfs_ns_lookup(u64 parent, const u8 *name, size_t len);
+extern s64 rustfs_ns_create(u64 parent, const u8 *name, size_t len, bool dir);
+extern s64 rustfs_ns_unlink(u64 parent, const u8 *name, size_t len, bool dir);
+extern s64 rustfs_ns_stat(u64 ino, u32 *kind, u32 *nlink, u64 *size);
+extern s64 rustfs_ns_set_size(u64 ino, u64 size);
+extern s64 rustfs_ns_open(u64 ino);
+extern s64 rustfs_ns_close(u64 ino);
+extern s64 rustfs_ns_set_aux(u64 ino, u64 aux);
+extern u64 rustfs_ns_aux(u64 ino);
+
+typedef bool (*rustfs_emit_fn)(void *ctx, u64 slot, u64 ino, u32 kind,
+			       const u8 *name, size_t len);
+extern s64 rustfs_ns_readdir(u64 ino, void *ctx, rustfs_emit_fn emit);
+
 #define RUSTFS_NO_HANDLE ((u32)~0U)
 #define RUSTFS_CHUNKS_MAX 4096
+
+/* namespace kinds, as returned by rustfs_ns_stat */
+#define RUSTFS_KIND_DIR 0
+#define RUSTFS_KIND_REG 1
+#define RUSTFS_KIND_LNK 2
 
 static const struct inode_operations rustfs_dir_inode_operations;
 static const struct inode_operations rustfs_file_inode_operations;
 static const struct file_operations rustfs_file_operations;
-extern const struct file_operations simple_dir_operations;
+static const struct file_operations rustfs_dir_operations;
 static const struct super_operations rustfs_super_operations;
 
 void *kfs_chunk_alloc(size_t bytes);
@@ -107,11 +130,6 @@ void kfs_chunk_free(void *p, size_t bytes)
 	WARN_ON_ONCE(1);
 }
 
-static u32 inode_handle(const struct inode *inode)
-{
-	return (u32)(unsigned long)inode->i_private;
-}
-
 /* ---------------- file data path ---------------- */
 
 static ssize_t rustfs_read_iter(struct kiocb *iocb, struct iov_iter *to)
@@ -129,8 +147,8 @@ static ssize_t rustfs_read_iter(struct kiocb *iocb, struct iov_iter *to)
 		left = size - pos;
 	while (left) {
 		size_t chunk = min_t(size_t, left, sizeof(kbuf));
-		ssize_t n = rustfs_read(inode_handle(inode), kbuf, chunk,
-				       (u64)pos);
+		ssize_t n = rustfs_read((u32)(unsigned long)inode->i_private,
+					kbuf, chunk, (u64)pos);
 		size_t copied;
 
 		if (n <= 0)
@@ -165,7 +183,8 @@ static ssize_t rustfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 
 		if (!got)
 			break;
-		n = rustfs_write(inode_handle(inode), kbuf, got, (u64)pos);
+		n = rustfs_write((u32)(unsigned long)inode->i_private, kbuf, got,
+				 (u64)pos);
 		if (n <= 0) {
 			ret = n;
 			break;
@@ -176,8 +195,10 @@ static ssize_t rustfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 		if ((size_t)n < got)
 			break;
 	}
-	if (pos > i_size_read(inode))
+	if (pos > i_size_read(inode)) {
 		i_size_write(inode, pos);
+		rustfs_ns_set_size(inode->i_ino, (u64)pos);
+	}
 	iocb->ki_pos = pos;
 	return done ? done : ret;
 }
@@ -188,69 +209,231 @@ static const struct file_operations rustfs_file_operations = {
 	.llseek = generic_file_llseek,
 };
 
-/* ---------------- directory ---------------- */
+/* ---------------- inode bridge ---------------- */
+
+static umode_t rustfs_mode(u32 kind)
+{
+	switch (kind) {
+	case RUSTFS_KIND_DIR:
+		return S_IFDIR | 0755;
+	case RUSTFS_KIND_LNK:
+		return S_IFLNK | 0777;
+	default:
+		return S_IFREG | 0644;
+	}
+}
+
+/* One inode per namespace ino; the namespace node is held open while the
+ * inode exists and closed on eviction. Regular-file data handles live in the
+ * node's aux field, so an icache miss can reattach to the same data. */
+static struct inode *rustfs_iget(struct super_block *sb, u64 ino)
+{
+	struct inode *inode = iget_locked(sb, ino);
+	u32 kind = RUSTFS_KIND_REG, nlink = 1;
+	u64 size = 0;
+	s64 err;
+
+	if (!inode)
+		return ERR_PTR(-ENOMEM);
+	if (!(inode_state_read_once(inode) & I_NEW))
+		return inode;
+	err = rustfs_ns_stat(ino, &kind, &nlink, &size);
+	if (err) {
+		iget_failed(inode);
+		return ERR_PTR((int)err);
+	}
+	err = rustfs_ns_open(ino);
+	if (err) {
+		iget_failed(inode);
+		return ERR_PTR((int)err);
+	}
+	inode->i_mode = rustfs_mode(kind);
+	set_nlink(inode, nlink);
+	i_size_write(inode, (loff_t)size);
+	inode->i_blocks = (size + 511) >> 9;
+	simple_inode_init_ts(inode);
+	inode->i_uid = current_fsuid();
+	inode->i_gid = current_fsgid();
+	if (kind == RUSTFS_KIND_DIR) {
+		inode->i_op = &rustfs_dir_inode_operations;
+		inode->i_fop = &rustfs_dir_operations;
+	} else {
+		inode->i_op = &rustfs_file_inode_operations;
+		inode->i_fop = &rustfs_file_operations;
+		if (kind == RUSTFS_KIND_REG) {
+			u64 aux = rustfs_ns_aux(ino);
+
+			if (!aux) {
+				rustfs_ns_close(ino);
+				iget_failed(inode);
+				return ERR_PTR(-EIO);
+			}
+			inode->i_private = (void *)(unsigned long)(aux - 1);
+		}
+	}
+	unlock_new_inode(inode);
+	return inode;
+}
+
+static void rustfs_evict_inode(struct inode *inode)
+{
+	truncate_inode_pages_final(&inode->i_mapping);
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 5, 0)
+	clear_inode(inode);
+#endif
+	/* A still-linked file keeps its data; aux reattaches it on re-iget. */
+	if (S_ISREG(inode->i_mode) && inode->i_nlink == 0 && inode->i_private) {
+		rustfs_drop_file((u32)(unsigned long)inode->i_private);
+		inode->i_private = NULL;
+	}
+	rustfs_ns_close(inode->i_ino);
+}
+
+/* ---------------- directory operations ---------------- */
+
+static struct dentry *rustfs_lookup(struct inode *dir, struct dentry *dentry,
+				   unsigned int flags)
+{
+	struct inode *inode = NULL;
+	u64 ino;
+
+	(void)flags;
+	if (dentry->d_name.len > 255)
+		return ERR_PTR(-ENAMETOOLONG);
+	ino = rustfs_ns_lookup(dir->i_ino, (const u8 *)dentry->d_name.name,
+			       dentry->d_name.len);
+	if (ino) {
+		inode = rustfs_iget(dir->i_sb, ino);
+		if (IS_ERR(inode))
+			return ERR_CAST(inode);
+	}
+	return d_splice_alias(inode, dentry);
+}
 
 static int rustfs_create(struct mnt_idmap *idmap, struct inode *dir,
 			 struct dentry *dentry, umode_t mode, bool excl)
 {
-	struct inode *inode = new_inode(dir->i_sb);
-	u32 h;
+	const u8 *name = (const u8 *)dentry->d_name.name;
+	size_t len = dentry->d_name.len;
+	struct inode *inode;
+	s64 ino, err;
+	u32 fh;
 
-	if (!inode)
-		return -ENOMEM;
-	h = rustfs_new_file();
-	if (h == RUSTFS_NO_HANDLE) {
-		iput(inode);
+	(void)idmap;
+	(void)mode;
+	(void)excl;
+	ino = rustfs_ns_create(dir->i_ino, name, len, false);
+	if (ino < 0)
+		return (int)ino;
+	fh = rustfs_new_file();
+	if (fh == RUSTFS_NO_HANDLE) {
+		rustfs_ns_unlink(dir->i_ino, name, len, false);
 		return -ENOMEM;
 	}
-	inode->i_private = (void *)(unsigned long)h;
-	inode->i_mode = mode;
-	inode->i_op = &rustfs_file_inode_operations;
-	inode->i_fop = &rustfs_file_operations;
-	d_make_persistent(dentry, inode);
+	/* aux = fh + 1: 0 means "no data handle". */
+	err = rustfs_ns_set_aux(ino, (u64)fh + 1);
+	if (err) {
+		rustfs_drop_file(fh);
+		rustfs_ns_unlink(dir->i_ino, name, len, false);
+		return (int)err;
+	}
+	inode = rustfs_iget(dir->i_sb, ino);
+	if (IS_ERR(inode)) {
+		rustfs_drop_file(fh);
+		rustfs_ns_unlink(dir->i_ino, name, len, false);
+		return PTR_ERR(inode);
+	}
+	d_instantiate(dentry, inode);
 	return 0;
 }
 
 static struct dentry *rustfs_mkdir(struct mnt_idmap *idmap, struct inode *dir,
 				  struct dentry *dentry, umode_t mode)
 {
-	struct inode *inode = new_inode(dir->i_sb);
+	const u8 *name = (const u8 *)dentry->d_name.name;
+	size_t len = dentry->d_name.len;
+	struct inode *inode;
+	s64 ino;
 
-	if (!inode)
-		return ERR_PTR(-ENOMEM);
-	inode->i_mode = S_IFDIR | mode;
-	inode->i_op = &rustfs_dir_inode_operations;
-	inode->i_fop = &simple_dir_operations;
-	set_nlink(inode, 2);
+	(void)idmap;
+	(void)mode;
+	ino = rustfs_ns_create(dir->i_ino, name, len, true);
+	if (ino < 0)
+		return ERR_PTR((int)ino);
+	inode = rustfs_iget(dir->i_sb, ino);
+	if (IS_ERR(inode)) {
+		rustfs_ns_unlink(dir->i_ino, name, len, true);
+		return ERR_CAST(inode);
+	}
 	inc_nlink(dir);
-	d_make_persistent(dentry, inode);
+	d_instantiate(dentry, inode);
 	return NULL;
 }
 
 static int rustfs_unlink(struct inode *dir, struct dentry *dentry)
 {
-	struct inode *inode = d_inode(dentry);
+	s64 err = rustfs_ns_unlink(dir->i_ino,
+				  (const u8 *)dentry->d_name.name,
+				  dentry->d_name.len, false);
 
-	if (inode) {
-		rustfs_drop_file(inode_handle(inode));
-		inode->i_private = NULL;
-	}
+	if (err)
+		return (int)err;
 	simple_unlink(dir, dentry);
 	return 0;
 }
 
 static int rustfs_rmdir(struct inode *dir, struct dentry *dentry)
 {
+	s64 err = rustfs_ns_unlink(dir->i_ino,
+				  (const u8 *)dentry->d_name.name,
+				  dentry->d_name.len, true);
+
+	if (err)
+		return (int)err;
+	shrink_dcache_parent(dentry);
 	return simple_rmdir(dir, dentry);
 }
 
-static struct dentry *rustfs_lookup(struct inode *dir, struct dentry *dentry,
-				   unsigned int flags)
+static bool rustfs_dir_emit(void *ctx, u64 slot, u64 ino, u32 kind,
+			    const u8 *name, size_t len)
 {
-	if (dentry->d_name.len > 255)
-		return ERR_PTR(-ENAMETOOLONG);
-	return d_splice_alias(NULL, dentry);
+	struct dir_context *dctx = ctx;
+	u64 pos = 2 + slot;
+	unsigned char dtype = kind == RUSTFS_KIND_DIR ? DT_DIR :
+			      kind == RUSTFS_KIND_LNK ? DT_LNK : DT_REG;
+
+	if (pos < dctx->pos)
+		return true; /* already returned */
+	dctx->pos = pos;
+	if (!dir_emit(dctx, (const char *)name, len, ino, dtype))
+		return false;
+	dctx->pos = pos + 1;
+	return true;
 }
+
+static int rustfs_iterate_shared(struct file *file, struct dir_context *ctx)
+{
+	struct inode *inode = file_inode(file);
+	s64 err;
+
+	if (ctx->pos == 0) {
+		if (!dir_emit_dot(file, ctx))
+			return 0;
+		ctx->pos = 1;
+	}
+	if (ctx->pos == 1) {
+		if (!dir_emit_dotdot(file, ctx))
+			return 0;
+		ctx->pos = 2;
+	}
+	err = rustfs_ns_readdir(inode->i_ino, ctx, rustfs_dir_emit);
+	return err < 0 ? (int)err : 0;
+}
+
+static const struct file_operations rustfs_dir_operations = {
+	.iterate_shared = rustfs_iterate_shared,
+	.llseek = generic_file_llseek,
+};
 
 static const struct inode_operations rustfs_dir_inode_operations = {
 	.lookup = rustfs_lookup,
@@ -269,6 +452,7 @@ static const struct inode_operations rustfs_file_inode_operations = {
 
 static void rustfs_put_super(struct super_block *sb)
 {
+	(void)sb;
 	if (rustfs_backing) {
 		filp_close(rustfs_backing, NULL);
 		rustfs_backing = NULL;
@@ -277,6 +461,7 @@ static void rustfs_put_super(struct super_block *sb)
 
 static const struct super_operations rustfs_super_operations = {
 	.statfs = simple_statfs,
+	.evict_inode = rustfs_evict_inode,
 	.put_super = rustfs_put_super,
 };
 
@@ -293,19 +478,17 @@ static int rustfs_fill_super(struct super_block *sb, struct fs_context *fc)
 		rustfs_backing = NULL;
 		return err;
 	}
-	inode = new_inode(sb);
-	if (!inode) {
+	inode = rustfs_iget(sb, rustfs_ns_root());
+	if (IS_ERR(inode)) {
+		rustfs_put_super(sb);
+		return PTR_ERR(inode);
+	}
+	sb->s_op = &rustfs_super_operations;
+	sb->s_root = d_make_root(inode);
+	if (!sb->s_root) {
 		rustfs_put_super(sb);
 		return -ENOMEM;
 	}
-	inode->i_mode = S_IFDIR | 0755;
-	inode->i_op = &rustfs_dir_inode_operations;
-	inode->i_fop = &simple_dir_operations;
-	set_nlink(inode, 2);
-	sb->s_op = &rustfs_super_operations;
-	sb->s_root = d_make_root(inode);
-	if (!sb->s_root)
-		return -ENOMEM;
 	return 0;
 }
 
@@ -362,4 +545,4 @@ static void __exit rustfs_probe_exit(void)
 module_init(rustfs_probe_init);
 module_exit(rustfs_probe_exit);
 MODULE_LICENSE("GPL");
-MODULE_DESCRIPTION("minimal VFS shim over a freestanding Rust data path");
+MODULE_DESCRIPTION("minimal VFS shim over a freestanding Rust namespace and data path");

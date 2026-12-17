@@ -5,18 +5,32 @@
 //! - lru: `BlockStore` keeps a bounded set of resident blocks in memory and
 //!   spills the rest to the backing file.
 //!
+//! The namespace (names, inodes, directory entries) is the pool-backed
+//! engine from `kfs-engine`; C only bridges VFS objects to it.
+//!
 //! No `alloc` crate and no dependency on Rust for Linux.
 
 #![no_std]
 
+extern crate self as kfs_engine;
+
 #[path = "../../rust-fs/crates/kfs-engine/src/block.rs"]
-mod block;
+pub mod block;
 #[path = "../../rust-fs/crates/kfs-engine/src/extent.rs"]
-mod extent;
+pub mod extent;
 #[path = "../../rust-fs/crates/kfs-engine/src/pool.rs"]
-mod pool;
+pub mod pool;
 #[path = "../../rust-fs/crates/kfs-engine-kernel/src/chunked.rs"]
-mod chunked;
+pub mod chunked;
+#[path = "../../rust-fs/crates/kfs-engine/src/name_arena.rs"]
+pub mod name_arena;
+#[path = "../../rust-fs/crates/kfs-engine/src/namespace.rs"]
+pub mod namespace;
+#[path = "../../rust-fs/crates/kfs-engine-kernel/src/namespace_kernel.rs"]
+pub mod namespace_kernel;
+
+// `extern crate self as kfs_engine` lets the shared engine sources keep
+// their `kfs_engine::...` paths in this single-crate build.
 
 use core::panic::PanicInfo;
 use core::ptr::NonNull;
@@ -26,6 +40,11 @@ pub enum Error {
     NoMem,
     Overflow,
     Invalid,
+    NotFound,
+    Exists,
+    NotDir,
+    IsDir,
+    NotEmpty,
 }
 
 pub type Result<T> = core::result::Result<T, Error>;
@@ -60,6 +79,7 @@ const MAX_FILES: usize = 128;
 const FILE_CHUNKS: usize = 8;
 const DATA_CHUNKS: usize = 64;
 
+#[derive(Clone, Copy)]
 struct KernelSource;
 
 impl chunked::ChunkSource for KernelSource {
@@ -146,11 +166,211 @@ fn next_block() -> u64 {
     }
 }
 
+// ---------------- namespace ----------------
+
+// Chunk budgets are compile-time caps: exceeding one is an explicit
+// allocation error, never a silent stop. The C shim's chunk registry is the
+// hard ceiling shared by every store (RUSTFS_CHUNKS_MAX).
+const NS_NODE_CHUNKS: usize = 2048;
+const NS_TABLE_CHUNKS: usize = 1024;
+const NS_NAME_CHUNKS: usize = 512;
+
+type Ns = namespace_kernel::KernelNamespace<
+    KernelSource,
+    NS_NODE_CHUNKS,
+    NS_TABLE_CHUNKS,
+    NS_NAME_CHUNKS,
+>;
+
+static mut NAMESPACE: Option<Ns> = None;
+
+fn ns() -> Option<&'static mut Ns> {
+    unsafe { (*core::ptr::addr_of_mut!(NAMESPACE)).as_mut() }
+}
+
+fn errno(e: Error) -> i64 {
+    match e {
+        Error::NoMem => -12,
+        Error::Overflow => -75,
+        Error::Invalid => -22,
+        Error::NotFound => -2,
+        Error::Exists => -17,
+        Error::NotDir => -20,
+        Error::IsDir => -21,
+        Error::NotEmpty => -39,
+    }
+}
+
+fn kind_code(k: namespace::Kind) -> u32 {
+    match k {
+        namespace::Kind::Dir => 0,
+        namespace::Kind::File => 1,
+        namespace::Kind::Symlink => 2,
+    }
+}
+
+/// Borrow a dentry name for the duration of the call. The VFS owns it.
+unsafe fn name_at<'a>(p: *const u8, len: usize) -> &'a [u8] {
+    if p.is_null() || len == 0 || len > namespace::MAX_NAME {
+        return &[];
+    }
+    core::slice::from_raw_parts(p, len)
+}
+
+#[no_mangle]
+pub extern "C" fn rustfs_ns_init() -> bool {
+    match Ns::new(KernelSource) {
+        Ok(n) => {
+            unsafe { NAMESPACE = Some(n) };
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn rustfs_ns_root() -> u64 {
+    namespace::ROOT
+}
+
+#[no_mangle]
+pub extern "C" fn rustfs_ns_lookup(parent: u64, name: *const u8, len: usize) -> u64 {
+    let Some(ns) = ns() else { return 0 };
+    match ns.lookup(parent, unsafe { name_at(name, len) }) {
+        Ok(Some(ino)) => ino,
+        _ => 0,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn rustfs_ns_create(parent: u64, name: *const u8, len: usize, dir: bool) -> i64 {
+    let Some(ns) = ns() else { return -5 };
+    let name = unsafe { name_at(name, len) };
+    let r = if dir {
+        ns.mkdir(parent, name)
+    } else {
+        ns.create(parent, name, namespace::Kind::File)
+    };
+    match r {
+        Ok(ino) => ino as i64,
+        Err(e) => errno(e),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn rustfs_ns_unlink(parent: u64, name: *const u8, len: usize, dir: bool) -> i64 {
+    let Some(ns) = ns() else { return -5 };
+    let name = unsafe { name_at(name, len) };
+    let r = if dir {
+        ns.rmdir(parent, name)
+    } else {
+        ns.unlink(parent, name)
+    };
+    match r {
+        Ok(()) => 0,
+        Err(e) => errno(e),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn rustfs_ns_stat(ino: u64, kind: *mut u32, nlink: *mut u32, size: *mut u64) -> i64 {
+    let Some(ns) = ns() else { return -5 };
+    match ns.stat(ino) {
+        Some(st) => {
+            unsafe {
+                if let Some(v) = kind.as_mut() {
+                    *v = kind_code(st.kind);
+                }
+                if let Some(v) = nlink.as_mut() {
+                    *v = st.nlink;
+                }
+                if let Some(v) = size.as_mut() {
+                    *v = st.size;
+                }
+            }
+            0
+        }
+        None => -2,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn rustfs_ns_set_size(ino: u64, size: u64) -> i64 {
+    let Some(ns) = ns() else { return -5 };
+    match ns.set_size(ino, size) {
+        Ok(()) => 0,
+        Err(e) => errno(e),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn rustfs_ns_open(ino: u64) -> i64 {
+    let Some(ns) = ns() else { return -5 };
+    match ns.open(ino) {
+        Ok(()) => 0,
+        Err(e) => errno(e),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn rustfs_ns_close(ino: u64) -> i64 {
+    let Some(ns) = ns() else { return -5 };
+    match ns.close(ino) {
+        Ok(()) => 0,
+        Err(e) => errno(e),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn rustfs_ns_set_aux(ino: u64, aux: u64) -> i64 {
+    let Some(ns) = ns() else { return -5 };
+    match ns.set_aux(ino, aux) {
+        Ok(()) => 0,
+        Err(e) => errno(e),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn rustfs_ns_aux(ino: u64) -> u64 {
+    let Some(ns) = ns() else { return 0 };
+    ns.aux(ino).unwrap_or(0)
+}
+
+pub type EmitFn =
+    extern "C" fn(*mut core::ffi::c_void, u64, u64, u32, *const u8, usize) -> bool;
+
+#[no_mangle]
+pub extern "C" fn rustfs_ns_readdir(ino: u64, ctx: *mut core::ffi::c_void, emit: EmitFn) -> i64 {
+    let Some(ns) = ns() else { return -5 };
+    let nsr: &Ns = ns;
+    let mut buf = [0u8; 255];
+    let r = nsr.readdir_ranges(ino, |slot, child, kind, range| {
+        if !nsr.name(range, &mut buf) {
+            return false;
+        }
+        emit(
+            ctx,
+            slot as u64,
+            child,
+            kind_code(kind),
+            buf.as_ptr(),
+            range.len as usize,
+        )
+    });
+    match r {
+        Ok(()) => 0,
+        Err(e) => errno(e),
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn rustfs_init(mem_blocks: u64) -> bool {
     unsafe {
         FILES = Some(pool::Pool::new());
         STORE = None;
+    }
+    if !rustfs_ns_init() {
+        return false;
     }
     if mem_blocks == 0 {
         // Minimal configuration: no Rust-side cache.
@@ -176,6 +396,7 @@ pub extern "C" fn rustfs_exit() {
             f.release(&mut KernelSource);
         }
         FILES = None;
+        NAMESPACE = None;
     }
 }
 

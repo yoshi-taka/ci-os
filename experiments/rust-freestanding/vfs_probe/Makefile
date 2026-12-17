@@ -11,7 +11,8 @@ endif
 # -Z plt=yes makes Rust -> C calls use direct PLT32 relocations, which the
 # module loader supports (the default fno-plt form emits GOTPCREL). It is a
 # nightly flag reached through RUSTC_BOOTSTRAP=1 in the recipe.
-RUSTFLAGS := --edition 2021 --target $(RUST_TARGET) \
+# kernel_build hides the Vec-backed engine stores: this module has no alloc.
+RUSTFLAGS := --edition 2021 --target $(RUST_TARGET) --cfg kernel_build \
 	-C panic=abort -C opt-level=2 -C codegen-units=1 -C debug-assertions=off \
 	-Z plt=yes --crate-type lib --emit=obj
 

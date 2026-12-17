@@ -62,6 +62,15 @@ run_mode() {
 	}
 
 	echo "keep-a" > "$MNT/a" || fail "$label write a"
+	mkdir "$MNT/sub" || fail "$label mkdir"
+	echo nested > "$MNT/sub/f" || fail "$label write nested"
+	[ "$(cat "$MNT/sub/f")" = nested ] || fail "$label read nested"
+	ls "$MNT" > /dev/null || fail "$label readdir"
+	# Drop dentries and inodes: names and inode metadata must come back from
+	# the Rust namespace, not from the VFS cache.
+	echo 3 > /proc/sys/vm/drop_caches || fail "$label drop caches"
+	[ "$(cat "$MNT/a")" = "keep-a" ] || fail "$label a after drop"
+	[ "$(cat "$MNT/sub/f")" = nested ] || fail "$label nested after drop"
 	dd if=/dev/urandom of=/tmp/rustfs-big bs=4096 count=256 status=none
 	t0=$(date +%s%N)
 	cp /tmp/rustfs-big "$MNT/huge" || fail "$label write huge"
@@ -74,7 +83,8 @@ run_mode() {
 	[ "$(cat "$MNT/a")" = "keep-a" ] || fail "$label cross-file isolation"
 	printf '%s,%d,%d\n' "$label" "$w" "$r" >> "$CSV"
 	rm -f /tmp/rustfs-big
-	rm "$MNT/a" "$MNT/huge" || fail "$label unlink"
+	rm "$MNT/a" "$MNT/huge" "$MNT/sub/f" || fail "$label unlink"
+	rmdir "$MNT/sub" || fail "$label rmdir"
 	umount "$MNT" || fail "$label umount"
 	rmmod rustfs_probe || fail "$label rmmod"
 	rm -f "$RIMG"
