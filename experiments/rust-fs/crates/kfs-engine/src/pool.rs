@@ -63,7 +63,7 @@ impl<T: 'static, const MAX_CHUNKS: usize> Pool<T, MAX_CHUNKS> {
     pub fn release<S: ChunkSource<T>>(&mut self, src: &mut S) {
         for c in self.chunks.iter_mut() {
             if let Some(chunk) = c.take() {
-                let bytes = chunk.len() * core::mem::size_of::<Slot<T>>();
+                let bytes = core::mem::size_of_val(chunk);
                 if let Some(p) = NonNull::new(chunk.as_mut_ptr().cast()) {
                     src.free(p, bytes);
                 }
