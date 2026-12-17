@@ -204,8 +204,16 @@ static int rustfs_rmdir(struct inode *dir, struct dentry *dentry)
 	return simple_rmdir(dir, dentry);
 }
 
+static struct dentry *rustfs_lookup(struct inode *dir, struct dentry *dentry,
+				   unsigned int flags)
+{
+	if (dentry->d_name.len > 255)
+		return ERR_PTR(-ENAMETOOLONG);
+	return d_splice_alias(NULL, dentry);
+}
+
 static const struct inode_operations rustfs_dir_inode_operations = {
-	.lookup = simple_lookup,
+	.lookup = rustfs_lookup,
 	.create = rustfs_create,
 	.mkdir = rustfs_mkdir,
 	.unlink = rustfs_unlink,
