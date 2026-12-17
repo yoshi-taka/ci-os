@@ -396,17 +396,13 @@ mod tests {
     use std::vec::Vec;
 
     /// Leaked 4 KiB chunks; the arena lives for the test process.
-    struct LeakSource {
-        keep: Vec<&'static mut [u64]>,
-    }
+    struct LeakSource;
 
     impl ChunkSource for LeakSource {
         fn chunk(&mut self, bytes: usize) -> Option<core::ptr::NonNull<u8>> {
             assert_eq!(bytes, crate::chunked::CHUNK_BYTES);
             let b: &'static mut [u64] = Box::leak(Box::new([0u64; 512]));
-            let p = core::ptr::NonNull::new(b.as_mut_ptr().cast())?;
-            self.keep.push(b);
-            Some(p)
+            core::ptr::NonNull::new(b.as_mut_ptr().cast())
         }
     }
 
@@ -418,8 +414,7 @@ mod tests {
 
     #[test]
     fn buddy_blocks_never_overlap_across_split_merge_and_reuse() {
-        let mut mem =
-            ChunkedVec::<LeakSource, Child, 64>::new(LeakSource { keep: Vec::new() });
+        let mut mem = ChunkedVec::<LeakSource, Child, 64>::new(LeakSource);
         let mut b = Buddy::new();
         let mut live: Vec<(u8, usize)> = Vec::new();
         let mut tokens: Vec<u64> = Vec::new();
