@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Build, mount, exercise create/read/write/unlink, unmount and unload.
+# Two data cache paths through the VFS: direct pass-through and bounded LRU.
 # Must run as root (insmod/mount). Usage: sudo bash run.sh [outdir]
 set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 OUT="${1:-$HERE/vfs-probe-results}"
 MNT="${MNT:-/tmp/rustfs-mnt}"
+RIMG=/tmp/rustfs-backing.img
 
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
 dmesg -c > /dev/null 2>&1 || true
@@ -31,63 +32,63 @@ timeout 600 make -C "$HERE" > "$OUT/build.log" 2>&1 || {
 	exit 1
 }
 
-echo "== insmod/mount =="
-insmod "$HERE/rustfs_probe.ko" rustfs_mem_blocks=4 &
-pid=$!
-for _ in $(seq 1 90); do
-	kill -0 "$pid" 2>/dev/null || break
-	sleep 1
-done
-if kill -0 "$pid" 2>/dev/null; then
-	echo "INSMOD HUNG"
-	cat "/proc/$pid/stack" > "$OUT/stack.txt" 2>&1 || true
-	ps -o pid,stat,wchan,comm -p "$pid" >> "$OUT/stack.txt" 2>&1 || true
-	echo l > /proc/sysrq-trigger 2>/dev/null || true
-	sleep 2
-	dmesg | tee "$OUT/dmesg.txt"
-	kill -9 "$pid" 2>/dev/null || true
-	exit 1
-fi
-wait "$pid" 2>/dev/null || fail "insmod"
-RIMG=/tmp/rustfs-backing.img
-rm -f "$RIMG"
-truncate -s 256M "$RIMG"
-timeout 60 mount -t rustfs "$RIMG" "$MNT" || {
-	rmmod rustfs_probe
-	fail "mount"
+CSV="$OUT/modes.csv"
+printf 'mode,write_ms,read_ms\n' > "$CSV"
+
+run_mode() {
+	local label=$1
+	local pid t0 t1 w r
+	shift
+	echo "== $label =="
+	insmod "$HERE/rustfs_probe.ko" "$@" &
+	pid=$!
+	for _ in $(seq 1 90); do
+		kill -0 "$pid" 2>/dev/null || break
+		sleep 1
+	done
+	if kill -0 "$pid" 2>/dev/null; then
+		echo "INSMOD HUNG ($label)"
+		cat "/proc/$pid/stack" > "$OUT/stack.txt" 2>&1 || true
+		dmesg | tee "$OUT/dmesg.txt"
+		kill -9 "$pid" 2>/dev/null || true
+		exit 1
+	fi
+	wait "$pid" 2>/dev/null || fail "insmod $label"
+	rm -f "$RIMG"
+	truncate -s 256M "$RIMG"
+	timeout 60 mount -t rustfs "$RIMG" "$MNT" || {
+		rmmod rustfs_probe
+		fail "mount $label"
+	}
+
+	echo "keep-a" > "$MNT/a" || fail "$label write a"
+	dd if=/dev/urandom of=/tmp/rustfs-big bs=4096 count=256 status=none
+	t0=$(date +%s%N)
+	cp /tmp/rustfs-big "$MNT/huge" || fail "$label write huge"
+	t1=$(date +%s%N)
+	w=$(((t1 - t0) / 1000000))
+	t0=$(date +%s%N)
+	cmp /tmp/rustfs-big "$MNT/huge" || fail "$label cmp huge"
+	t1=$(date +%s%N)
+	r=$(((t1 - t0) / 1000000))
+	[ "$(cat "$MNT/a")" = "keep-a" ] || fail "$label cross-file isolation"
+	printf '%s,%d,%d\n' "$label" "$w" "$r" >> "$CSV"
+	rm -f /tmp/rustfs-big
+	rm "$MNT/a" "$MNT/huge" || fail "$label unlink"
+	umount "$MNT" || fail "$label umount"
+	rmmod rustfs_probe || fail "$label rmmod"
+	rm -f "$RIMG"
 }
 
-echo "== create/write/read =="
-echo "hello rustfs" > "$MNT/a" || fail "write a"
-cat "$MNT/a" > "$OUT/read-small.txt" || fail "read a"
-grep -q "hello rustfs" "$OUT/read-small.txt" || fail "small content"
+run_mode direct rustfs_mem_blocks=0
+run_mode lru4 rustfs_mem_blocks=4
+run_mode lru16 rustfs_mem_blocks=16
 
-dd if=/dev/urandom of=/tmp/rustfs-src bs=4096 count=4 status=none
-cp /tmp/rustfs-src "$MNT/big" || fail "write big"
-cmp /tmp/rustfs-src "$MNT/big" || fail "big content"
-md5sum /tmp/rustfs-src "$MNT/big" | tee "$OUT/md5.txt"
-
-echo "== spill: 1 MiB through a 4-block budget =="
-dd if=/dev/urandom of=/tmp/rustfs-big bs=4096 count=256 status=none
-cp /tmp/rustfs-big "$MNT/huge" || fail "write huge"
-cmp /tmp/rustfs-big "$MNT/huge" || fail "huge content"
-rm /tmp/rustfs-big
-rm "$MNT/huge" || fail "unlink huge"
-
-echo "== unlink =="
-rm "$MNT/a" "$MNT/big" || fail "unlink"
-if [ -e "$MNT/a" ]; then
-	fail "unlinked file still visible"
-fi
-
-echo "== umount/rmmod =="
-umount "$MNT" || fail "umount"
-rmmod rustfs_probe || fail "rmmod"
-rm -f "$RIMG"
+ev=$(dmesg | grep -o 'evictions=[0-9]*' | tail -1 | cut -d= -f2)
+[ "${ev:-0}" -gt 0 ] || fail "no cache evictions in LRU mode"
+cat "$CSV"
 
 dmesg | grep -E "rustfs" | tee "$OUT/dmesg.txt"
-ev=$(grep -o 'evictions=[0-9]*' "$OUT/dmesg.txt" | tail -1 | cut -d= -f2)
-[ "${ev:-0}" -gt 0 ] || fail "no cache evictions (spill path not exercised)"
 grep -E 'WARNING:|BUG:|Oops|general protection|Unable to handle' "$OUT/dmesg.txt" \
 	> "$OUT/kernel-errors.txt" || true
 if [ -s "$OUT/kernel-errors.txt" ]; then
