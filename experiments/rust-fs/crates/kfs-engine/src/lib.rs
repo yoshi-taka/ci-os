@@ -26,12 +26,14 @@ pub enum Error {
 
 pub type Result<T> = core::result::Result<T, Error>;
 
+pub mod block;
 pub mod extent;
 pub mod extent_vec;
 pub mod log;
 pub mod namespace;
 pub mod pool;
 
+pub use block::{Backing, BlockStore};
 pub use extent::{Extent, ExtentMap, Segment};
 pub use log::{Rec, RecKind, Super};
 pub use namespace::{Ino, Kind, Namespace, Stat};
