@@ -159,3 +159,17 @@ fn freed_dir_ino_is_rejected() {
     assert_eq!(n.create(d, b"x", Kind::File), Err(Error::NotFound));
     assert_eq!(n.mkdir(d, b"y"), Err(Error::NotFound));
 }
+
+#[test]
+fn dead_open_dir_rejects_new_entries() {
+    let mut n = ns();
+    let d = n.mkdir(ROOT, b"d").unwrap();
+    let f = n.create(ROOT, b"f", Kind::File).unwrap();
+    n.open(d).unwrap();
+    n.rmdir(ROOT, b"d").unwrap();
+    // Still observable through the open, but no longer part of the tree.
+    assert!(n.stat(d).is_some());
+    assert_eq!(n.create(d, b"x", Kind::File), Err(Error::NotFound));
+    assert_eq!(n.link(f, d, b"y"), Err(Error::NotFound));
+    n.close(d).unwrap();
+}

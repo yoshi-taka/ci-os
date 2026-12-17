@@ -902,6 +902,57 @@ run 間のばらつきは 20–30% 程度。
   growable hash を使う Rust エンジン設計の根拠になる。
 - ext4 は未計測（時間のため）。
 
+### 10.29 create 非線形劣化の変数分離（kfs カウンタ、x86_64、2026-12-18 `[M]`）
+
+`scale.sh` に kfs のカウンタ・スナップショット（`stats_dump` 読み出し＋フェーズごとの dmesg 保存）を追加し、
+専用の `scale.yml` を `N_LIST="10000 100000" REPS=3 FS_LIST=kfs MEM_LIMIT=1G` で 2 回 dispatch した。
+1 回目は `DIRS=100` 固定、2 回目は `DENSITY=100`（1 ディレクトリ 100 ファイル）固定。
+カウンタは mount ごとに単調で、create / read / remove の各フェーズ後に取得した。以下は rep1 の create 終了時。
+
+| 条件 | n | files/dir | node_find | node_probe | child_find | child_scan | scan/file | alloc node/child/extent | kw_calls | kw_bytes |
+|---|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|
+| dirs=100 | 10k | 100 | 10,101 | 10,101 | 20,200 | 999,900 | 100 | 10,100 / 10,100 / 10,000 | 29 | 1.9 MB |
+| dirs=100 | 100k | 1000 | 100,101 | 100,101 | 200,200 | 99,909,900 | 999 | 100,100 / 100,100 / 100,000 | 293 | 19.2 MB |
+| density=100 | 10k | 100 | 10,101 | 10,101 | 20,200 | 999,900 | 100 | 10,100 / 10,100 / 10,000 | 29 | 1.9 MB |
+| density=100 | 100k | 100 | 101,001 | 101,001 | 202,000 | 10,899,000 | 109 | 101,000 / 101,000 / 100,000 | 294 | 19.2 MB |
+
+create 時間（3 rep、CSV）: dirs=100 は 10k 57–59 ms / 100k 2,085–2,136 ms。
+density=100 は 10k 98–100 ms / 100k 1,029–1,062 ms（別 run のため絶対値は比較しない）。
+
+**結論（変数の分離）**
+- **1 ディレクトリあたりのファイル数**が唯一の非線形要因。`child_scan/file` は files/dir に比例し
+  （100 → 100、1000 → 999）、密度固定なら 100 前後で横ばい。create の子エントリ線形リスト走査が
+  そのまま O(n²/dirs) になる。§10.28 の結論をカウンタで直接確認した。
+- **総ファイル数**だけでは劣化しない（密度固定で per-file 一定）。
+- **名前空間の探索回数**は node_find = 1/file、node_probe = 1/find。create 中は新規 inode が
+  ハッシュ鎖の先頭にあり、親 inode は inode cache から取るため、固定 4096 バケットの inode ハッシュは
+  create には寄与しない。ただし icache miss 時は鎖を歩くので、10M read の 34× 悪化の候補としては残る
+  （寄与の配分は 10M で要プロファイル）。
+- **メモリ確保回数**は node/child/extent 各 1/file で完全に線形。
+- **backing file への書き込み回数**も線形: kw_bytes は約 190 B/file、kw_calls はバッファ 64 KiB あたり 1 回。
+- remove も同じ子リスト走査を行う（100k/dirs=100 で child_scan はさらに 100M）。
+
+### 10.30 Rust namespace engine のスケーリング（ユーザ空間、macOS aarch64、2026-12-18 `[M]`）
+
+`cargo test --release -p kfs-engine --test namespace_scale -- --ignored` と
+`... -p kfs-engine-kernel --test namespace_scale_kernel ...`。1M ファイル、create のみ、各 run の後に
+全エントリ数とサンプル lookup を検証。単位 µs/file。
+
+| ストレージ | dirs=100 | dirs=10,000 | dirs=100,000 |
+|---|---:|---:|---:|
+| `VecTables`（dir ごとに別 `Vec`） | 0.214 | 0.828 | 2.584 |
+| chunk arena（`KernelNamespace`、連続 `ChunkedVec` + buddy） | 0.300 | 0.305 | **0.165** |
+
+- `lookup/file` は全条件で 1.00、`probe/file` は 1.5–2.0 で横ばい。アルゴリズムは O(1)/op。
+- `VecTables` の劣化はテーブル探索ではなく、10 万個の小さなヒープ確保が散在することによる
+  局所性・TLB のコスト。連続アリーナに置くと 10 万 dirs で 15 倍改善する。これが「単純な移植」に
+  しない根拠で、L2 局所性の目標に直接対応する。
+- 参考（`VecTables`）: 10M ファイルで dirs=100 は 0.383、dirs=100,000 では 7.655 µs/file。
+  後者はスロット再利用時のメモリ配置が散らばるためで、同じ 10M でも dir 数で 20 倍差。
+- macOS の絶対値は Linux runner と比較しない。同一 run 内の比と、dirs 間の傾向だけを読む。
+- `slots/file` は load factor 0.75 以下で 1.6–2.6。ノードは Pool、名前は NameArena で、
+  10M ファイル時のノード数上限はコンパイル時チャンク数で明示的に制限される（超過は NoMem）。
+
 ## 11. 結果の解釈ルール
 
 - 差が IQR より小さいものは「差なし」と判定する。
