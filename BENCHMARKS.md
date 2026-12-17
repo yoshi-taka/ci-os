@@ -804,6 +804,20 @@ kfs は `buf_kb=64` 既定。
 - kfs の rep1 destroy は 92 ms（初回効果）。rep2 以降は 8–11 ms。
 - ライフサイクル全体では rustfs < kfs < ext4。
 
+### 10.26 データキャッシュ経路の比較（x86_64、2026-12-17 `[M]`）
+
+`experiments/rust-freestanding/vfs_probe/run.sh`: 1 MiB ファイルを VFS 経由で write → `cmp` read。単位 ms（1 run）。
+
+| mode | write | read | 構成 |
+|---|---:|---:|---|
+| direct | 5 | 5 | Rust 側キャッシュなし。backing file の kernel page cache のみ |
+| lru4 | 5 | 3 | `BlockStore` 4 ブロック（≈16 KiB 常駐） |
+| lru16 | 4 | 3 | 16 ブロック（≈64 KiB 常駐） |
+
+- 最小構成（direct）は独自キャッシュ・独自メモリ管理なしで動作する。
+- lru4 の統計: reloads=520、evictions=516、writeback=260、written≈1.06 MB、read≈2.11 MB。
+- この 1 run では LRU の read が 5→3 ms、write は同等。差は小さく、**1 run では LRU の必要性も page cache の優劣も結論できない**。反復が必要。
+
 ## 11. 結果の解釈ルール
 
 - 差が IQR より小さいものは「差なし」と判定する。
