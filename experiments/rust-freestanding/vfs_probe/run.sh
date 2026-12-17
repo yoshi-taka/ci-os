@@ -81,7 +81,7 @@ run_mode() {
 	stamp "== $label: drop caches =="
 	echo 3 > /proc/sys/vm/drop_caches || fail "$label drop caches"
 	[ "$(cat "$MNT/a")" = "keep-a" ] || fail "$label a after drop"
-	[ "$(cat "$MNT/sub/f")" = nested ] || fail "$label nested after drop"
+	[ "$(cat "$MNT/sub/g")" = nested ] || fail "$label nested after drop"
 	stamp "== $label: big file =="
 	dd if=/dev/urandom of=/tmp/rustfs-big bs=4096 count=256 status=none
 	t0=$(date +%s%N)
