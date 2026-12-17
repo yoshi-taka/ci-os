@@ -23,7 +23,7 @@ extern bool rustfs_init(u64 mem_blocks);
 extern void rustfs_exit(void);
 extern void rustfs_stats(void);
 extern u32 rustfs_new_file(void);
-extern void rustfs_drop_file(u32 h);
+extern void rustfs_drop_file(u32 h, u64 size);
 extern ssize_t rustfs_read(u32 h, u8 *buf, size_t n, u64 pos);
 extern ssize_t rustfs_write(u32 h, const u8 *buf, size_t n, u64 pos);
 
@@ -131,7 +131,8 @@ void kfs_chunk_free(void *p, size_t bytes)
 }
 
 void kfs_report_extents(u64 files, u64 extents, u64 spilled, u64 arena_used,
-			u64 arena_live, const u64 *hist, u32 n)
+			u64 arena_live, const u64 *hist, u32 n,
+			const u64 *size_hist, u32 sn)
 {
 	char buf[160];
 	u32 i;
@@ -147,6 +148,10 @@ void kfs_report_extents(u64 files, u64 extents, u64 spilled, u64 arena_used,
 	}
 	pr_info("rustfs: extent histogram (per file, last bucket = %u+): %s\n",
 		n - 1, buf);
+	if (sn >= 8)
+		pr_info("rustfs: size histogram <4K:%llu <64K:%llu <1M:%llu <16M:%llu <256M:%llu <4G:%llu <64G:%llu 64G+:%llu\n",
+			size_hist[0], size_hist[1], size_hist[2], size_hist[3],
+			size_hist[4], size_hist[5], size_hist[6], size_hist[7]);
 }
 
 /* ---------------- file data path ---------------- */
@@ -311,7 +316,7 @@ static void rustfs_evict_inode(struct inode *inode)
 	/* A still-linked file keeps its data; aux reattaches it on re-iget. */
 	if (S_ISREG(inode->i_mode) && inode->i_nlink == 0 && inode->i_private) {
 		t0 = ktime_get_ns();
-		rustfs_drop_file((u32)(unsigned long)inode->i_private);
+		rustfs_drop_file((u32)(unsigned long)inode->i_private, (u64)i_size_read(inode));
 		inode->i_private = NULL;
 		t_drop_ns += ktime_get_ns() - t0;
 	}
@@ -366,13 +371,13 @@ static int rustfs_create(struct mnt_idmap *idmap, struct inode *dir,
 	/* aux = fh + 1: 0 means "no data handle". */
 	err = rustfs_ns_set_aux(ino, (u64)fh + 1);
 	if (err) {
-		rustfs_drop_file(fh);
+		rustfs_drop_file(fh, 0);
 		rustfs_ns_unlink(dir->i_ino, name, len, false);
 		return (int)err;
 	}
 	inode = rustfs_iget(dir->i_sb, ino);
 	if (IS_ERR(inode)) {
-		rustfs_drop_file(fh);
+		rustfs_drop_file(fh, 0);
 		rustfs_ns_unlink(dir->i_ino, name, len, false);
 		return PTR_ERR(inode);
 	}

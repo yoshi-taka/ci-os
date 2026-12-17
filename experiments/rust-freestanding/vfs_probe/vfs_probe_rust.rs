@@ -80,6 +80,8 @@ extern "C" {
         arena_live: u64,
         hist: *const u64,
         n: u32,
+        size_hist: *const u64,
+        sn: u32,
     );
 }
 
@@ -415,6 +417,17 @@ static mut EXT_TOTAL: u64 = 0;
 static mut EXT_SPILLED: u64 = 0;
 const EXT_HIST_N: usize = 16;
 static mut EXT_HIST: [u64; EXT_HIST_N] = [0; EXT_HIST_N];
+const SIZE_HIST_N: usize = 8;
+static mut SIZE_HIST: [u64; SIZE_HIST_N] = [0; SIZE_HIST_N];
+
+/// Power-of-four size buckets starting at 4 KiB.
+fn size_bucket(size: u64) -> usize {
+    if size < 4096 {
+        0
+    } else {
+        (1 + ((size.ilog2() as usize - 12) / 4)).min(SIZE_HIST_N - 1)
+    }
+}
 
 fn files() -> Option<&'static mut FileVec> {
     unsafe { (*core::ptr::addr_of_mut!(FILES)).as_mut() }
@@ -686,6 +699,8 @@ pub extern "C" fn rustfs_exit() {
             live,
             core::ptr::addr_of!(EXT_HIST) as *const u64,
             EXT_HIST_N as u32,
+            core::ptr::addr_of!(SIZE_HIST) as *const u64,
+            SIZE_HIST_N as u32,
         );
         STORE = None;
         FILES = None;
@@ -734,7 +749,7 @@ pub extern "C" fn rustfs_new_file() -> u32 {
 }
 
 #[no_mangle]
-pub extern "C" fn rustfs_drop_file(h: u32) {
+pub extern "C" fn rustfs_drop_file(h: u32, size: u64) {
     let Some(files) = files() else { return };
     let Some(fd) = files.get_mut(h as usize) else {
         return;
@@ -749,6 +764,7 @@ pub extern "C" fn rustfs_drop_file(h: u32) {
         if peak as usize > INLINE_EXTENTS {
             EXT_SPILLED += 1;
         }
+        SIZE_HIST[size_bucket(size)] += 1;
     }
     if let Some(f) = file_free() {
         let _ = f.push(h);
