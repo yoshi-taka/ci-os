@@ -32,6 +32,7 @@ extern u64 rustfs_ns_root(void);
 extern u64 rustfs_ns_lookup(u64 parent, const u8 *name, size_t len);
 extern s64 rustfs_ns_create(u64 parent, const u8 *name, size_t len, bool dir);
 extern s64 rustfs_ns_unlink(u64 parent, const u8 *name, size_t len, bool dir);
+extern s64 rustfs_ns_rename(u64 op, const u8 *on, size_t ol, u64 np, const u8 *nn, size_t nl);
 extern s64 rustfs_ns_stat(u64 ino, u32 *kind, u32 *nlink, u64 *size);
 extern s64 rustfs_ns_set_size(u64 ino, u64 size);
 extern s64 rustfs_ns_open(u64 ino);
@@ -65,6 +66,19 @@ ssize_t kfs_backing_read(u64 off, void *buf, size_t len);
 void kfs_report(u64 reloads, u64 evictions, u64 writeback, u64 written, u64 read);
 
 static struct file *rustfs_backing;
+
+/* Serializes the Rust engine/store; see the Guard in vfs_probe_rust.rs. */
+static DEFINE_MUTEX(rustfs_engine_lock);
+
+void kfs_lock(void)
+{
+	mutex_lock(&rustfs_engine_lock);
+}
+
+void kfs_unlock(void)
+{
+	mutex_unlock(&rustfs_engine_lock);
+}
 
 /* Remove-path attribution (one run at 1M showed 158 s of kernel CPU). */
 static u64 t_unlink_ns, t_vfs_unlink_ns, t_trunc_ns, t_drop_ns, t_close_ns;
@@ -430,6 +444,42 @@ static int rustfs_unlink(struct inode *dir, struct dentry *dentry)
 	return 0;
 }
 
+static int rustfs_rename(struct mnt_idmap *idmap, struct inode *old_dir,
+			 struct dentry *old_dentry, struct inode *new_dir,
+			 struct dentry *new_dentry, unsigned int flags)
+{
+	struct inode *moved = d_inode(old_dentry);
+	struct inode *target = d_inode(new_dentry);
+	bool moved_is_dir = S_ISDIR(moved->i_mode);
+	s64 err;
+
+	(void)idmap;
+	if (flags & ~(unsigned int)RENAME_NOREPLACE)
+		return -EINVAL;
+	if (target && (flags & RENAME_NOREPLACE))
+		return -EEXIST;
+	err = rustfs_ns_rename(old_dir->i_ino,
+			       (const u8 *)old_dentry->d_name.name,
+			       old_dentry->d_name.len, new_dir->i_ino,
+			       (const u8 *)new_dentry->d_name.name,
+			       new_dentry->d_name.len);
+	if (err)
+		return (int)err;
+	/* Mirror the reference implementation's VFS link bookkeeping. */
+	if (target) {
+		drop_nlink(target);
+		if (moved_is_dir) {
+			drop_nlink(target);
+			drop_nlink(old_dir);
+		}
+	} else if (moved_is_dir) {
+		drop_nlink(old_dir);
+		inc_nlink(new_dir);
+	}
+	simple_rename_timestamp(old_dir, old_dentry, new_dir, new_dentry);
+	return 0;
+}
+
 static int rustfs_rmdir(struct inode *dir, struct dentry *dentry)
 {
 	s64 err = rustfs_ns_unlink(dir->i_ino,
@@ -489,6 +539,7 @@ static const struct inode_operations rustfs_dir_inode_operations = {
 	.mkdir = rustfs_mkdir,
 	.unlink = rustfs_unlink,
 	.rmdir = rustfs_rmdir,
+	.rename = rustfs_rename,
 	.setattr = simple_setattr,
 };
 

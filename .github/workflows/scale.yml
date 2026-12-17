@@ -32,6 +32,12 @@ on:
       lifecycle:
         description: "also run the lifecycle comparison (1/0)"
         default: "0"
+      workloads:
+        description: "also run real workloads per filesystem (1/0)"
+        default: "0"
+      workload_mode:
+        description: "workloads.sh mode (git, npm, cargo, tar, churn, ...)"
+        default: "git"
 
 permissions:
   contents: read
@@ -124,5 +130,53 @@ jobs:
         with:
           name: lifecycle
           path: lifecycle/
+          retention-days: 30
+          if-no-files-found: warn
+
+  workloads:
+    name: workloads
+    if: ${{ github.event.inputs.workloads == '1' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+
+      - name: install headers and tools
+        run: |
+          sudo timeout 300 apt-get update -qq || true
+          sudo timeout 300 apt-get install -y -qq build-essential time git python3 || true
+          sudo timeout 300 apt-get install -y -qq "linux-headers-$(uname -r)" || true
+
+      - name: build
+        run: |
+          make -C experiments/kfs
+          make -C experiments/rust-freestanding/vfs_probe
+
+      - name: run workloads on each filesystem
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            MEM_LIMIT="${{ github.event.inputs.mem_limit || '1G' }}" \
+            IMG_MB="${{ github.event.inputs.img_mb || '4096' }}" \
+            MODE="${{ github.event.inputs.workload_mode || 'git' }}" \
+            FS_LIST="ext4 tmpfs rustfs kfs" \
+            KFS_KO="$PWD/experiments/kfs/kfs.ko" \
+            RUSTFS_KO="$PWD/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" \
+            bash experiments/bench/fs_workloads.sh "fs-workloads"
+          sudo chown -R "$(id -u):$(id -g)" "fs-workloads" || true
+
+      - name: kernel log
+        if: always()
+        run: sudo sh -c 'dmesg > fs-workloads/dmesg-runner.txt' || true
+
+      - name: upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fs-workloads
+          path: fs-workloads/
           retention-days: 30
           if-no-files-found: warn

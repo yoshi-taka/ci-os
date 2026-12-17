@@ -37,6 +37,18 @@ mkdir -p "$OUT" "$MNT"
 
 now_ms() { echo $(( $(date +%s%N) / 1000000 )); }
 
+# Allocated blocks of the filesystem's storage: backing image for disk
+# filesystems, resident pages for tmpfs.
+disk_kb() {
+	local kb
+	case $1 in
+	tmpfs) kb=$(du -sk "$MNT" 2>/dev/null | awk '{print $1}') ;;
+	ext4) kb=$(du -sk "$EXT4_IMG" 2>/dev/null | awk '{print $1}') ;;
+	*) kb=$(du -sk "$IMG" 2>/dev/null | awk '{print $1}') ;;
+	esac
+	echo "${kb:-0}"
+}
+
 mem_now_kb() {
 	if [ -r /sys/fs/cgroup/memory.current ]; then
 		echo $(( $(cat /sys/fs/cgroup/memory.current) / 1024 ))
@@ -68,7 +80,7 @@ sample_peak() { # base stopfile outfile
 cc -O2 -o "$OUT/scale_files" "$HERE/scale_files.c" || exit 1
 
 CSV="$OUT/scale.csv"
-printf 'fs,n,dirs,rep,create_ms,read_ms,remove_ms,peak_delta_kb,cached_kb,slab_kb,sreclaim_kb,shmem_kb\n' > "$CSV"
+printf 'fs,n,dirs,rep,create_ms,read_ms,remove_ms,peak_delta_kb,cached_kb,slab_kb,sreclaim_kb,shmem_kb,disk_create_kb,disk_remove_kb\n' > "$CSV"
 
 # Ask the mounted kfs instance for its counters, then save and clear dmesg.
 # Only kfs has the stats_dump parameter; other filesystems are a no-op.
@@ -126,6 +138,7 @@ run_one() {
 	"$OUT/scale_files" create "$MNT" "$n" "$FILE_BYTES" "$dirs" ||
 		echo "$fs: create failed" >&2
 	t1=$(now_ms)
+	disk_create=$(disk_kb "$fs")
 	kfs_snapshot "$fs" "$OUT" "$n" "$dirs" "$rep" create
 	"$OUT/scale_files" read "$MNT" "$n" 0 "$dirs" ||
 		echo "$fs: read failed" >&2
@@ -134,15 +147,17 @@ run_one() {
 	"$OUT/scale_files" remove "$MNT" "$n" 0 "$dirs" ||
 		echo "$fs: remove failed" >&2
 	t3=$(now_ms)
+	disk_remove=$(disk_kb "$fs")
 	kfs_snapshot "$fs" "$OUT" "$n" "$dirs" "$rep" remove
 	touch "$stop"
 	wait "$sampler"
 	peak=$(cat "$peakfile" 2>/dev/null || echo "$base")
 	read -r c1 s1 sr1 sh1 <<< "$(meminfo_kb)"
 
-	printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' "$fs" "$n" "$dirs" "$rep" \
+	printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' "$fs" "$n" "$dirs" "$rep" \
 		$((t1 - t0)) $((t2 - t1)) $((t3 - t2)) $((peak - base)) \
-		$((c1 - c0)) $((s1 - s0)) $((sr1 - sr0)) $((sh1 - sh0)) >> "$CSV"
+		$((c1 - c0)) $((s1 - s0)) $((sr1 - sr0)) $((sh1 - sh0)) \
+		"$disk_create" "$disk_remove" >> "$CSV"
 	echo "$fs n=$n dirs=$dirs rep=$rep create=$((t1 - t0))ms read=$((t2 - t1))ms remove=$((t3 - t2))ms peak+$((peak - base))KiB"
 
 	umount "$MNT"

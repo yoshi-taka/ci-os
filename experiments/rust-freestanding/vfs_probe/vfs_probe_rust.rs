@@ -72,6 +72,8 @@ extern "C" {
     fn kfs_backing_write(off: u64, buf: *const u8, len: usize) -> isize;
     fn kfs_backing_read(off: u64, buf: *mut u8, len: usize) -> isize;
     fn kfs_report(reloads: u64, evictions: u64, writeback: u64, written: u64, read: u64);
+    fn kfs_lock();
+    fn kfs_unlock();
     fn kfs_report_extents(
         files: u64,
         extents: u64,
@@ -97,6 +99,24 @@ const EXTENT_INDEX: usize = 64;
 const MAX_EXTENT_ORDER: u8 = 20;
 const FILES_INLINE: usize = 8;
 const FILES_INDEX: usize = 32;
+
+/// Serializes engine/store calls. The kernel can enter the VFS concurrently;
+/// this is a correctness lock, not the final design (contention is not yet
+/// measured). It is never held across a VFS wait such as iget_locked().
+struct Guard;
+
+impl Guard {
+    fn new() -> Self {
+        unsafe { kfs_lock() };
+        Guard
+    }
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        unsafe { kfs_unlock() };
+    }
+}
 
 #[derive(Clone, Copy)]
 struct KernelSource;
@@ -528,6 +548,7 @@ pub extern "C" fn rustfs_ns_root() -> u64 {
 
 #[no_mangle]
 pub extern "C" fn rustfs_ns_lookup(parent: u64, name: *const u8, len: usize) -> u64 {
+    let _g = Guard::new();
     let Some(ns) = ns() else { return 0 };
     match ns.lookup(parent, unsafe { name_at(name, len) }) {
         Ok(Some(ino)) => ino,
@@ -537,6 +558,7 @@ pub extern "C" fn rustfs_ns_lookup(parent: u64, name: *const u8, len: usize) -> 
 
 #[no_mangle]
 pub extern "C" fn rustfs_ns_create(parent: u64, name: *const u8, len: usize, dir: bool) -> i64 {
+    let _g = Guard::new();
     let Some(ns) = ns() else { return -5 };
     let name = unsafe { name_at(name, len) };
     let r = if dir {
@@ -552,6 +574,7 @@ pub extern "C" fn rustfs_ns_create(parent: u64, name: *const u8, len: usize, dir
 
 #[no_mangle]
 pub extern "C" fn rustfs_ns_unlink(parent: u64, name: *const u8, len: usize, dir: bool) -> i64 {
+    let _g = Guard::new();
     let Some(ns) = ns() else { return -5 };
     let name = unsafe { name_at(name, len) };
     let r = if dir {
@@ -566,7 +589,27 @@ pub extern "C" fn rustfs_ns_unlink(parent: u64, name: *const u8, len: usize, dir
 }
 
 #[no_mangle]
+pub extern "C" fn rustfs_ns_rename(
+    old_parent: u64,
+    old_name: *const u8,
+    old_len: usize,
+    new_parent: u64,
+    new_name: *const u8,
+    new_len: usize,
+) -> i64 {
+    let _g = Guard::new();
+    let Some(ns) = ns() else { return -5 };
+    let old = unsafe { name_at(old_name, old_len) };
+    let new = unsafe { name_at(new_name, new_len) };
+    match ns.rename(old_parent, old, new_parent, new) {
+        Ok(()) => 0,
+        Err(e) => errno(e),
+    }
+}
+
+#[no_mangle]
 pub extern "C" fn rustfs_ns_stat(ino: u64, kind: *mut u32, nlink: *mut u32, size: *mut u64) -> i64 {
+    let _g = Guard::new();
     let Some(ns) = ns() else { return -5 };
     match ns.stat(ino) {
         Some(st) => {
@@ -589,6 +632,7 @@ pub extern "C" fn rustfs_ns_stat(ino: u64, kind: *mut u32, nlink: *mut u32, size
 
 #[no_mangle]
 pub extern "C" fn rustfs_ns_set_size(ino: u64, size: u64) -> i64 {
+    let _g = Guard::new();
     let Some(ns) = ns() else { return -5 };
     match ns.set_size(ino, size) {
         Ok(()) => 0,
@@ -598,6 +642,7 @@ pub extern "C" fn rustfs_ns_set_size(ino: u64, size: u64) -> i64 {
 
 #[no_mangle]
 pub extern "C" fn rustfs_ns_open(ino: u64) -> i64 {
+    let _g = Guard::new();
     let Some(ns) = ns() else { return -5 };
     match ns.open(ino) {
         Ok(()) => 0,
@@ -607,6 +652,7 @@ pub extern "C" fn rustfs_ns_open(ino: u64) -> i64 {
 
 #[no_mangle]
 pub extern "C" fn rustfs_ns_close(ino: u64) -> i64 {
+    let _g = Guard::new();
     let Some(ns) = ns() else { return -5 };
     match ns.close(ino) {
         Ok(()) => 0,
@@ -616,6 +662,7 @@ pub extern "C" fn rustfs_ns_close(ino: u64) -> i64 {
 
 #[no_mangle]
 pub extern "C" fn rustfs_ns_set_aux(ino: u64, aux: u64) -> i64 {
+    let _g = Guard::new();
     let Some(ns) = ns() else { return -5 };
     match ns.set_aux(ino, aux) {
         Ok(()) => 0,
@@ -625,6 +672,7 @@ pub extern "C" fn rustfs_ns_set_aux(ino: u64, aux: u64) -> i64 {
 
 #[no_mangle]
 pub extern "C" fn rustfs_ns_aux(ino: u64) -> u64 {
+    let _g = Guard::new();
     let Some(ns) = ns() else { return 0 };
     ns.aux(ino).unwrap_or(0)
 }
@@ -634,6 +682,7 @@ pub type EmitFn =
 
 #[no_mangle]
 pub extern "C" fn rustfs_ns_readdir(ino: u64, ctx: *mut core::ffi::c_void, emit: EmitFn) -> i64 {
+    let _g = Guard::new();
     let Some(ns) = ns() else { return -5 };
     let nsr: &Ns = ns;
     let mut buf = [0u8; 255];
@@ -720,6 +769,7 @@ pub extern "C" fn rustfs_stats() {
 
 #[no_mangle]
 pub extern "C" fn rustfs_new_file() -> u32 {
+    let _g = Guard::new();
     let Some(files) = files() else {
         return u32::MAX;
     };
@@ -768,11 +818,13 @@ fn record(h: u32, size: u64) {
 /// Record an evicted regular inode; its data stays while it is still linked.
 #[no_mangle]
 pub extern "C" fn rustfs_record_file(h: u32, size: u64) {
+    let _g = Guard::new();
     record(h, size);
 }
 
 #[no_mangle]
 pub extern "C" fn rustfs_drop_file(h: u32, size: u64) {
+    let _g = Guard::new();
     record(h, size);
     let Some(files) = files() else { return };
     let Some(fd) = files.get_mut(h as usize) else {
@@ -794,6 +846,7 @@ fn fill_zeros(buf: *mut u8, from: usize, len: usize) {
 
 #[no_mangle]
 pub extern "C" fn rustfs_read(h: u32, buf: *mut u8, n: usize, pos: u64) -> isize {
+    let _g = Guard::new();
     if buf.is_null() {
         return -22;
     }
@@ -852,6 +905,7 @@ pub extern "C" fn rustfs_read(h: u32, buf: *mut u8, n: usize, pos: u64) -> isize
 
 #[no_mangle]
 pub extern "C" fn rustfs_write(h: u32, buf: *const u8, n: usize, pos: u64) -> isize {
+    let _g = Guard::new();
     if buf.is_null() {
         return -22;
     }

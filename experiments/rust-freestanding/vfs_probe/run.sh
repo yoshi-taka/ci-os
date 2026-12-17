@@ -73,7 +73,8 @@ run_mode() {
 	echo "keep-a" > "$MNT/a" || fail "$label write a"
 	mkdir "$MNT/sub" || fail "$label mkdir"
 	echo nested > "$MNT/sub/f" || fail "$label write nested"
-	[ "$(cat "$MNT/sub/f")" = nested ] || fail "$label read nested"
+	mv "$MNT/sub/f" "$MNT/sub/g" || fail "$label rename"
+	[ "$(cat "$MNT/sub/g")" = nested ] || fail "$label read renamed"
 	ls "$MNT" > /dev/null || fail "$label readdir"
 	# Drop dentries and inodes: names and inode metadata must come back from
 	# the Rust namespace, not from the VFS cache.
@@ -97,7 +98,7 @@ run_mode() {
 	printf '%s,%d,%d\n' "$label" "$w" "$r" >> "$CSV"
 	rm -f /tmp/rustfs-big
 	stamp "== $label: unlink =="
-	rm "$MNT/a" "$MNT/huge" "$MNT/sub/f" || fail "$label unlink"
+	rm "$MNT/a" "$MNT/huge" "$MNT/sub/g" || fail "$label unlink"
 	rmdir "$MNT/sub" || fail "$label rmdir"
 	stamp "== $label: umount =="
 	timeout 120 umount "$MNT" || fail "$label umount"
