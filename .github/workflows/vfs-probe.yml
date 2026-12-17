@@ -31,6 +31,10 @@ jobs:
             timeout -k 10 420 bash experiments/rust-freestanding/vfs_probe/run.sh "vfs-probe-x86_64"
           sudo chown -R "$(id -u):$(id -g)" "vfs-probe-x86_64"
 
+      - name: kernel log
+        if: always()
+        run: sudo dmesg > "vfs-probe-x86_64/dmesg-runner.txt" || true
+
       - name: upload
         if: always()
         uses: actions/upload-artifact@v4
