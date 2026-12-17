@@ -73,8 +73,8 @@ impl Buddy {
             return Err(Error::NoMem);
         }
         for o in order..=MAX_ORDER {
-            if self.free[o as usize] != 0 {
-                let off = (self.free[o as usize] - 1) as usize;
+            if self.free.get(o as usize).copied().unwrap_or(0) != 0 {
+                let off = (self.free.get(o as usize).copied().unwrap_or(0) - 1) as usize;
                 let next = mem.get(off).map(|c| c.ino).unwrap_or(0);
                 self.unlink(mem, o, off, next);
                 let cur = off;
@@ -117,7 +117,7 @@ impl Buddy {
         self.total = new_total;
         // The requested order now exists (possibly after splitting).
         for o in order..=MAX_ORDER {
-            if self.free[o as usize] != 0 {
+            if self.free.get(o as usize).copied().unwrap_or(0) != 0 {
                 return self.alloc(mem, order);
             }
         }
@@ -161,7 +161,7 @@ impl Buddy {
         off: usize,
     ) -> Result<()> {
         debug_assert_eq!(off & ((1usize << order) - 1), 0, "aligned buddy");
-        let head = self.free[order as usize];
+        let head = self.free.get(order as usize).copied().unwrap_or(0);
         if let Some(s) = mem.get_mut(off) {
             *s = Child {
                 name_off: 0,
@@ -176,7 +176,9 @@ impl Buddy {
                 h.name_off = off as u32 + 1;
             }
         }
-        self.free[order as usize] = off as u64 + 1;
+        if let Some(h) = self.free.get_mut(order as usize) {
+            *h = off as u64 + 1;
+        }
         Ok(())
     }
 
@@ -191,7 +193,9 @@ impl Buddy {
     ) {
         let prev = mem.get(off).map(|c| c.name_off).unwrap_or(0);
         if prev == 0 {
-            self.free[order as usize] = next as u64;
+            if let Some(h) = self.free.get_mut(order as usize) {
+                *h = next as u64;
+            }
         } else if let Some(p) = mem.get_mut(prev as usize - 1) {
             p.ino = next;
         }
@@ -515,7 +519,8 @@ mod buddy_stress {
         let mut live: Vec<u64> = Vec::new();
         let mut rng = 0x2545_f491_4f6c_dd1du64;
 
-        for step in 0..200_000 {
+        let steps = if cfg!(miri) { 2_000 } else { 200_000 };
+        for step in 0..steps {
             rng ^= rng << 13;
             rng ^= rng >> 7;
             rng ^= rng << 17;

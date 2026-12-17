@@ -925,7 +925,7 @@ impl TableStore for VecTables {
 fn check_name(name: &[u8]) -> Result<()> {
     if name.is_empty()
         || name.len() > MAX_NAME
-        || name.contains(&0)
+        || name.iter().any(|&b| b == 0)
         || name == b"."
         || name == b".."
     {

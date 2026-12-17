@@ -370,6 +370,7 @@ pub extern "C" fn rustfs_init(mem_blocks: u64) -> bool {
         STORE = None;
     }
     if !rustfs_ns_init() {
+        unsafe { FILES = None };
         return false;
     }
     if mem_blocks == 0 {
