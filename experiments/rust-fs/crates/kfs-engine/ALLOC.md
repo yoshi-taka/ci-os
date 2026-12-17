@@ -26,13 +26,13 @@ known complete way to run the full `alloc`-based engine in the kernel.
 
 | module | field | element size | replacement |
 |---|---|---:|---|
-| extent | `ExtentMap::extents: Vec<Extent>` | 24 B | `Pool<Extent>` |
-| namespace | `nodes: Vec<Node>` | ~64 B | `Pool<Node>` |
-| namespace | `free_nodes: Vec<Ino>` | 8 B | intrusive free list in the node slot |
-| namespace | `names: Vec<u8>` | 1 B | byte arena (already custom) |
-| namespace | `free_names: Vec<NameRange>` | 8 B | arena metadata (already custom) |
-| namespace | `children: Vec<Child>` per dir | 16 B | `Pool<Child>` per directory or one global child pool |
-| log | encode output `Vec<u8>` | 1 B | caller-provided buffer |
+| extent | `ExtentMap::extents: Vec<Extent>` | 24 B | **done**: `ExtentStore` (`ChunkedVec` in the kernel) |
+| namespace | `nodes: Vec<Node>` | ~56 B | **done**: `NodeStore` (`Pool<Node>` in the kernel) |
+| namespace | `free_nodes: Vec<Ino>` | 8 B | **done**: owned by the node store |
+| namespace | `names: Vec<u8>` | 1 B | **done**: `NameArena` over `ByteStorage` |
+| namespace | `free_names: Vec<NameRange>` | 8 B | **done**: arena metadata |
+| namespace | `children: Vec<Child>` per dir | 12 B | **done**: one `ChunkedVec<Child>` carved by a buddy allocator |
+| log | encode output `Vec<u8>` | 1 B | caller-provided buffer (remaining) |
 
 ## Typed pools instead of a general allocator
 
