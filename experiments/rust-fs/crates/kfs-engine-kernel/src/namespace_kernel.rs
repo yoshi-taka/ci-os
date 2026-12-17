@@ -1,19 +1,20 @@
-//! Namespace storage for the kernel: typed pools and chunked hash tables.
+//! Namespace storage for the kernel: chunked slabs and hash tables.
 //!
 //! The namespace semantics live in `kfs-engine`; this module only supplies
 //! storage:
-//! - nodes in a [`Pool`] of fixed-size slots (one chunk source per type),
+//! - nodes in a [`ChunkedVec<Node>`] with a reuse free list,
 //! - names in a [`NameArena`] over [`ChunkedVec<u8>`],
 //! - directory tables in one [`ChunkedVec<Child>`] carved by a buddy
 //!   allocator, so tables grow by doubling and freed tables are reused.
 //!
-//! No global allocator is involved and every growth is fallible.
+//! Each [`ChunkedVec`] keeps only a small inline directory; further index
+//! chunks come from the kernel on demand. No global allocator is involved
+//! and every growth is fallible.
 
 use core::ops::{Deref, DerefMut};
 
 use kfs_engine::name_arena::NameArena;
 use kfs_engine::namespace::{Child, NamespaceOver, Node, NodeStore, TableStore};
-use kfs_engine::pool::{ChunkSource as PoolSource, Pool};
 use kfs_engine::{Error, Result};
 
 use crate::chunked::{ChunkSource, ChunkedVec};
@@ -64,9 +65,9 @@ impl Buddy {
         }
     }
 
-    fn alloc<S: ChunkSource, const M: usize>(
+    fn alloc<S: ChunkSource, const I: usize, const X: usize>(
         &mut self,
-        mem: &mut ChunkedVec<S, Child, M>,
+        mem: &mut ChunkedVec<S, Child, I, X>,
         order: u8,
     ) -> Result<u64> {
         if order < MIN_ORDER || order > MAX_ORDER {
@@ -124,9 +125,9 @@ impl Buddy {
         Err(Error::NoMem)
     }
 
-    fn free<S: ChunkSource, const M: usize>(
+    fn free<S: ChunkSource, const I: usize, const X: usize>(
         &mut self,
-        mem: &mut ChunkedVec<S, Child, M>,
+        mem: &mut ChunkedVec<S, Child, I, X>,
         order: u8,
         off: usize,
     ) -> Result<()> {
@@ -154,9 +155,31 @@ impl Buddy {
         }
     }
 
-    fn push<S: ChunkSource, const M: usize>(
+    fn total(&self) -> usize {
+        self.total
+    }
+
+    /// Slots currently on the free lists (walked only for measurements).
+    fn free_slots<S: ChunkSource, const I: usize, const X: usize>(
+        &self,
+        mem: &ChunkedVec<S, Child, I, X>,
+    ) -> usize {
+        let mut sum = 0;
+        for o in MIN_ORDER..=MAX_ORDER {
+            let mut cur = self.free.get(o as usize).copied().unwrap_or(0);
+            let mut guard = 0;
+            while cur != 0 && guard <= self.total {
+                sum += 1usize << o;
+                cur = mem.get((cur - 1) as usize).map(|c| c.ino as u64).unwrap_or(0);
+                guard += 1;
+            }
+        }
+        sum
+    }
+
+    fn push<S: ChunkSource, const I: usize, const X: usize>(
         &mut self,
-        mem: &mut ChunkedVec<S, Child, M>,
+        mem: &mut ChunkedVec<S, Child, I, X>,
         order: u8,
         off: usize,
     ) -> Result<()> {
@@ -184,9 +207,9 @@ impl Buddy {
 
     /// Remove a block from its free list. `next` uses the `offset + 1`
     /// encoding (0 = end), as stored in the block header.
-    fn unlink<S: ChunkSource, const M: usize>(
+    fn unlink<S: ChunkSource, const I: usize, const X: usize>(
         &mut self,
-        mem: &mut ChunkedVec<S, Child, M>,
+        mem: &mut ChunkedVec<S, Child, I, X>,
         order: u8,
         off: usize,
         next: u32,
@@ -206,9 +229,9 @@ impl Buddy {
         }
     }
 
-    fn clear<S: ChunkSource, const M: usize>(
+    fn clear<S: ChunkSource, const I: usize, const X: usize>(
         &mut self,
-        mem: &mut ChunkedVec<S, Child, M>,
+        mem: &mut ChunkedVec<S, Child, I, X>,
         off: usize,
         order: u8,
     ) {
@@ -220,61 +243,88 @@ impl Buddy {
     }
 }
 
-/// Node slots from a [`Pool`], one chunk source per node type.
-pub struct PoolNodes<S: PoolSource<Node>, const MAX_CHUNKS: usize> {
-    pool: Pool<Node, MAX_CHUNKS>,
-    src: S,
+/// Node slots from a chunked slab, with a LIFO reuse free list.
+///
+/// Handles are dense slab indices, so inode numbers are dense too; a freed
+/// handle is only reusable after `free`, and the namespace treats a slot
+/// with `nlink == 0 && opens == 0` as dead.
+pub struct ChunkedNodes<S: ChunkSource, const INLINE: usize, const INDEX: usize> {
+    nodes: ChunkedVec<S, Node, INLINE, INDEX>,
+    free: ChunkedVec<S, u32, 4, 8>,
+    /// Reuse freed handles (default) or hand out fresh ones forever.
+    /// Reuse bounds memory under churn; monotonic numbering avoids ever
+    /// repeating an ino, at the cost of memory proportional to creates.
+    reuse: bool,
 }
 
-impl<S: PoolSource<Node>, const MAX_CHUNKS: usize> PoolNodes<S, MAX_CHUNKS> {
-    pub const fn new(src: S) -> Self {
+impl<S: ChunkSource + Clone, const INLINE: usize, const INDEX: usize>
+    ChunkedNodes<S, INLINE, INDEX>
+{
+    pub fn new(src: S) -> Self {
         Self {
-            pool: Pool::new(),
-            src,
+            nodes: ChunkedVec::new(src.clone()),
+            free: ChunkedVec::new(src),
+            reuse: true,
         }
+    }
+
+    pub fn set_reuse(&mut self, on: bool) {
+        self.reuse = on;
     }
 
     pub fn chunks(&self) -> usize {
-        self.pool.chunks()
+        self.nodes.chunks()
     }
 }
 
-impl<S: PoolSource<Node>, const MAX_CHUNKS: usize> NodeStore for PoolNodes<S, MAX_CHUNKS> {
+impl<S: ChunkSource, const INLINE: usize, const INDEX: usize> NodeStore
+    for ChunkedNodes<S, INLINE, INDEX>
+{
     fn alloc(&mut self, node: Node) -> Result<u32> {
-        let h = self.pool.try_alloc(node, &mut self.src)?;
-        if h == u32::MAX {
-            self.pool.free(h);
-            return Err(Error::NoMem);
-        }
-        Ok(h)
+        let h = match if self.reuse { self.free.len() } else { 0 } {
+            0 => {
+                let h = self.nodes.len();
+                self.nodes.push(node)?;
+                h
+            }
+            n => {
+                let h = self.free.remove_at(n - 1).ok_or(Error::NoMem)? as usize;
+                match self.nodes.get_mut(h) {
+                    Some(slot) => *slot = node,
+                    None => return Err(Error::Invalid),
+                }
+                h
+            }
+        };
+        u32::try_from(h).map_err(|_| Error::NoMem)
     }
 
     fn get(&self, h: u32) -> Option<&Node> {
-        self.pool.get(h)
+        self.nodes.get(h as usize)
     }
 
     fn get_mut(&mut self, h: u32) -> Option<&mut Node> {
-        self.pool.get_mut(h)
+        self.nodes.get_mut(h as usize)
     }
 
     fn free(&mut self, h: u32) {
-        self.pool.free(h);
-    }
-}
-
-impl<S: PoolSource<Node>, const MAX_CHUNKS: usize> Drop for PoolNodes<S, MAX_CHUNKS> {
-    fn drop(&mut self) {
-        self.pool.release(&mut self.src);
+        if !self.reuse {
+            return;
+        }
+        // Best effort: a failed push leaks the slot, never the data.
+        let _ = self.free.push(h);
     }
 }
 
 /// Directory tables carved out of one chunked child array.
-pub struct ChunkedTables<S: ChunkSource, const MAX_CHUNKS: usize> {
-    mem: ChunkedVec<S, Child, MAX_CHUNKS>,
+pub struct ChunkedTables<S: ChunkSource, const INLINE: usize, const INDEX: usize> {
+    mem: ChunkedVec<S, Child, INLINE, INDEX>,
     buddy: Buddy,
 }
 
-impl<S: ChunkSource, const MAX_CHUNKS: usize> ChunkedTables<S, MAX_CHUNKS> {
+impl<S: ChunkSource, const INLINE: usize, const INDEX: usize>
+    ChunkedTables<S, INLINE, INDEX>
+{
     pub const fn new(src: S) -> Self {
         Self {
             mem: ChunkedVec::new(src),
@@ -285,9 +335,16 @@ impl<S: ChunkSource, const MAX_CHUNKS: usize> ChunkedTables<S, MAX_CHUNKS> {
     pub fn chunks(&self) -> usize {
         self.mem.chunks()
     }
+
+    /// `(arena slots, free slots)`: amplification is `arena / live slots`.
+    pub fn arena(&self) -> (usize, usize) {
+        (self.buddy.total(), self.buddy.free_slots(&self.mem))
+    }
 }
 
-impl<S: ChunkSource, const MAX_CHUNKS: usize> TableStore for ChunkedTables<S, MAX_CHUNKS> {
+impl<S: ChunkSource, const INLINE: usize, const INDEX: usize> TableStore
+    for ChunkedTables<S, INLINE, INDEX>
+{
     fn alloc(&mut self, min: usize) -> Result<u64> {
         let need = min.max(1 << MIN_ORDER).next_power_of_two();
         let order = need.trailing_zeros() as u8;
@@ -327,30 +384,48 @@ impl<S: ChunkSource, const MAX_CHUNKS: usize> TableStore for ChunkedTables<S, MA
 }
 
 /// The three kernel stores together, kept as one movable value.
+///
+/// Each const pair is `(inline chunks, index chunks)` for one store; see
+/// [`ChunkedVec::chunk_limit`]. The value stays small because the chunk
+/// directories are inline only up to these counts.
 pub struct KernelNamespace<
-    S: ChunkSource + PoolSource<Node> + Clone,
-    const NODE_CHUNKS: usize,
-    const TABLE_CHUNKS: usize,
-    const NAME_CHUNKS: usize,
+    S: ChunkSource + Clone,
+    const NODE_INLINE: usize,
+    const NODE_INDEX: usize,
+    const TABLE_INLINE: usize,
+    const TABLE_INDEX: usize,
+    const NAME_INLINE: usize,
+    const NAME_INDEX: usize,
 > {
     ns: NamespaceOver<
-        PoolNodes<S, NODE_CHUNKS>,
-        ChunkedTables<S, TABLE_CHUNKS>,
-        ChunkedVec<S, u8, NAME_CHUNKS>,
+        ChunkedNodes<S, NODE_INLINE, NODE_INDEX>,
+        ChunkedTables<S, TABLE_INLINE, TABLE_INDEX>,
+        ChunkedVec<S, u8, NAME_INLINE, NAME_INDEX>,
     >,
 }
 
 impl<
-        S: ChunkSource + PoolSource<Node> + Clone,
-        const NODE_CHUNKS: usize,
-        const TABLE_CHUNKS: usize,
-        const NAME_CHUNKS: usize,
-    > KernelNamespace<S, NODE_CHUNKS, TABLE_CHUNKS, NAME_CHUNKS>
+        S: ChunkSource + Clone,
+        const NODE_INLINE: usize,
+        const NODE_INDEX: usize,
+        const TABLE_INLINE: usize,
+        const TABLE_INDEX: usize,
+        const NAME_INLINE: usize,
+        const NAME_INDEX: usize,
+    > KernelNamespace<
+        S,
+        NODE_INLINE,
+        NODE_INDEX,
+        TABLE_INLINE,
+        TABLE_INDEX,
+        NAME_INLINE,
+        NAME_INDEX,
+    >
 {
     /// `src` must be a handle to shared chunk storage: clones allocate from
     /// the same pool (the C shim in the kernel is such a handle).
     pub fn new(src: S) -> Result<Self> {
-        let nodes = PoolNodes::new(src.clone());
+        let nodes = ChunkedNodes::new(src.clone());
         let tables = ChunkedTables::new(src.clone());
         let names = NameArena::new(ChunkedVec::new(src));
         Ok(Self {
@@ -360,16 +435,28 @@ impl<
 }
 
 impl<
-        S: ChunkSource + PoolSource<Node> + Clone,
-        const NODE_CHUNKS: usize,
-        const TABLE_CHUNKS: usize,
-        const NAME_CHUNKS: usize,
-    > Deref for KernelNamespace<S, NODE_CHUNKS, TABLE_CHUNKS, NAME_CHUNKS>
+        S: ChunkSource + Clone,
+        const NODE_INLINE: usize,
+        const NODE_INDEX: usize,
+        const TABLE_INLINE: usize,
+        const TABLE_INDEX: usize,
+        const NAME_INLINE: usize,
+        const NAME_INDEX: usize,
+    > Deref
+    for KernelNamespace<
+        S,
+        NODE_INLINE,
+        NODE_INDEX,
+        TABLE_INLINE,
+        TABLE_INDEX,
+        NAME_INLINE,
+        NAME_INDEX,
+    >
 {
     type Target = NamespaceOver<
-        PoolNodes<S, NODE_CHUNKS>,
-        ChunkedTables<S, TABLE_CHUNKS>,
-        ChunkedVec<S, u8, NAME_CHUNKS>,
+        ChunkedNodes<S, NODE_INLINE, NODE_INDEX>,
+        ChunkedTables<S, TABLE_INLINE, TABLE_INDEX>,
+        ChunkedVec<S, u8, NAME_INLINE, NAME_INDEX>,
     >;
 
     fn deref(&self) -> &Self::Target {
@@ -378,11 +465,23 @@ impl<
 }
 
 impl<
-        S: ChunkSource + PoolSource<Node> + Clone,
-        const NODE_CHUNKS: usize,
-        const TABLE_CHUNKS: usize,
-        const NAME_CHUNKS: usize,
-    > DerefMut for KernelNamespace<S, NODE_CHUNKS, TABLE_CHUNKS, NAME_CHUNKS>
+        S: ChunkSource + Clone,
+        const NODE_INLINE: usize,
+        const NODE_INDEX: usize,
+        const TABLE_INLINE: usize,
+        const TABLE_INDEX: usize,
+        const NAME_INLINE: usize,
+        const NAME_INDEX: usize,
+    > DerefMut
+    for KernelNamespace<
+        S,
+        NODE_INLINE,
+        NODE_INDEX,
+        TABLE_INLINE,
+        TABLE_INDEX,
+        NAME_INLINE,
+        NAME_INDEX,
+    >
 {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.ns
@@ -402,6 +501,7 @@ mod tests {
         [const { core::mem::MaybeUninit::uninit() }; CHUNKS * 512];
 
     /// Bump source over one static arena; chunks are never reused.
+    #[derive(Clone)]
     struct StaticSource;
 
     impl ChunkSource for StaticSource {
@@ -425,7 +525,7 @@ mod tests {
 
     #[test]
     fn buddy_blocks_never_overlap_across_split_merge_and_reuse() {
-        let mut mem = ChunkedVec::<StaticSource, Child, 64>::new(StaticSource);
+        let mut mem = ChunkedVec::<StaticSource, Child, 64, 0>::new(StaticSource);
         let mut b = Buddy::new();
         let mut live: Vec<(u8, usize)> = Vec::new();
         let mut tokens: Vec<u64> = Vec::new();
@@ -459,8 +559,27 @@ mod tests {
     }
 
     #[test]
+    fn reuse_bounds_memory_under_churn_where_monotonic_grows() {
+        fn churn(reuse: bool) -> usize {
+            let mut nodes = ChunkedNodes::<StaticSource, 8, 32>::new(StaticSource);
+            nodes.set_reuse(reuse);
+            for _ in 0..2000 {
+                let h = nodes.alloc(Node::new(1, kfs_engine::namespace::Kind::File)).unwrap();
+                nodes.free(h);
+            }
+            nodes.chunks()
+        }
+        let reused = churn(true);
+        let monotonic = churn(false);
+        assert!(
+            monotonic > reused * 4,
+            "monotonic {monotonic} vs reused {reused} chunks"
+        );
+    }
+
+    #[test]
     fn random_alloc_free_never_overlaps() {
-        let mut mem = ChunkedVec::<StaticSource, Child, 4096>::new(StaticSource);
+        let mut mem = ChunkedVec::<StaticSource, Child, 4096, 0>::new(StaticSource);
         let mut b = Buddy::new();
         let mut owner = vec![false; 1 << 21];
         let mut live: Vec<u64> = Vec::new();

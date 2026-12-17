@@ -62,8 +62,8 @@ macro_rules! arena_source {
 arena_source!(Big, 48, BIG_USED, BIG_ARENA);
 arena_source!(Tiny, 3, TINY_USED, TINY_ARENA);
 
-type BigNs = KernelNamespace<Big, 24, 24, 24>;
-type TinyNs = KernelNamespace<Tiny, 2, 2, 2>;
+type BigNs = KernelNamespace<Big, 24, 0, 24, 0, 24, 0>;
+type TinyNs = KernelNamespace<Tiny, 2, 0, 2, 0, 2, 0>;
 
 /// Sorted `(name, kind)` view: inode numbers are opaque and differ between
 /// stores (the pool encodes chunk and slot), so compare structure instead.

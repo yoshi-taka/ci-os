@@ -4,6 +4,11 @@
 //! crate lays typed storage over them. This is the only place in the engine
 //! stack that needs `unsafe`, and its safety argument is stated at each
 //! operation.
+//!
+//! A [`ChunkedVec`] keeps a small inline directory of chunks and, past it,
+//! allocates index chunks from the same source. Capacity therefore grows
+//! with use instead of being a large inline array: the value stays small
+//! enough to construct on a kernel stack.
 
 use core::mem::MaybeUninit;
 use core::ptr::NonNull;
@@ -19,24 +24,45 @@ pub const CHUNK_BYTES: usize = 4096;
 pub trait ChunkSource {
     fn chunk(&mut self, bytes: usize) -> Option<NonNull<u8>>;
 
+    /// A chunk used to index other chunks (holds `usize` entries). Sources
+    /// that never grow past the inline directory may keep the default.
+    fn index_chunk(&mut self) -> Option<NonNull<u8>> {
+        self.chunk(CHUNK_BYTES)
+    }
+
     /// Return a chunk obtained from `chunk`. Defaults to a no-op.
     fn free(&mut self, _ptr: NonNull<u8>, _bytes: usize) {}
 }
 
-/// Dense, chunk-backed vector. Elements live in kernel chunks; the chunk
-/// table is the only fixed-capacity part.
-pub struct ChunkedVec<S: ChunkSource, T: 'static, const MAX_CHUNKS: usize> {
-    chunks: [Option<&'static mut [MaybeUninit<T>]>; MAX_CHUNKS],
+/// Pointers per index chunk (thin `usize` entries).
+const INDEX_SLOTS: usize = CHUNK_BYTES / core::mem::size_of::<usize>();
+
+/// Dense, chunk-backed vector. Elements live in kernel chunks.
+///
+/// The first `INLINE` chunks are addressed directly; the next
+/// `INDEX * INDEX_SLOTS` through index chunks. All the chunk-table memory is
+/// obtained from `S` only when needed.
+pub struct ChunkedVec<
+    S: ChunkSource,
+    T: 'static,
+    const INLINE: usize,
+    const INDEX: usize,
+> {
+    inline: [Option<&'static mut [MaybeUninit<T>]>; INLINE],
+    index: [Option<&'static mut [usize]>; INDEX],
     n_chunks: usize,
     slots: usize,
     len: usize,
     src: S,
 }
 
-impl<S: ChunkSource, T: 'static, const MAX_CHUNKS: usize> ChunkedVec<S, T, MAX_CHUNKS> {
+impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
+    ChunkedVec<S, T, INLINE, INDEX>
+{
     pub const fn new(src: S) -> Self {
         Self {
-            chunks: [const { None }; MAX_CHUNKS],
+            inline: [const { None }; INLINE],
+            index: [const { None }; INDEX],
             n_chunks: 0,
             slots: 0,
             len: 0,
@@ -58,6 +84,11 @@ impl<S: ChunkSource, T: 'static, const MAX_CHUNKS: usize> ChunkedVec<S, T, MAX_C
 
     pub fn capacity(&self) -> usize {
         self.n_chunks * self.slots
+    }
+
+    /// Total chunks this value can address with its inline and index space.
+    pub const fn chunk_limit() -> usize {
+        INLINE + INDEX * INDEX_SLOTS
     }
 
     pub fn get(&self, i: usize) -> Option<&T> {
@@ -108,30 +139,24 @@ impl<S: ChunkSource, T: 'static, const MAX_CHUNKS: usize> ChunkedVec<S, T, MAX_C
             let (dci, dsi) = (j / slots, j % slots);
 
             if sci == dci {
-                let Some(chunk) = self.chunks.get_mut(dci).and_then(|c| c.as_mut()) else {
+                let Some(base) = self.data_mut(dci).map(|c| c.as_mut_ptr()) else {
                     return;
                 };
-                let base = chunk.as_mut_ptr();
                 // Safety: both slots are inside this chunk.
                 unsafe { base.add(dsi).write(base.add(ssi).read()) };
             } else {
-                // Safety: sci != dci, so the two chunk references are disjoint.
-                let base = self.chunks.as_mut_ptr();
-                unsafe {
-                    let Some(dst) = (*base.add(dci)).as_mut() else {
-                        return;
-                    };
-                    let Some(src) = (*base.add(sci)).as_mut() else {
-                        return;
-                    };
-                    dst.as_mut_ptr()
-                        .add(dsi)
-                        .write(src.as_mut_ptr().add(ssi).read())
+                let Some(dst) = self.data_mut(dci).map(|c| c.as_mut_ptr()) else {
+                    return;
                 };
+                let Some(src) = self.data_mut(sci).map(|c| c.as_mut_ptr()) else {
+                    return;
+                };
+                // Safety: sci != dci, so the two chunks are disjoint.
+                unsafe { dst.add(dsi).write(src.add(ssi).read()) };
             }
             j -= 1;
         }
-        let Some(chunk) = self.chunks.get_mut(i / slots).and_then(|c| c.as_mut()) else {
+        let Some(chunk) = self.data_mut(i / slots) else {
             return;
         };
         // Safety: slot i is inside the chunk.
@@ -149,32 +174,26 @@ impl<S: ChunkSource, T: 'static, const MAX_CHUNKS: usize> ChunkedVec<S, T, MAX_C
         if i >= self.len || self.slots == 0 {
             return None;
         }
-        let slots = self.slots;
         let out = {
-            let chunk = self.chunks.get_mut(i / slots)?.as_mut()?;
+            let chunk = self.data_mut(i / self.slots)?;
             // Safety: slot i is initialized.
-            unsafe { chunk.as_mut_ptr().add(i % slots).read().assume_init() }
+            unsafe { chunk.as_mut_ptr().add(i % self.slots).read().assume_init() }
         };
+        let slots = self.slots;
         let mut j = i;
         while j + 1 < self.len {
             let (sci, ssi) = ((j + 1) / slots, (j + 1) % slots);
             let (dci, dsi) = (j / slots, j % slots);
 
             if sci == dci {
-                let chunk = self.chunks.get_mut(dci)?.as_mut()?;
-                let base = chunk.as_mut_ptr();
+                let base = self.data_mut(dci)?.as_mut_ptr();
                 // Safety: both slots are inside this chunk.
                 unsafe { base.add(dsi).write(base.add(ssi).read()) };
             } else {
-                // Safety: dci != sci, so the two chunk references are disjoint.
-                let base = self.chunks.as_mut_ptr();
-                unsafe {
-                    let dst = (*base.add(dci)).as_mut()?;
-                    let src = (*base.add(sci)).as_mut()?;
-                    dst.as_mut_ptr()
-                        .add(dsi)
-                        .write(src.as_mut_ptr().add(ssi).read())
-                };
+                let dst = self.data_mut(dci)?.as_mut_ptr();
+                let src = self.data_mut(sci)?.as_mut_ptr();
+                // Safety: dci != sci, so the two chunks are disjoint.
+                unsafe { dst.add(dsi).write(src.add(ssi).read()) };
             }
             j += 1;
         }
@@ -190,43 +209,34 @@ impl<S: ChunkSource, T: 'static, const MAX_CHUNKS: usize> ChunkedVec<S, T, MAX_C
         if self.slots == 0 {
             return None;
         }
-        self.chunks
-            .get(i / self.slots)?
-            .as_ref()?
-            .get(i % self.slots)
+        self.data(i / self.slots)?.get(i % self.slots)
     }
 
     fn slot_mut(&mut self, i: usize) -> Option<&mut MaybeUninit<T>> {
-        if self.slots == 0 {
+        let slots = self.slots;
+        if slots == 0 {
             return None;
         }
-        self.chunks
-            .get_mut(i / self.slots)?
-            .as_mut()?
-            .get_mut(i % self.slots)
+        self.data_mut(i / slots)?.get_mut(i % slots)
     }
 
     /// Whole chunk `c` as raw slots.
     pub fn chunk(&self, c: usize) -> Option<&[MaybeUninit<T>]> {
-        match self.chunks.get(c)? {
-            Some(s) => Some(s),
-            None => None,
-        }
+        self.data(c)
     }
 
     /// Whole chunk `c` as raw slots.
     pub fn chunk_mut(&mut self, c: usize) -> Option<&mut [MaybeUninit<T>]> {
-        match self.chunks.get_mut(c)? {
-            Some(s) => Some(&mut s[..]),
-            None => None,
-        }
+        self.data_mut(c)
     }
 
     /// Grow by one chunk from the source.
     pub fn grow(&mut self) -> Result<(), Error> {
-        if self.n_chunks >= MAX_CHUNKS || self.n_chunks >= u16::MAX as usize {
+        if self.n_chunks >= Self::chunk_limit() {
             return Err(Error::NoMem);
         }
+        let c = self.n_chunks;
+        self.ensure_index(c)?;
         let raw = self.src.chunk(CHUNK_BYTES).ok_or(Error::NoMem)?;
         if !(raw.as_ptr() as usize).is_multiple_of(core::mem::align_of::<T>()) {
             return Err(Error::Invalid);
@@ -243,18 +253,99 @@ impl<S: ChunkSource, T: 'static, const MAX_CHUNKS: usize> ChunkedVec<S, T, MAX_C
         // Safety: the source guarantees a unique, writable, aligned region of
         // CHUNK_BYTES; MaybeUninit<T> accepts uninitialized contents.
         let slice = unsafe { core::slice::from_raw_parts_mut(raw.as_ptr().cast(), n) };
-        match self.chunks.get_mut(self.n_chunks) {
-            Some(slot) => {
-                *slot = Some(slice);
-                self.n_chunks += 1;
-                Ok(())
-            }
-            None => Err(Error::NoMem),
+        self.store(c, slice)?;
+        self.n_chunks += 1;
+        Ok(())
+    }
+
+    /// Make sure the index chunk covering data chunk `c` exists.
+    fn ensure_index(&mut self, c: usize) -> Result<(), Error> {
+        if c < INLINE || INDEX == 0 {
+            return Ok(());
         }
+        let node = (c - INLINE) / INDEX_SLOTS;
+        let Some(entry) = self.index.get(node) else {
+            return Err(Error::NoMem);
+        };
+        if entry.is_some() {
+            return Ok(());
+        }
+        let raw = self.src.index_chunk().ok_or(Error::NoMem)?;
+        if !(raw.as_ptr() as usize).is_multiple_of(core::mem::align_of::<usize>()) {
+            return Err(Error::Invalid);
+        }
+        // Safety: a unique, writable, aligned kernel chunk interpreted as
+        // index entries; entries are written before they are read.
+        let slice = unsafe {
+            core::slice::from_raw_parts_mut(raw.as_ptr().cast::<usize>(), INDEX_SLOTS)
+        };
+        for e in slice.iter_mut() {
+            *e = 0;
+        }
+        if let Some(slot) = self.index.get_mut(node) {
+            *slot = Some(slice);
+        }
+        Ok(())
+    }
+
+    fn store(&mut self, c: usize, chunk: &'static mut [MaybeUninit<T>]) -> Result<(), Error> {
+        if c < INLINE {
+            if let Some(s) = self.inline.get_mut(c) {
+                *s = Some(chunk);
+                return Ok(());
+            }
+            return Err(Error::NoMem);
+        }
+        let j = c - INLINE;
+        let node = j / INDEX_SLOTS;
+        let slot = j % INDEX_SLOTS;
+        let Some(idx) = self.index.get_mut(node).and_then(|e| e.as_mut()) else {
+            return Err(Error::NoMem);
+        };
+        if let Some(e) = idx.get_mut(slot) {
+            *e = chunk.as_mut_ptr() as usize;
+            Ok(())
+        } else {
+            Err(Error::NoMem)
+        }
+    }
+
+    /// Chunk `c` as a raw slice.
+    fn data(&self, c: usize) -> Option<&[MaybeUninit<T>]> {
+        if c < INLINE {
+            return self.inline.get(c)?.as_deref();
+        }
+        let j = c - INLINE;
+        let node = j / INDEX_SLOTS;
+        let slot = j % INDEX_SLOTS;
+        let p = *self.index.get(node)?.as_ref()?.get(slot)? as *const MaybeUninit<T>;
+        if p.is_null() {
+            return None;
+        }
+        // Safety: the stored pointer came from a unique chunk of `slots`
+        // elements held for 'static, and index/slot address it exactly once.
+        Some(unsafe { core::slice::from_raw_parts(p, self.slots) })
+    }
+
+    fn data_mut(&mut self, c: usize) -> Option<&mut [MaybeUninit<T>]> {
+        if c < INLINE {
+            return self.inline.get_mut(c)?.as_deref_mut();
+        }
+        let j = c - INLINE;
+        let node = j / INDEX_SLOTS;
+        let slot = j % INDEX_SLOTS;
+        let p = *self.index.get(node)?.as_ref()?.get(slot)? as *mut MaybeUninit<T>;
+        if p.is_null() {
+            return None;
+        }
+        // Safety: as above, with unique access from `&mut self`.
+        Some(unsafe { core::slice::from_raw_parts_mut(p, self.slots) })
     }
 }
 
-impl<S: ChunkSource, const MAX_CHUNKS: usize> ExtentStore for ChunkedVec<S, Extent, MAX_CHUNKS> {
+impl<S: ChunkSource, const INLINE: usize, const INDEX: usize> ExtentStore
+    for ChunkedVec<S, Extent, INLINE, INDEX>
+{
     fn len(&self) -> usize {
         ChunkedVec::len(self)
     }
@@ -287,23 +378,35 @@ impl<S: ChunkSource, const MAX_CHUNKS: usize> ExtentStore for ChunkedVec<S, Exte
 }
 
 /// Convenience alias used by the VFS data path.
-pub type ChunkedExtents<S, const MAX_CHUNKS: usize> = ChunkedVec<S, Extent, MAX_CHUNKS>;
+pub type ChunkedExtents<S, const INLINE: usize, const INDEX: usize> =
+    ChunkedVec<S, Extent, INLINE, INDEX>;
 
-impl<S: ChunkSource, T: 'static, const MAX_CHUNKS: usize> Drop for ChunkedVec<S, T, MAX_CHUNKS> {
+impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize> Drop
+    for ChunkedVec<S, T, INLINE, INDEX>
+{
     fn drop(&mut self) {
-        for c in self.chunks.iter_mut() {
-            if let Some(chunk) = c.take() {
-                let bytes = chunk.len() * core::mem::size_of::<T>();
+        for c in 0..self.n_chunks {
+            let Some(chunk) = self.data(c) else {
+                continue;
+            };
+            let bytes = chunk.len() * core::mem::size_of::<T>();
+            let p = chunk.as_ptr() as *mut T;
+            if let Some(p) = NonNull::new(p.cast()) {
+                self.src.free(p, bytes);
+            }
+        }
+        for e in self.index.iter_mut() {
+            if let Some(chunk) = e.take() {
                 if let Some(p) = NonNull::new(chunk.as_mut_ptr().cast()) {
-                    self.src.free(p, bytes);
+                    self.src.free(p, CHUNK_BYTES);
                 }
             }
         }
     }
 }
 
-impl<S: ChunkSource, const MAX_CHUNKS: usize> kfs_engine::name_arena::ByteStorage
-    for ChunkedVec<S, u8, MAX_CHUNKS>
+impl<S: ChunkSource, const INLINE: usize, const INDEX: usize>
+    kfs_engine::name_arena::ByteStorage for ChunkedVec<S, u8, INLINE, INDEX>
 {
     fn len(&self) -> usize {
         ChunkedVec::len(self)
@@ -336,8 +439,8 @@ impl<S: ChunkSource, const MAX_CHUNKS: usize> kfs_engine::name_arena::ByteStorag
     }
 }
 
-impl<S: ChunkSource, const MAX_CHUNKS: usize> crate::block::MemBlocks
-    for ChunkedVec<S, u8, MAX_CHUNKS>
+impl<S: ChunkSource, const INLINE: usize, const INDEX: usize> crate::block::MemBlocks
+    for ChunkedVec<S, u8, INLINE, INDEX>
 {
     fn slots(&self) -> usize {
         debug_assert_eq!(CHUNK_BYTES, crate::block::SLOT);

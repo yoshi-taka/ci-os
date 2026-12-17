@@ -38,7 +38,7 @@ impl ChunkSource for StaticSource {
     }
 }
 
-fn map(max_chunks: usize) -> ExtentMap<ChunkedExtents<StaticSource, MAX>> {
+fn map(max_chunks: usize) -> ExtentMap<ChunkedExtents<StaticSource, MAX, 0>> {
     ExtentMap::from_store(ChunkedExtents::new(StaticSource::new(max_chunks)))
 }
 
@@ -128,7 +128,7 @@ fn memblocks_slots_over_chunks() {
     use kfs_engine::block::MemBlocks;
 
     let mut v =
-        kfs_engine_kernel::chunked::ChunkedVec::<ByteSource, u8, BYTE_CHUNKS>::new(ByteSource {
+        kfs_engine_kernel::chunked::ChunkedVec::<ByteSource, u8, BYTE_CHUNKS, 0>::new(ByteSource {
             used: 0,
         });
     let i = v.push_zeroed().unwrap();
