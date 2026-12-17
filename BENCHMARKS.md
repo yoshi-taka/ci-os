@@ -1001,6 +1001,42 @@ dirs=100 / 10k / 100k（密度は 10,000 / 100 / 10 files/dir）。単位 µs/op
 - **注意**: これはユーザ空間 engine の測定であり、FS 全体の性能ではない。VFS・データパス・
   カーネルメモリ管理を含む比較は §10.31 と今後の実 CI で行う。
 
+### 10.33 1M ファイルでのカウンタ（kfs、x86_64 CI、2026-12-18 `[M]`）
+
+1M ファイル、dirs=10,000（100 files/dir）、MEM_LIMIT=2G、IMG 8 GiB、1 run。create / read / remove 後のスナップショット。
+
+| phase | node_find | node_probe | child_scan | scan/file | kw_bytes |
+|---|---:|---:|---:|---:|---:|
+| create | 1,010,001 | 1,010,001 | 198,990,000 | 199 | 192.6 MB |
+| read | 変化なし | | | | |
+| remove | 1,010,001 | 1,010,001 | 199,990,000 (+100M) | | 264.6 MB |
+
+- create/read/remove を通じて node_probe = node_find（鎖の先頭で一致）。この run では inode cache が
+  1M inode を保持できたため、固定ハッシュの鎖走査は read に現れない。10M read の 34× は icache が
+  保持しきれない場合の iget miss と整合するが、10M での直接計測はまだない。
+- child_scan は 1M でも約 2 億（create）＋1 億（remove）。密度 100 のまま files/dir に比例し、
+  §10.29 の「唯一の非線形要因」は 1M でも変わらない。
+- kw_bytes は 192 B/file で線形。
+
+### 10.34 3者スケーリング再測（x86_64 CI、2026-12-18 `[M]`）
+
+`scale.yml`、n=10k/100k、dirs=100、REPS=2、MEM_LIMIT=1G。単位 ms（2 run の値）。
+
+| fs | n | create | read | remove |
+|---|---:|---:|---:|---:|
+| tmpfs | 10k | 96 / 99 | 59 / 59 | 73 / 72 |
+| ext4 | 10k | 204 / 208 | 69 / 70 | 139 / 140 |
+| kfs | 10k | 104 / 105 | 64 / 65 | 55 / 54 |
+| tmpfs | 100k | 950 / 950 | 584 / 575 | 724 / 727 |
+| ext4 | 100k | 3704 / 3012 | 1274 / 854 | 2104 / 1999 |
+| kfs | 100k | 3273 / 4838 | 624 / 607 | 517 / 517 |
+
+- create は tmpfs が最速。kfs と ext4 は同じ帯で、runner 差・run 差が大きい。
+- read/remove は kfs が最速（100k remove は ext4 の約 1/4）。
+- **Rust FS はこの比較にまだ入っていない**: vfs_probe のデータパスは 1 ファイルあたり 1 chunk を
+  確保し、`MAX_FILES` と C の chunk registry で上限に当たる。100k ファイルの比較には
+  extent の共有アリーナ（と chunk registry の拡張）が必要。§10.31 の制約を参照。
+
 ## 11. 結果の解釈ルール
 
 - 差が IQR より小さいものは「差なし」と判定する。
