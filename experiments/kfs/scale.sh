@@ -40,12 +40,18 @@ mem_now_kb() {
 	fi
 }
 
-mem_peak_kb() {
-	if [ -r /sys/fs/cgroup/memory.peak ]; then
-		echo $(( $(cat /sys/fs/cgroup/memory.peak) / 1024 ))
-	else
-		mem_now_kb
-	fi
+# Sample memory.current until the stop file appears; keep the maximum.
+sample_peak() { # base stopfile outfile
+	local base=$1 stop=$2 out=$3 max cur
+	max=$base
+	while [ ! -e "$stop" ]; do
+		cur=$(mem_now_kb)
+		if [ "$cur" -gt "$max" ]; then
+			max=$cur
+			echo "$max" > "$out"
+		fi
+		sleep 0.02
+	done
 }
 
 cc -O2 -o "$OUT/scale_files" "$HERE/scale_files.c" || exit 1
@@ -78,7 +84,16 @@ run_one() {
 		;;
 	esac
 
-	p0=$(mem_peak_kb)
+	local base stop peakfile sampler peak
+
+	base=$(mem_now_kb)
+	stop="$OUT/.stop"
+	peakfile="$OUT/.peak"
+	rm -f "$stop" "$peakfile"
+	echo "$base" > "$peakfile"
+	sample_peak "$base" "$stop" "$peakfile" &
+	sampler=$!
+
 	t0=$(now_ms)
 	"$OUT/scale_files" create "$MNT" "$n" "$FILE_BYTES" "$dirs" ||
 		echo "$fs: create failed" >&2
@@ -89,11 +104,13 @@ run_one() {
 	"$OUT/scale_files" remove "$MNT" "$n" 0 "$dirs" ||
 		echo "$fs: remove failed" >&2
 	t3=$(now_ms)
-	p1=$(mem_peak_kb)
+	touch "$stop"
+	wait "$sampler"
+	peak=$(cat "$peakfile" 2>/dev/null || echo "$base")
 
 	printf '%s,%s,%s,%s,%s,%s,%s\n' "$fs" "$n" "$dirs" \
-		$((t1 - t0)) $((t2 - t1)) $((t3 - t2)) $((p1 - p0)) >> "$CSV"
-	echo "$fs n=$n create=$((t1 - t0))ms read=$((t2 - t1))ms remove=$((t3 - t2))ms peak+$((p1 - p0))KiB"
+		$((t1 - t0)) $((t2 - t1)) $((t3 - t2)) $((peak - base)) >> "$CSV"
+	echo "$fs n=$n create=$((t1 - t0))ms read=$((t2 - t1))ms remove=$((t3 - t2))ms peak+$((peak - base))KiB"
 
 	umount "$MNT"
 	case $fs in
