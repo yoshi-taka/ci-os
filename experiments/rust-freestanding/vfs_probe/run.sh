@@ -32,7 +32,7 @@ timeout 600 make -C "$HERE" > "$OUT/build.log" 2>&1 || {
 }
 
 echo "== insmod/mount =="
-insmod "$HERE/rustfs_probe.ko" &
+insmod "$HERE/rustfs_probe.ko" rustfs_mem_blocks=4 &
 pid=$!
 for _ in $(seq 1 90); do
 	kill -0 "$pid" 2>/dev/null || break
@@ -67,6 +67,13 @@ cp /tmp/rustfs-src "$MNT/big" || fail "write big"
 cmp /tmp/rustfs-src "$MNT/big" || fail "big content"
 md5sum /tmp/rustfs-src "$MNT/big" | tee "$OUT/md5.txt"
 
+echo "== spill: 1 MiB through a 4-block budget =="
+dd if=/dev/urandom of=/tmp/rustfs-big bs=4096 count=256 status=none
+cp /tmp/rustfs-big "$MNT/huge" || fail "write huge"
+cmp /tmp/rustfs-big "$MNT/huge" || fail "huge content"
+rm /tmp/rustfs-big
+rm "$MNT/huge" || fail "unlink huge"
+
 echo "== unlink =="
 rm "$MNT/a" "$MNT/big" || fail "unlink"
 if [ -e "$MNT/a" ]; then
@@ -79,6 +86,8 @@ rmmod rustfs_probe || fail "rmmod"
 rm -f "$RIMG"
 
 dmesg | grep -E "rustfs" | tee "$OUT/dmesg.txt"
+ev=$(grep -o 'evictions=[0-9]*' "$OUT/dmesg.txt" | tail -1 | cut -d= -f2)
+[ "${ev:-0}" -gt 0 ] || fail "no cache evictions (spill path not exercised)"
 grep -E 'WARNING:|BUG:|Oops|general protection|Unable to handle' "$OUT/dmesg.txt" \
 	> "$OUT/kernel-errors.txt" || true
 if [ -s "$OUT/kernel-errors.txt" ]; then
