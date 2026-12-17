@@ -748,15 +748,12 @@ pub extern "C" fn rustfs_new_file() -> u32 {
     }
 }
 
-#[no_mangle]
-pub extern "C" fn rustfs_drop_file(h: u32, size: u64) {
+fn record(h: u32, size: u64) {
     let Some(files) = files() else { return };
-    let Some(fd) = files.get_mut(h as usize) else {
+    let Some(fd) = files.get(h as usize) else {
         return;
     };
     let peak = fd.map.store().peak();
-    let st = fd.map.store_mut();
-    st.release();
     unsafe {
         EXT_FILES += 1;
         EXT_TOTAL += peak as u64;
@@ -766,6 +763,22 @@ pub extern "C" fn rustfs_drop_file(h: u32, size: u64) {
         }
         SIZE_HIST[size_bucket(size)] += 1;
     }
+}
+
+/// Record an evicted regular inode; its data stays while it is still linked.
+#[no_mangle]
+pub extern "C" fn rustfs_record_file(h: u32, size: u64) {
+    record(h, size);
+}
+
+#[no_mangle]
+pub extern "C" fn rustfs_drop_file(h: u32, size: u64) {
+    record(h, size);
+    let Some(files) = files() else { return };
+    let Some(fd) = files.get_mut(h as usize) else {
+        return;
+    };
+    fd.map.store_mut().release();
     if let Some(f) = file_free() {
         let _ = f.push(h);
     }

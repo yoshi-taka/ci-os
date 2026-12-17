@@ -24,6 +24,7 @@ extern void rustfs_exit(void);
 extern void rustfs_stats(void);
 extern u32 rustfs_new_file(void);
 extern void rustfs_drop_file(u32 h, u64 size);
+extern void rustfs_record_file(u32 h, u64 size);
 extern ssize_t rustfs_read(u32 h, u8 *buf, size_t n, u64 pos);
 extern ssize_t rustfs_write(u32 h, const u8 *buf, size_t n, u64 pos);
 
@@ -314,10 +315,17 @@ static void rustfs_evict_inode(struct inode *inode)
 	truncate_inode_pages_final(inode->i_mapping);
 	t_trunc_ns += ktime_get_ns() - t0;
 	/* A still-linked file keeps its data; aux reattaches it on re-iget. */
-	if (S_ISREG(inode->i_mode) && inode->i_nlink == 0 && inode->i_private) {
+	if (S_ISREG(inode->i_mode) && inode->i_private) {
+		u32 h = (u32)(unsigned long)inode->i_private;
+		u64 size = (u64)i_size_read(inode);
+
 		t0 = ktime_get_ns();
-		rustfs_drop_file((u32)(unsigned long)inode->i_private, (u64)i_size_read(inode));
-		inode->i_private = NULL;
+		if (inode->i_nlink == 0) {
+			rustfs_drop_file(h, size);
+			inode->i_private = NULL;
+		} else {
+			rustfs_record_file(h, size);
+		}
 		t_drop_ns += ktime_get_ns() - t0;
 	}
 	t0 = ktime_get_ns();
