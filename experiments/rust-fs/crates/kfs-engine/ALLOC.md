@@ -80,6 +80,13 @@ pub struct Pool<T, const MAX_CHUNKS: usize> {
 
 ## Next step
 
-Minimal kernel module reaching VFS `create` / `read` / `write` / `unlink`
-with the pool-backed engine, then compare with the C reference on
-correctness, time, allocations and memory.
+The pool-backed namespace is connected to the VFS in `vfs_probe` (the C side
+only maps inodes and dentries onto namespace calls). Remaining work:
+
+- In-place construction: the chunk tables are inline arrays, so the
+  namespace value must fit the kernel stack (16 KiB on x86_64). The probe
+  uses small caps and returns `NoMem` beyond them; larger kernel-side
+  namespaces need in-place initialization.
+- Generation numbers: a reused ino can collide with a still-cached VFS inode.
+  The bridge needs `i_generation` before this is production-safe.
+- The log encoder is the remaining alloc-dependent engine site.

@@ -953,6 +953,23 @@ density=100 は 10k 98–100 ms / 100k 1,029–1,062 ms（別 run のため絶�
 - `slots/file` は load factor 0.75 以下で 1.6–2.6。ノードは Pool、名前は NameArena で、
   10M ファイル時のノード数上限はコンパイル時チャンク数で明示的に制限される（超過は NoMem）。
 
+### 10.31 VFS namespace integration（x86_64、2026-12-18 `[M]`）
+
+`vfs_probe` の名前空間を Rust の pool-backed namespace engine に置き換えた。C は VFS inode/dentry と
+engine 呼び出しの橋渡しだけを持つ。専用 `vfs-probe.yml` の x86_64 run（kernel 7.0.0-1020-azure）が成功。
+
+- mount / create / mkdir / 入れ子 write / read / readdir / unlink / rmdir / umount / rmmod が通る。
+- `drop_caches` で dentry と inode を捨てた後も `cat` が同じ内容を返す。名前と inode の正は
+  Rust namespace で、dcache ではない。file data handle は node の aux に保持し、icache miss 後に
+  同じ handle へ再結合する。
+- 1 MiB write / read（1 run、ms）: direct 7/4、lru4 6/4、lru16 7/4。§10.26 と同程度で、
+  名前空間を挟んだことによる退行は見えない（1 run であり性能の結論ではない）。
+- メモリ制約: chunk 表は inline 配列なので namespace 値のサイズがそのまま kernel stack
+  （x86_64 は 16 KiB）に載る。probe は 16/16/8 chunks に抑えており、容量超過は NoMem として
+  明示的に返る。より大きくするには in-place 構築が必要。
+- 既知の制限: pool が ino を再利用したとき、古い VFS inode がまだ icache にあると衝突しうる。
+  実運用には generation（`i_generation`）が必要。
+
 ## 11. 結果の解釈ルール
 
 - 差が IQR より小さいものは「差なし」と判定する。
