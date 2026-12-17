@@ -218,10 +218,7 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> Namespace<N, T, S> {
     where
         S: AsRef<[u8]>,
     {
-        let n = self.node(dir)?;
-        if n.kind != Kind::Dir {
-            return Err(Error::NotDir);
-        }
+        let n = self.dir(dir)?;
         let cap = self.cap(n);
         Ok((0..cap).filter_map(move |i| {
             let c = self.table_get(n, i)?;
@@ -239,10 +236,7 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> Namespace<N, T, S> {
         dir: Ino,
         mut visit: impl FnMut(Ino, NameRange) -> bool,
     ) -> Result<()> {
-        let n = self.node(dir)?;
-        if n.kind != Kind::Dir {
-            return Err(Error::NotDir);
-        }
+        let n = self.dir(dir)?;
         for i in 0..self.cap(n) {
             let Some(c) = self.table_get(n, i) else {
                 continue;
@@ -267,10 +261,7 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> Namespace<N, T, S> {
     }
 
     pub fn lookup(&self, dir: Ino, name: &[u8]) -> Result<Option<Ino>> {
-        let n = self.node(dir)?;
-        if n.kind != Kind::Dir {
-            return Err(Error::NotDir);
-        }
+        let n = self.dir(dir)?;
         Ok(self
             .find(n, name)
             .and_then(|i| self.table_get(n, i))
@@ -463,6 +454,20 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> Namespace<N, T, S> {
         Ok(n)
     }
 
+    /// A directory that is still linked into the tree. An open-unlinked
+    /// directory is dead: accepting new entries would resurrect a subtree
+    /// that is unreachable from the root.
+    fn dir(&self, ino: Ino) -> Result<&Node> {
+        let n = self.node(ino)?;
+        if n.kind != Kind::Dir {
+            return Err(Error::NotDir);
+        }
+        if n.nlink == 0 {
+            return Err(Error::NotFound);
+        }
+        Ok(n)
+    }
+
     fn cap(&self, n: &Node) -> usize {
         if n.table == 0 {
             0
@@ -546,10 +551,7 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> Namespace<N, T, S> {
     }
 
     fn child(&self, dir: Ino, name: &[u8]) -> Result<Ino> {
-        let n = self.node(dir)?;
-        if n.kind != Kind::Dir {
-            return Err(Error::NotDir);
-        }
+        let n = self.dir(dir)?;
         self.find(n, name)
             .and_then(|i| self.table_get(n, i))
             .map(|c| c.ino as Ino + 1)
@@ -558,10 +560,7 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> Namespace<N, T, S> {
 
     fn insert_child(&mut self, dir: Ino, name: &[u8], kind: Kind) -> Result<Ino> {
         {
-            let n = self.node(dir)?;
-            if n.kind != Kind::Dir {
-                return Err(Error::NotDir);
-            }
+            let n = self.dir(dir)?;
             if self.find(n, name).is_some() {
                 return Err(Error::Exists);
             }
@@ -595,10 +594,7 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> Namespace<N, T, S> {
 
     fn insert_entry(&mut self, dir: Ino, name: &[u8], ino: Ino) -> Result<()> {
         {
-            let n = self.node(dir)?;
-            if n.kind != Kind::Dir {
-                return Err(Error::NotDir);
-            }
+            let n = self.dir(dir)?;
             if self.find(n, name).is_some() {
                 return Err(Error::Exists);
             }
@@ -617,7 +613,7 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> Namespace<N, T, S> {
     /// Ensure the hash table can take `extra` more entries (fallible).
     fn child_reserve(&mut self, dir: Ino, extra: usize) -> Result<()> {
         let (cap, live, tombs) = {
-            let n = self.node(dir)?;
+            let n = self.dir(dir)?;
             (self.cap(n), n.children_len as usize, n.tombs as usize)
         };
         if cap == 0 {
