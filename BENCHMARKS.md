@@ -788,6 +788,22 @@ kfs は `buf_kb=64` 既定。
 - run 間のばらつきが ±25% 程度あり、差はノイズより小さい。**差なし**と判定する。
 - arm64 はモジュールの insmod が hang するため未計測（RCU stall、タスクは R 状態のまま NMI 不応答）。同じコードは userspace の arm64 では完走し、x86_64 カーネル内でも一致する。原因は未特定で、CI では arm64 を保留中。
 
+### 10.25 3者ライフサイクル比較: ext4 / C kfs / Rust rustfs（x86_64、2026-12-17 `[M]`）
+
+`lifecycle.sh` に `RUSTFS_KO`（vfs_probe の rustfs、C shim + freestanding Rust データパス）を渡して同一ワークロードを実行。5000 小ファイル＋8 MiB blob（100 ディレクトリ）、`cp -a`、tar export、5 反復、`MEM_LIMIT=1G`、単位 ms の平均。
+
+| fs | mount | populate | export | destroy | total |
+|---|---:|---:|---:|---:|---:|
+| ext4 | 4.8 | 79.2 | 7.8 | 55.6 | 147.4 |
+| kfs (C) | 2.2 | 56.4 | 7.2 | 26.0 | 91.8 |
+| rustfs (Rust) | 2.2 | 37.6 | 3.2 | 4.6 | 47.6 |
+
+**注意**: rustfs はこの段階では log・永続化・crash 耐性を持たない最小実装で、データはカーネル内の Rust pool にのみ存在する。この比較は VFS／データパスの上限値であり、kfs/ext4 と同じ耐久性意味論ではない。
+
+- rustfs の destroy は backing image の flush が無いため最小（4.6 ms）。
+- kfs の rep1 destroy は 92 ms（初回効果）。rep2 以降は 8–11 ms。
+- ライフサイクル全体では rustfs < kfs < ext4。
+
 ## 11. 結果の解釈ルール
 
 - 差が IQR より小さいものは「差なし」と判定する。
