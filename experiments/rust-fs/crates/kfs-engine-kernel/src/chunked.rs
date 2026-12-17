@@ -302,6 +302,40 @@ impl<S: ChunkSource, T: 'static, const MAX_CHUNKS: usize> Drop for ChunkedVec<S,
     }
 }
 
+impl<S: ChunkSource, const MAX_CHUNKS: usize> kfs_engine::name_arena::ByteStorage
+    for ChunkedVec<S, u8, MAX_CHUNKS>
+{
+    fn len(&self) -> usize {
+        ChunkedVec::len(self)
+    }
+
+    fn try_reserve(&mut self, extra: usize) -> Result<(), Error> {
+        ChunkedVec::try_reserve(self, extra)
+    }
+
+    fn resize(&mut self, new_len: usize, value: u8) {
+        if new_len < self.len() {
+            self.truncate(new_len);
+            return;
+        }
+        while self.len() < new_len {
+            if self.push(value).is_err() {
+                return;
+            }
+        }
+    }
+
+    fn get(&self, off: usize) -> Option<u8> {
+        ChunkedVec::get(self, off).copied()
+    }
+
+    fn set(&mut self, off: usize, value: u8) {
+        if let Some(s) = ChunkedVec::get_mut(self, off) {
+            *s = value;
+        }
+    }
+}
+
 impl<S: ChunkSource, const MAX_CHUNKS: usize> crate::block::MemBlocks
     for ChunkedVec<S, u8, MAX_CHUNKS>
 {

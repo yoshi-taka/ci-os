@@ -5,11 +5,23 @@
 //! stored in one byte arena with a coalescing free list; directory entries
 //! are open-addressing hash slots, so lookup and insert stay O(1) expected
 //! as a directory grows.
+//!
+//! Storage is split into three traits so the same semantics run in userspace
+//! and in the kernel without a global allocator:
+//! - [`NodeStore`]: node slots (`Vec` in userspace, `Pool` in the kernel),
+//! - [`TableStore`]: per-directory hash tables (`Vec` or chunked buddy),
+//! - [`ByteStorage`]: name bytes (`Vec` or `ChunkedVec`).
+//!
+//! Tables grow by doubling, and are rehashed at the same size when
+//! tombstones dominate, so memory stays proportional to live entries.
+//! Tombstone and live counts are tracked per directory: counting them by
+//! scanning the table on every insert would itself be quadratic.
 
 use alloc::vec::Vec;
+use core::cell::Cell;
 use core::cmp::Ordering;
 
-use crate::name_arena::{NameArena, NameRange};
+use crate::name_arena::{ByteStorage, NameArena, NameRange};
 use crate::{Error, Result};
 
 pub type Ino = u64;
@@ -33,39 +45,45 @@ pub struct Stat {
     pub size: u64,
 }
 
+/// One open-addressing slot. `name_len == 0` is empty, `u16::MAX` is a
+/// tombstone. `ino` is the node handle; the public inode number is
+/// `ino + 1`.
 #[derive(Clone, Copy)]
-struct Child {
-    name_off: u32,
-    name_len: u16,
-    ino: Ino,
+pub struct Child {
+    pub name_off: u32,
+    pub name_len: u16,
+    pub ino: u32,
 }
 
 impl Child {
-    const EMPTY: Child = Child {
+    pub const EMPTY: Child = Child {
         name_off: 0,
         name_len: 0,
         ino: 0,
     };
-    const TOMB: Child = Child {
+    pub const TOMB: Child = Child {
         name_off: 0,
         name_len: u16::MAX,
         ino: 0,
     };
 
-    fn is_live(&self) -> bool {
+    pub fn is_live(&self) -> bool {
         self.name_len != 0 && self.name_len != u16::MAX
     }
 }
 
-struct Node {
+pub struct Node {
     parent: Ino,
     kind: Kind,
     nlink: u32,
     opens: u32,
     size: u64,
-    /// Open-addressing table: EMPTY stops a probe, TOMB continues it.
-    children: Vec<Child>,
+    /// Hash table token; 0 means no table yet.
+    table: u64,
+    /// Live entries in `table`.
     children_len: u32,
+    /// Tombstones in `table`, tracked so reserve is O(1).
+    tombs: u32,
 }
 
 impl Node {
@@ -79,32 +97,105 @@ impl Node {
             },
             opens: 0,
             size: 0,
-            children: Vec::new(),
+            table: 0,
             children_len: 0,
+            tombs: 0,
         }
     }
 }
 
-pub struct Namespace {
-    nodes: Vec<Node>, // ino = index + 1
-    free_nodes: Vec<Ino>,
-    names: NameArena<Vec<u8>>,
+/// Node slots. `alloc` returns a reusable handle (never `u32::MAX`).
+pub trait NodeStore {
+    fn alloc(&mut self, node: Node) -> Result<u32>;
+    fn get(&self, h: u32) -> Option<&Node>;
+    fn get_mut(&mut self, h: u32) -> Option<&mut Node>;
+    fn free(&mut self, h: u32);
 }
 
-impl Namespace {
+/// Per-directory hash tables. A token is opaque to the namespace; 0 is
+/// reserved for "no table" and is never passed to the implementation.
+pub trait TableStore {
+    /// Allocate a table with at least `min` slots; capacity is a power of 2.
+    fn alloc(&mut self, min: usize) -> Result<u64>;
+    fn cap(&self, t: u64) -> usize;
+    fn get(&self, t: u64, i: usize) -> Option<Child>;
+    fn set(&mut self, t: u64, i: usize, c: Child);
+    fn free(&mut self, t: u64);
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Stats {
+    /// Directory searches (one per lookup/insert/remove probe sequence).
+    pub lookups: u64,
+    /// Hash slots examined by those searches.
+    pub probes: u64,
+    /// Entries inserted (create, mkdir, link, rename).
+    pub inserts: u64,
+    /// Table rebuilds (growth or tombstone purge).
+    pub rehashes: u64,
+    /// Node slots handed out.
+    pub node_allocs: u64,
+    /// Directory-table slots currently allocated.
+    pub slots: u64,
+}
+
+#[derive(Default)]
+struct Counters {
+    lookups: Cell<u64>,
+    probes: Cell<u64>,
+    inserts: Cell<u64>,
+    rehashes: Cell<u64>,
+    node_allocs: Cell<u64>,
+    slots: Cell<u64>,
+}
+
+pub struct Namespace<N: NodeStore = VecNodes, T: TableStore = VecTables, S: ByteStorage = Vec<u8>> {
+    nodes: N,
+    tables: T,
+    names: NameArena<S>,
+    counters: Counters,
+}
+
+impl Namespace<VecNodes, VecTables, Vec<u8>> {
     pub fn new() -> Result<Self> {
+        Self::with_stores(
+            VecNodes::default(),
+            VecTables::default(),
+            NameArena::new(Vec::new()),
+        )
+    }
+}
+
+impl<N: NodeStore, T: TableStore, S: ByteStorage> Namespace<N, T, S> {
+    /// Build a namespace over explicit storage. The node store must hand out
+    /// handle 0 for the root, so the root keeps inode number [`ROOT`].
+    pub fn with_stores(nodes: N, tables: T, names: NameArena<S>) -> Result<Self> {
         let mut ns = Self {
-            nodes: Vec::new(),
-            free_nodes: Vec::new(),
-            names: NameArena::new(Vec::new()),
+            nodes,
+            tables,
+            names,
+            counters: Counters::default(),
         };
-        ns.nodes.try_reserve(1).map_err(|_| Error::NoMem)?;
-        ns.nodes.push(Node::new(ROOT, Kind::Dir));
+        let h = ns.nodes.alloc(Node::new(ROOT, Kind::Dir))?;
+        if h != 0 {
+            return Err(Error::Invalid);
+        }
         Ok(ns)
     }
 
+    pub fn stats(&self) -> Stats {
+        Stats {
+            lookups: self.counters.lookups.get(),
+            probes: self.counters.probes.get(),
+            inserts: self.counters.inserts.get(),
+            rehashes: self.counters.rehashes.get(),
+            node_allocs: self.counters.node_allocs.get(),
+            slots: self.counters.slots.get(),
+        }
+    }
+
     pub fn stat(&self, ino: Ino) -> Option<Stat> {
-        let n = self.nodes.get(Self::idx(ino)?)?;
+        let n = self.nodes.get(Self::handle(ino).ok()?)?;
         // A fully freed slot is not observable; an open-unlinked node is.
         if n.nlink == 0 && n.opens == 0 {
             return None;
@@ -120,15 +211,59 @@ impl Namespace {
 
     /// `(name, ino)` entries of a directory, without "." and "..".
     /// Order is unspecified (hash order), as POSIX allows.
-    pub fn readdir(&self, dir: Ino) -> Result<impl Iterator<Item = (&[u8], Ino)> + '_> {
+    pub fn readdir(
+        &self,
+        dir: Ino,
+    ) -> Result<impl Iterator<Item = (&[u8], Ino)> + '_>
+    where
+        S: AsRef<[u8]>,
+    {
         let n = self.node(dir)?;
         if n.kind != Kind::Dir {
             return Err(Error::NotDir);
         }
-        Ok(n.children
-            .iter()
-            .filter(|c| c.is_live())
-            .map(|c| (self.name_of(c), c.ino)))
+        let cap = self.cap(n);
+        Ok((0..cap).filter_map(move |i| {
+            let c = self.table_get(n, i)?;
+            if !c.is_live() {
+                return None;
+            }
+            Some((self.name_of(&c), c.ino as Ino + 1))
+        }))
+    }
+
+    /// Visit live entries without materializing name slices (kernel-safe).
+    /// `visit` returns false to stop early.
+    pub fn readdir_ranges(
+        &self,
+        dir: Ino,
+        mut visit: impl FnMut(Ino, NameRange) -> bool,
+    ) -> Result<()> {
+        let n = self.node(dir)?;
+        if n.kind != Kind::Dir {
+            return Err(Error::NotDir);
+        }
+        for i in 0..self.cap(n) {
+            let Some(c) = self.table_get(n, i) else {
+                continue;
+            };
+            if !c.is_live() {
+                continue;
+            }
+            let r = NameRange {
+                off: c.name_off,
+                len: c.name_len as u32,
+            };
+            if !visit(c.ino as Ino + 1, r) {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Copy a stored name into `out`.
+    pub fn name(&self, r: NameRange, out: &mut [u8]) -> bool {
+        self.names.get(r, out)
     }
 
     pub fn lookup(&self, dir: Ino, name: &[u8]) -> Result<Option<Ino>> {
@@ -138,8 +273,8 @@ impl Namespace {
         }
         Ok(self
             .find(n, name)
-            .and_then(|i| n.children.get(i))
-            .map(|c| c.ino))
+            .and_then(|i| self.table_get(n, i))
+            .map(|c| c.ino as Ino + 1))
     }
 
     pub fn create(&mut self, dir: Ino, name: &[u8], kind: Kind) -> Result<Ino> {
@@ -152,13 +287,12 @@ impl Namespace {
 
     pub fn mkdir(&mut self, dir: Ino, name: &[u8]) -> Result<Ino> {
         check_name(name)?;
-        let ino = self.insert_child(dir, name, Kind::Dir)?;
-        Ok(ino)
+        self.insert_child(dir, name, Kind::Dir)
     }
 
     pub fn unlink(&mut self, dir: Ino, name: &[u8]) -> Result<()> {
         let ino = self.child(dir, name)?;
-        if self.nodes[Self::slot(ino)].kind == Kind::Dir {
+        if self.node(ino)?.kind == Kind::Dir {
             return Err(Error::IsDir);
         }
         self.remove_child(dir, name, ino);
@@ -168,7 +302,7 @@ impl Namespace {
 
     pub fn rmdir(&mut self, dir: Ino, name: &[u8]) -> Result<()> {
         let ino = self.child(dir, name)?;
-        let n = &self.nodes[Self::slot(ino)];
+        let n = self.node(ino)?;
         if n.kind != Kind::Dir {
             return Err(Error::NotDir);
         }
@@ -176,7 +310,9 @@ impl Namespace {
             return Err(Error::NotEmpty);
         }
         self.remove_child(dir, name, ino);
-        self.nodes[Self::slot(dir)].nlink -= 1;
+        if let Some(p) = self.nodes.get_mut(Self::handle(dir)?) {
+            p.nlink -= 1;
+        }
         self.drop_dir(ino);
         Ok(())
     }
@@ -188,7 +324,9 @@ impl Namespace {
             return Err(Error::IsDir);
         }
         self.insert_entry(dir, name, ino)?;
-        self.nodes[Self::slot(ino)].nlink += 1;
+        if let Some(n) = self.nodes.get_mut(Self::handle(ino)?) {
+            n.nlink += 1;
+        }
         Ok(())
     }
 
@@ -203,7 +341,7 @@ impl Namespace {
     ) -> Result<()> {
         check_name(new_name)?;
         let ino = self.child(old_dir, old_name)?;
-        let kind = self.nodes[Self::slot(ino)].kind;
+        let kind = self.node(ino)?.kind;
         if old_dir == new_dir && old_name == new_name {
             return Ok(());
         }
@@ -226,7 +364,7 @@ impl Namespace {
             if t == ino {
                 return Ok(());
             }
-            let tn = &self.nodes[Self::slot(t)];
+            let tn = self.node(t)?;
             match (kind, tn.kind) {
                 (Kind::Dir, Kind::Dir) if tn.children_len == 0 => {}
                 (Kind::Dir, Kind::Dir) => return Err(Error::NotEmpty),
@@ -243,7 +381,9 @@ impl Namespace {
         if let Some(t) = target {
             self.remove_child(new_dir, new_name, t);
             if kind == Kind::Dir {
-                self.nodes[Self::slot(new_dir)].nlink -= 1;
+                if let Some(p) = self.nodes.get_mut(Self::handle(new_dir)?) {
+                    p.nlink -= 1;
+                }
                 self.drop_dir(t);
             } else {
                 self.drop_link(t);
@@ -251,71 +391,98 @@ impl Namespace {
         }
         self.remove_child(old_dir, old_name, ino);
         if kind == Kind::Dir {
-            self.nodes[Self::slot(old_dir)].nlink -= 1;
-            self.nodes[Self::slot(new_dir)].nlink += 1;
+            if let Some(p) = self.nodes.get_mut(Self::handle(old_dir)?) {
+                p.nlink -= 1;
+            }
+            if let Some(p) = self.nodes.get_mut(Self::handle(new_dir)?) {
+                p.nlink += 1;
+            }
         }
-        self.nodes[Self::slot(ino)].parent = new_dir;
+        if let Some(n) = self.nodes.get_mut(Self::handle(ino)?) {
+            n.parent = new_dir;
+        }
         let child = Child {
             name_off: name.off,
             name_len: name.len as u16,
-            ino,
+            ino: Self::handle(ino)?,
         };
         self.child_insert(new_dir, child);
         Ok(())
     }
 
     pub fn open(&mut self, ino: Ino) -> Result<()> {
-        let i = self.live(ino)?;
-        self.nodes[i].opens += 1;
+        let n = self.node_mut(ino)?;
+        n.opens += 1;
         Ok(())
     }
 
     pub fn close(&mut self, ino: Ino) -> Result<()> {
-        let i = self.live(ino)?;
-        if self.nodes[i].opens == 0 {
+        let h = Self::handle(ino)?;
+        let n = self.node_mut(ino)?;
+        if n.opens == 0 {
             return Err(Error::Invalid);
         }
-        self.nodes[i].opens -= 1;
-        if self.nodes[i].nlink == 0 && self.nodes[i].opens == 0 {
-            self.free_node(ino);
+        n.opens -= 1;
+        if n.nlink == 0 && n.opens == 0 {
+            self.nodes.free(h);
         }
         Ok(())
     }
 
     pub fn set_size(&mut self, ino: Ino, size: u64) -> Result<()> {
-        let i = self.live(ino)?;
-        self.nodes[i].size = size;
+        self.node_mut(ino)?.size = size;
         Ok(())
     }
 
     // ---------------- internals ----------------
 
-    /// Index of a node that is still observable (linked or open).
-    fn live(&self, ino: Ino) -> Result<usize> {
-        self.node(ino)?;
-        Ok(Self::slot(ino))
+    fn handle(ino: Ino) -> Result<u32> {
+        let h = ino.checked_sub(1).ok_or(Error::NotFound)?;
+        u32::try_from(h).map_err(|_| Error::NotFound)
     }
 
-    fn idx(ino: Ino) -> Option<usize> {
-        usize::try_from(ino.checked_sub(1)?).ok()
-    }
-
-    fn slot(ino: Ino) -> usize {
-        (ino - 1) as usize
-    }
-
-    /// A node that is still observable. A freed slot is never handed out:
-    /// its ino may be reused, so accepting it would alias two entries.
+    /// A node that is still observable (linked or open). A freed slot is
+    /// never handed out: its ino may be reused, so accepting it would alias
+    /// two directory entries to one node.
     fn node(&self, ino: Ino) -> Result<&Node> {
-        let i = Self::idx(ino).ok_or(Error::NotFound)?;
-        let n = self.nodes.get(i).ok_or(Error::NotFound)?;
+        let n = self.nodes.get(Self::handle(ino)?).ok_or(Error::NotFound)?;
         if n.nlink == 0 && n.opens == 0 {
             return Err(Error::NotFound);
         }
         Ok(n)
     }
 
-    fn name_of(&self, c: &Child) -> &[u8] {
+    fn node_mut(&mut self, ino: Ino) -> Result<&mut Node> {
+        let n = self
+            .nodes
+            .get_mut(Self::handle(ino)?)
+            .ok_or(Error::NotFound)?;
+        if n.nlink == 0 && n.opens == 0 {
+            return Err(Error::NotFound);
+        }
+        Ok(n)
+    }
+
+    fn cap(&self, n: &Node) -> usize {
+        if n.table == 0 {
+            0
+        } else {
+            self.tables.cap(n.table)
+        }
+    }
+
+    fn table_get(&self, n: &Node, i: usize) -> Option<Child> {
+        if n.table == 0 {
+            None
+        } else {
+            self.tables.get(n.table, i)
+        }
+    }
+
+    fn name_of(&self, c: &Child) -> &[u8]
+    where
+        S: AsRef<[u8]>,
+    {
         self.names
             .slice(NameRange {
                 off: c.name_off,
@@ -338,9 +505,7 @@ impl Namespace {
         let mut h = 0xcbf2_9ce4_8422_2325u64;
 
         for i in 0..c.name_len as usize {
-            if let Some(b) =
-                crate::name_arena::ByteStorage::get(self.names.storage(), c.name_off as usize + i)
-            {
+            if let Some(b) = self.names.storage().get(c.name_off as usize + i) {
                 h ^= b as u64;
                 h = h.wrapping_mul(0x100_0000_01b3);
             }
@@ -349,16 +514,19 @@ impl Namespace {
     }
 
     fn find(&self, n: &Node, name: &[u8]) -> Option<usize> {
-        let mask = n.children.len().checked_sub(1)?;
-        if !n.children.len().is_power_of_two() {
+        self.counters.lookups.set(self.counters.lookups.get() + 1);
+        let cap = self.cap(n);
+        let mask = cap.checked_sub(1)?;
+        if !cap.is_power_of_two() {
             return None;
         }
         let mut i = (self.hash_name(name) as usize) & mask;
-        for _ in 0..n.children.len() {
-            match n.children.get(i) {
+        for _ in 0..cap {
+            match self.table_get(n, i) {
                 Some(c) if c.name_len == 0 => return None,
                 Some(c) if c.name_len == u16::MAX => {}
                 Some(c) => {
+                    self.counters.probes.set(self.counters.probes.get() + 1);
                     if self.names.cmp(
                         NameRange {
                             off: c.name_off,
@@ -383,8 +551,8 @@ impl Namespace {
             return Err(Error::NotDir);
         }
         self.find(n, name)
-            .and_then(|i| n.children.get(i))
-            .map(|c| c.ino)
+            .and_then(|i| self.table_get(n, i))
+            .map(|c| c.ino as Ino + 1)
             .ok_or(Error::NotFound)
     }
 
@@ -400,22 +568,29 @@ impl Namespace {
         }
         // Reserve without mutating: hash table room, node slot, name bytes.
         self.child_reserve(dir, 1)?;
-        if self.free_nodes.is_empty() {
-            self.nodes.try_reserve(1).map_err(|_| Error::NoMem)?;
-        }
-        let nr = self.names.alloc(name)?;
-
-        let ino = self.node_alloc(Node::new(dir, kind));
+        let h = self.nodes.alloc(Node::new(dir, kind))?;
+        self.counters
+            .node_allocs
+            .set(self.counters.node_allocs.get() + 1);
+        let nr = match self.names.alloc(name) {
+            Ok(nr) => nr,
+            Err(e) => {
+                self.nodes.free(h);
+                return Err(e);
+            }
+        };
         let child = Child {
             name_off: nr.off,
             name_len: nr.len as u16,
-            ino,
+            ino: h,
         };
         self.child_insert(dir, child);
         if kind == Kind::Dir {
-            self.nodes[Self::slot(dir)].nlink += 1;
+            if let Some(n) = self.nodes.get_mut(Self::handle(dir)?) {
+                n.nlink += 1;
+            }
         }
-        Ok(ino)
+        Ok(h as Ino + 1)
     }
 
     fn insert_entry(&mut self, dir: Ino, name: &[u8], ino: Ino) -> Result<()> {
@@ -433,7 +608,7 @@ impl Namespace {
         let child = Child {
             name_off: nr.off,
             name_len: nr.len as u16,
-            ino,
+            ino: Self::handle(ino)?,
         };
         self.child_insert(dir, child);
         Ok(())
@@ -442,63 +617,88 @@ impl Namespace {
     /// Ensure the hash table can take `extra` more entries (fallible).
     fn child_reserve(&mut self, dir: Ino, extra: usize) -> Result<()> {
         let (cap, live, tombs) = {
-            let n = self.nodes.get(Self::slot(dir)).ok_or(Error::NotFound)?;
-            (
-                n.children.len(),
-                n.children_len as usize,
-                n.children.iter().filter(|c| c.name_len == u16::MAX).count(),
-            )
+            let n = self.node(dir)?;
+            (self.cap(n), n.children_len as usize, n.tombs as usize)
         };
         if cap == 0 {
             return self.rehash(dir, 8);
         }
-        if (live + tombs + extra) * 4 > cap * 3 {
-            let ncap = cap.checked_mul(2).ok_or(Error::NoMem)?;
+        if (live + tombs + extra).saturating_mul(4) > cap.saturating_mul(3) {
+            // If the live entries fit, rebuild at the same size to drop
+            // tombstones instead of growing without bound.
+            let need = live + extra;
+            let ncap = if need.saturating_mul(4) <= cap.saturating_mul(3) {
+                cap
+            } else {
+                cap.checked_mul(2).ok_or(Error::NoMem)?
+            };
             return self.rehash(dir, ncap);
         }
         Ok(())
     }
 
-    /// Replace the table with a larger one. Allocations happen before the swap.
+    /// Replace the table with one of `ncap` slots. Allocations happen
+    /// before the swap, so a failure leaves the directory untouched.
     fn rehash(&mut self, dir: Ino, ncap: usize) -> Result<()> {
-        if !ncap.is_power_of_two() {
+        if !ncap.is_power_of_two() || ncap < 8 {
             return Err(Error::Invalid);
         }
-        let mut table: Vec<Child> = Vec::new();
-        table.try_reserve_exact(ncap).map_err(|_| Error::NoMem)?;
-        table.resize(ncap, Child::EMPTY);
-        let old = core::mem::replace(&mut self.nodes[Self::slot(dir)].children, table);
+        let old = self.node(dir)?.table;
+        let new = self.tables.alloc(ncap)?;
+        // The store may hand back a larger reusable table.
+        let ncap = self.tables.cap(new);
         let mask = ncap - 1;
 
-        for c in old {
-            if !c.is_live() {
-                continue;
-            }
-            let mut i = (self.hash_child(&c) as usize) & mask;
-            loop {
-                let slot = self.nodes[Self::slot(dir)].children.get(i);
-                match slot {
-                    Some(s) if !s.is_live() => {
-                        if let Some(s) = self.nodes[Self::slot(dir)].children.get_mut(i) {
-                            *s = c;
+        if old != 0 {
+            for i in 0..self.tables.cap(old) {
+                let Some(c) = self.tables.get(old, i) else {
+                    continue;
+                };
+                if !c.is_live() {
+                    continue;
+                }
+                let mut j = (self.hash_child(&c) as usize) & mask;
+                loop {
+                    match self.tables.get(new, j) {
+                        Some(s) if !s.is_live() => {
+                            self.tables.set(new, j, c);
+                            break;
                         }
-                        break;
+                        Some(_) => j = (j + 1) & mask,
+                        None => break,
                     }
-                    Some(_) => i = (i + 1) & mask,
-                    None => break,
                 }
             }
         }
+        if let Some(n) = self.nodes.get_mut(Self::handle(dir)?) {
+            n.table = new;
+            n.tombs = 0;
+        }
+        let old_cap = if old != 0 { self.tables.cap(old) } else { 0 };
+        if old != 0 {
+            self.tables.free(old);
+        }
+        let slots = self.counters.slots.get();
+        self.counters
+            .slots
+            .set(slots + (ncap as u64).saturating_sub(old_cap as u64));
+        self.counters.rehashes.set(self.counters.rehashes.get() + 1);
         Ok(())
     }
 
     /// Insert into a table with spare capacity (no allocation).
     fn child_insert(&mut self, dir: Ino, c: Child) {
-        let cap = match self.nodes.get(Self::slot(dir)) {
-            Some(n) => n.children.len(),
-            None => return,
+        let Ok(h) = Self::handle(dir) else {
+            return;
         };
-        if cap == 0 {
+        let Some(table) = self.nodes.get(h).map(|n| n.table) else {
+            return;
+        };
+        if table == 0 {
+            return;
+        }
+        let cap = self.tables.cap(table);
+        if cap == 0 || !cap.is_power_of_two() {
             return;
         }
         let mask = cap - 1;
@@ -506,13 +706,19 @@ impl Namespace {
         let mut tomb = None;
 
         for _ in 0..cap {
-            match self.nodes[Self::slot(dir)].children.get(i) {
+            match self.tables.get(table, i) {
                 Some(s) if s.name_len == 0 => {
                     let at = tomb.unwrap_or(i);
-                    if let Some(s) = self.nodes[Self::slot(dir)].children.get_mut(at) {
-                        *s = c;
+                    self.tables.set(table, at, c);
+                    if let Some(n) = self.nodes.get_mut(h) {
+                        n.children_len += 1;
+                        if at != i {
+                            n.tombs -= 1;
+                        }
                     }
-                    self.nodes[Self::slot(dir)].children_len += 1;
+                    self.counters
+                        .inserts
+                        .set(self.counters.inserts.get() + 1);
                     return;
                 }
                 Some(s) if s.name_len == u16::MAX => {
@@ -526,31 +732,39 @@ impl Namespace {
             i = (i + 1) & mask;
         }
         if let Some(at) = tomb {
-            if let Some(s) = self.nodes[Self::slot(dir)].children.get_mut(at) {
-                *s = c;
+            self.tables.set(table, at, c);
+            if let Some(n) = self.nodes.get_mut(h) {
+                n.children_len += 1;
+                n.tombs -= 1;
             }
-            self.nodes[Self::slot(dir)].children_len += 1;
+            self.counters
+                .inserts
+                .set(self.counters.inserts.get() + 1);
         }
     }
 
     fn remove_child(&mut self, dir: Ino, name: &[u8], ino: Ino) {
-        let at = match self.nodes.get(Self::slot(dir)) {
-            Some(n) => self.find(n, name),
-            None => None,
-        };
-        let Some(i) = at else {
+        let Ok(h) = Self::handle(dir) else {
             return;
         };
-        let n = &mut self.nodes[Self::slot(dir)];
-        let c = match n.children.get(i) {
-            Some(c) => *c,
-            None => return,
+        let (table, i, c) = {
+            let Some(n) = self.nodes.get(h) else {
+                return;
+            };
+            let Some(i) = self.find(n, name) else {
+                return;
+            };
+            let Some(c) = self.table_get(n, i) else {
+                return;
+            };
+            (n.table, i, c)
         };
-        debug_assert_eq!(c.ino, ino);
-        if let Some(s) = n.children.get_mut(i) {
-            *s = Child::TOMB;
+        debug_assert_eq!(c.ino as Ino + 1, ino);
+        self.tables.set(table, i, Child::TOMB);
+        if let Some(n) = self.nodes.get_mut(h) {
+            n.children_len -= 1;
+            n.tombs += 1;
         }
-        n.children_len -= 1;
         self.names.free(NameRange {
             off: c.name_off,
             len: c.name_len as u32,
@@ -558,36 +772,131 @@ impl Namespace {
     }
 
     fn drop_link(&mut self, ino: Ino) {
-        let i = Self::slot(ino);
-        self.nodes[i].nlink -= 1;
-        if self.nodes[i].nlink == 0 && self.nodes[i].opens == 0 {
-            self.free_node(ino);
+        let Ok(h) = Self::handle(ino) else {
+            return;
+        };
+        let Some(n) = self.nodes.get_mut(h) else {
+            return;
+        };
+        n.nlink -= 1;
+        if n.nlink == 0 && n.opens == 0 {
+            self.nodes.free(h);
         }
     }
 
     /// Drop an empty directory: its "." link disappears with the entry.
     fn drop_dir(&mut self, ino: Ino) {
-        let i = Self::slot(ino);
-        self.nodes[i].nlink = 0;
-        if self.nodes[i].opens == 0 {
-            self.free_node(ino);
+        let Ok(h) = Self::handle(ino) else {
+            return;
+        };
+        let Some(n) = self.nodes.get_mut(h) else {
+            return;
+        };
+        n.nlink = 0;
+        if n.opens == 0 {
+            self.nodes.free(h);
+        }
+    }
+}
+
+/// `NodeStore` over a `Vec` with a reuse free list (userspace default).
+#[derive(Default)]
+pub struct VecNodes {
+    nodes: Vec<Node>,
+    free: Vec<u32>,
+}
+
+impl NodeStore for VecNodes {
+    fn alloc(&mut self, node: Node) -> Result<u32> {
+        if let Some(h) = self.free.pop() {
+            self.nodes[h as usize] = node;
+            return Ok(h);
+        }
+        let h = u32::try_from(self.nodes.len()).map_err(|_| Error::NoMem)?;
+        if h == u32::MAX {
+            return Err(Error::NoMem);
+        }
+        self.nodes.try_reserve(1).map_err(|_| Error::NoMem)?;
+        self.nodes.push(node);
+        Ok(h)
+    }
+
+    fn get(&self, h: u32) -> Option<&Node> {
+        self.nodes.get(h as usize)
+    }
+
+    fn get_mut(&mut self, h: u32) -> Option<&mut Node> {
+        self.nodes.get_mut(h as usize)
+    }
+
+    fn free(&mut self, h: u32) {
+        // Best effort: a free-list push failure leaks the slot, never data.
+        if self.free.try_reserve(1).is_ok() {
+            self.free.push(h);
+        }
+    }
+}
+
+/// `TableStore` over per-table `Vec`s (userspace default).
+#[derive(Default)]
+pub struct VecTables {
+    tables: Vec<Vec<Child>>,
+    free: Vec<u32>,
+}
+
+impl TableStore for VecTables {
+    fn alloc(&mut self, min: usize) -> Result<u64> {
+        let cap = min.max(8).next_power_of_two();
+        if let Some(k) = self.free.iter().position(|&i| {
+            self.tables
+                .get(i as usize)
+                .is_some_and(|t| t.len() >= cap)
+        }) {
+            let i = self.free.swap_remove(k);
+            let t = &mut self.tables[i as usize];
+            for s in t.iter_mut() {
+                *s = Child::EMPTY;
+            }
+            return Ok(i as u64 + 1);
+        }
+        let i = u32::try_from(self.tables.len()).map_err(|_| Error::NoMem)?;
+        if i == u32::MAX {
+            return Err(Error::NoMem);
+        }
+        let mut t: Vec<Child> = Vec::new();
+        t.try_reserve_exact(cap).map_err(|_| Error::NoMem)?;
+        t.resize(cap, Child::EMPTY);
+        self.tables.try_reserve(1).map_err(|_| Error::NoMem)?;
+        self.tables.push(t);
+        Ok(i as u64 + 1)
+    }
+
+    fn cap(&self, t: u64) -> usize {
+        t.checked_sub(1)
+            .and_then(|i| self.tables.get(i as usize))
+            .map_or(0, |t| t.len())
+    }
+
+    fn get(&self, t: u64, i: usize) -> Option<Child> {
+        self.tables.get(t.checked_sub(1)? as usize)?.get(i).copied()
+    }
+
+    fn set(&mut self, t: u64, i: usize, c: Child) {
+        if let Some(s) = t
+            .checked_sub(1)
+            .and_then(|x| self.tables.get_mut(x as usize))
+            .and_then(|t| t.get_mut(i))
+        {
+            *s = c;
         }
     }
 
-    fn free_node(&mut self, ino: Ino) {
-        // Best effort: a free-list push failure leaks the slot, never the data.
-        if self.free_nodes.try_reserve(1).is_ok() {
-            self.free_nodes.push(ino);
-        }
-    }
-
-    fn node_alloc(&mut self, node: Node) -> Ino {
-        if let Some(ino) = self.free_nodes.pop() {
-            self.nodes[Self::slot(ino)] = node;
-            ino
-        } else {
-            self.nodes.push(node);
-            self.nodes.len() as Ino
+    fn free(&mut self, t: u64) {
+        let Ok(i) = u32::try_from(t.saturating_sub(1)) else {
+            return;
+        };
+        if self.free.try_reserve(1).is_ok() {
+            self.free.push(i);
         }
     }
 }

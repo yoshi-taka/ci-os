@@ -9,8 +9,11 @@
 
 pub use kfs_engine::block;
 pub use kfs_engine::extent;
+pub use kfs_engine::namespace;
 pub use kfs_engine::Error;
 
 pub mod chunked;
+pub mod namespace_kernel;
 
 pub use chunked::{ChunkSource, ChunkedExtents, CHUNK_BYTES};
+pub use namespace_kernel::{ChunkedTables, KernelNamespace, PoolNodes};

@@ -39,5 +39,7 @@ pub use block::{Backing, BlockStore};
 pub use extent::{Extent, ExtentMap, Segment};
 pub use log::{Rec, RecKind, Super};
 pub use name_arena::{ByteStorage, NameArena, NameRange};
-pub use namespace::{Ino, Kind, Namespace, Stat};
+pub use namespace::{
+    Child, Ino, Kind, Namespace, Node, NodeStore, Stat, Stats, TableStore, VecNodes, VecTables,
+};
 pub use pool::Pool;
