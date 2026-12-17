@@ -10,6 +10,7 @@ KO="$HERE/kfs.ko"
 OUT="${1:-$HERE/kfs-scale-results}"
 MNT="${KFS_MNT:-/tmp/kfs-scale-mnt}"
 IMG="${KFS_IMG:-/tmp/kfs-scale.img}"
+RUSTFS_KO="${RUSTFS_KO:-}"
 EXT4_IMG="${EXT4_IMG:-/tmp/ext4-scale.img}"
 N_LIST="${N_LIST:-100000}"
 FS_LIST="${FS_LIST:-tmpfs ext4 kfs}"
@@ -100,6 +101,13 @@ run_one() {
 		truncate -s "${IMG_MB}M" "$IMG"
 		mount -t kfs "$IMG" "$MNT" || { rmmod kfs; return 1; }
 		;;
+	rustfs)
+		[ -n "$RUSTFS_KO" ] || return 1
+		insmod "$RUSTFS_KO" || return 1
+		rm -f "$IMG"
+		truncate -s "${IMG_MB}M" "$IMG"
+		mount -t rustfs "$IMG" "$MNT" || { rmmod rustfs_probe; return 1; }
+		;;
 	*)
 		return 1
 		;;
@@ -141,6 +149,7 @@ run_one() {
 	kfs_snapshot "$fs" "$OUT" "$n" "$dirs" "$rep" umount
 	case $fs in
 	kfs) rmmod kfs ;;
+	rustfs) rmmod rustfs_probe ;;
 	ext4) rm -f "$EXT4_IMG" ;;
 	esac
 }

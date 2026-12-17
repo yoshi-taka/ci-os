@@ -72,12 +72,29 @@ extern "C" {
     fn kfs_backing_write(off: u64, buf: *const u8, len: usize) -> isize;
     fn kfs_backing_read(off: u64, buf: *mut u8, len: usize) -> isize;
     fn kfs_report(reloads: u64, evictions: u64, writeback: u64, written: u64, read: u64);
+    fn kfs_report_extents(
+        files: u64,
+        extents: u64,
+        spilled: u64,
+        arena_used: u64,
+        arena_live: u64,
+        hist: *const u64,
+        n: u32,
+    );
 }
 
 const CHUNK: usize = 4096;
-const MAX_FILES: usize = 128;
-const FILE_CHUNKS: usize = 8;
 const DATA_CHUNKS: usize = 64;
+
+// Extents stay inline for small files; only files that outgrow
+// INLINE_EXTENTS take a range in the shared arena. Empty files hold no data
+// management area at all.
+const INLINE_EXTENTS: usize = 2;
+const EXTENT_INLINE: usize = 8;
+const EXTENT_INDEX: usize = 64;
+const MAX_EXTENT_ORDER: u8 = 20;
+const FILES_INLINE: usize = 8;
+const FILES_INDEX: usize = 32;
 
 #[derive(Clone, Copy)]
 struct KernelSource;
@@ -144,18 +161,267 @@ impl block::Backing for FileBacking {
     }
 }
 
+type ExtentVec = chunked::ChunkedVec<KernelSource, extent::Extent, EXTENT_INLINE, EXTENT_INDEX>;
+
+/// Power-of-two range allocator over one shared extent array. Freed ranges
+/// are reused exactly by size class; the bump pointer only advances when a
+/// class is empty.
+struct SharedExtents {
+    mem: ExtentVec,
+    /// Head offset + 1 per order (0 = empty); the next link lives in `foff`.
+    free: [u32; MAX_EXTENT_ORDER as usize + 1],
+    bump: usize,
+    live: usize,
+}
+
+impl SharedExtents {
+    fn new(src: KernelSource) -> Self {
+        Self {
+            mem: chunked::ChunkedVec::new(src),
+            free: [0; MAX_EXTENT_ORDER as usize + 1],
+            bump: 0,
+            live: 0,
+        }
+    }
+
+    fn alloc(&mut self, order: u8) -> Result<u32> {
+        if order as usize >= self.free.len() {
+            return Err(Error::NoMem);
+        }
+        let head = self.free[order as usize];
+        if head != 0 {
+            let off = head - 1;
+            let next = self.mem.get(off as usize).map(|e| e.foff as u32).unwrap_or(0);
+            self.free[order as usize] = next;
+            self.live += 1 << order;
+            return Ok(off);
+        }
+        let need = 1usize << order;
+        let off = self.bump;
+        let end = off.checked_add(need).ok_or(Error::Overflow)?;
+        while self.mem.len() < end {
+            self.mem.push(extent::Extent {
+                foff: 0,
+                doff: 0,
+                len: 0,
+            })?;
+        }
+        self.bump = end;
+        self.live += need;
+        Ok(off as u32)
+    }
+
+    fn free(&mut self, order: u8, off: u32) {
+        if order as usize >= self.free.len() || self.live < 1 << order {
+            return;
+        }
+        let head = self.free[order as usize];
+        if let Some(s) = self.mem.get_mut(off as usize) {
+            s.foff = head as u64;
+        }
+        self.free[order as usize] = off + 1;
+        self.live -= 1 << order;
+    }
+
+    fn get(&self, i: u32) -> Option<extent::Extent> {
+        self.mem.get(i as usize).copied()
+    }
+
+    fn set(&mut self, i: u32, e: extent::Extent) {
+        if let Some(s) = self.mem.get_mut(i as usize) {
+            *s = e;
+        }
+    }
+}
+
+static mut ARENA: Option<SharedExtents> = None;
+
+fn arena() -> Option<&'static mut SharedExtents> {
+    unsafe { (*core::ptr::addr_of_mut!(ARENA)).as_mut() }
+}
+
+fn arena_ref() -> Option<&'static SharedExtents> {
+    unsafe { (*core::ptr::addr_of!(ARENA)).as_ref() }
+}
+
+/// Per-file extent storage: inline array first, shared arena range after.
+struct FileExtents {
+    len: u32,
+    off: u32,
+    /// 0 = inline; otherwise the arena range capacity (a power of two).
+    cap: u32,
+    /// High-water mark of `len`, for the extent distribution.
+    peak: u16,
+    inline: [extent::Extent; INLINE_EXTENTS],
+}
+
+impl FileExtents {
+    const fn new() -> Self {
+        Self {
+            len: 0,
+            off: 0,
+            cap: 0,
+            peak: 0,
+            inline: [extent::Extent {
+                foff: 0,
+                doff: 0,
+                len: 0,
+            }; INLINE_EXTENTS],
+        }
+    }
+
+    fn capacity(&self) -> usize {
+        if self.cap == 0 {
+            INLINE_EXTENTS
+        } else {
+            self.cap as usize
+        }
+    }
+
+    fn peak(&self) -> u32 {
+        core::cmp::max(self.peak as u32, self.len)
+    }
+
+    fn get_in(&self, a: Option<&SharedExtents>, i: usize) -> Option<extent::Extent> {
+        if self.cap == 0 {
+            self.inline.get(i).copied()
+        } else {
+            a?.get(self.off + i as u32)
+        }
+    }
+
+    fn set_in(&mut self, a: Option<&mut SharedExtents>, i: usize, e: extent::Extent) {
+        if self.cap == 0 {
+            if let Some(s) = self.inline.get_mut(i) {
+                *s = e;
+            }
+        } else if let Some(a) = a {
+            a.set(self.off + i as u32, e);
+        }
+    }
+
+    /// Return a spilled range to the arena.
+    fn release(&mut self) {
+        if self.cap != 0 {
+            if let Some(a) = arena() {
+                a.free(self.cap.trailing_zeros() as u8, self.off);
+            }
+        }
+        self.len = 0;
+        self.off = 0;
+        self.cap = 0;
+    }
+}
+
+impl extent::ExtentStore for FileExtents {
+    fn len(&self) -> usize {
+        self.len as usize
+    }
+
+    fn get(&self, i: usize) -> Option<extent::Extent> {
+        if i >= self.len as usize {
+            return None;
+        }
+        self.get_in(arena_ref(), i)
+    }
+
+    fn set(&mut self, i: usize, e: extent::Extent) {
+        if i < self.len as usize {
+            self.set_in(arena(), i, e);
+        }
+    }
+
+    fn try_reserve(&mut self, extra: usize) -> Result<()> {
+        let need = self.len as usize + extra;
+        if need <= self.capacity() {
+            return Ok(());
+        }
+        let ncap = need.next_power_of_two().max(4);
+        let order = ncap.trailing_zeros() as u8;
+        let Some(a) = arena() else {
+            return Err(Error::NoMem);
+        };
+        let noff = a.alloc(order)?;
+        for i in 0..self.len as usize {
+            if let Some(e) = self.get_in(Some(a), i) {
+                a.set(noff + i as u32, e);
+            }
+        }
+        if self.cap != 0 {
+            a.free(self.cap.trailing_zeros() as u8, self.off);
+        }
+        self.off = noff;
+        self.cap = ncap as u32;
+        Ok(())
+    }
+
+    fn insert(&mut self, i: usize, e: extent::Extent) {
+        let mut a = arena();
+        let mut j = self.len as usize;
+        while j > i {
+            if let Some(x) = self.get_in(a.as_deref(), j - 1) {
+                self.set_in(a.as_deref_mut(), j, x);
+            }
+            j -= 1;
+        }
+        self.set_in(a.as_deref_mut(), i, e);
+        self.len += 1;
+        if self.len > self.peak as u32 {
+            self.peak = self.len.min(u16::MAX as u32) as u16;
+        }
+    }
+
+    fn remove(&mut self, i: usize) {
+        let mut a = arena();
+        let mut j = i;
+        while j + 1 < self.len as usize {
+            if let Some(x) = self.get_in(a.as_deref(), j + 1) {
+                self.set_in(a.as_deref_mut(), j, x);
+            }
+            j += 1;
+        }
+        self.len = self.len.saturating_sub(1);
+    }
+
+    fn truncate(&mut self, n: usize) {
+        self.len = (self.len as usize).min(n) as u32;
+    }
+}
+
 struct FileData {
-    map: extent::ExtentMap<chunked::ChunkedExtents<KernelSource, FILE_CHUNKS, 0>>,
+    map: extent::ExtentMap<FileExtents>,
+}
+
+impl FileData {
+    fn new() -> Self {
+        Self {
+            map: extent::ExtentMap::from_store(FileExtents::new()),
+        }
+    }
 }
 
 type DataStore = block::BlockStore<FileBacking, chunked::ChunkedVec<KernelSource, u8, DATA_CHUNKS, 0>>;
+type FileVec = chunked::ChunkedVec<KernelSource, FileData, FILES_INLINE, FILES_INDEX>;
+type FileFree = chunked::ChunkedVec<KernelSource, u32, 4, 8>;
 
-static mut FILES: Option<pool::Pool<FileData, MAX_FILES>> = None;
+static mut FILES: Option<FileVec> = None;
+static mut FILE_FREE: Option<FileFree> = None;
 static mut STORE: Option<DataStore> = None;
 static mut NEXT_BLOCK: u64 = 1;
 
-fn files() -> Option<&'static mut pool::Pool<FileData, MAX_FILES>> {
+// Extent distribution, collected when a file is dropped.
+static mut EXT_FILES: u64 = 0;
+static mut EXT_TOTAL: u64 = 0;
+static mut EXT_SPILLED: u64 = 0;
+const EXT_HIST_N: usize = 16;
+static mut EXT_HIST: [u64; EXT_HIST_N] = [0; EXT_HIST_N];
+
+fn files() -> Option<&'static mut FileVec> {
     unsafe { (*core::ptr::addr_of_mut!(FILES)).as_mut() }
+}
+
+fn file_free() -> Option<&'static mut FileFree> {
+    unsafe { (*core::ptr::addr_of_mut!(FILE_FREE)).as_mut() }
 }
 
 fn store() -> Option<&'static mut DataStore> {
@@ -377,7 +643,9 @@ pub extern "C" fn rustfs_ns_readdir(ino: u64, ctx: *mut core::ffi::c_void, emit:
 #[no_mangle]
 pub extern "C" fn rustfs_init(mem_blocks: u64) -> bool {
     unsafe {
-        FILES = Some(pool::Pool::new());
+        ARENA = Some(SharedExtents::new(KernelSource));
+        FILES = Some(chunked::ChunkedVec::<KernelSource, FileData, FILES_INLINE, FILES_INDEX>::new(KernelSource));
+        FILE_FREE = Some(chunked::ChunkedVec::<KernelSource, u32, 4, 8>::new(KernelSource));
         STORE = None;
     }
     if !rustfs_ns_init() {
@@ -403,11 +671,23 @@ pub extern "C" fn rustfs_exit() {
         let _ = st.flush();
     }
     unsafe {
+        let (used, live) = match (*core::ptr::addr_of!(ARENA)).as_ref() {
+            Some(a) => (a.bump as u64, a.live as u64),
+            None => (0, 0),
+        };
+        kfs_report_extents(
+            EXT_FILES,
+            EXT_TOTAL,
+            EXT_SPILLED,
+            used,
+            live,
+            core::ptr::addr_of!(EXT_HIST) as *const u64,
+            EXT_HIST_N as u32,
+        );
         STORE = None;
-        if let Some(f) = (*core::ptr::addr_of_mut!(FILES)).as_mut() {
-            f.release(&mut KernelSource);
-        }
         FILES = None;
+        FILE_FREE = None;
+        ARENA = None;
         NAMESPACE = None;
     }
 }
@@ -425,20 +705,50 @@ pub extern "C" fn rustfs_new_file() -> u32 {
     let Some(files) = files() else {
         return u32::MAX;
     };
-    let file = FileData {
-        map: extent::ExtentMap::from_store(chunked::ChunkedExtents::new(KernelSource)),
-    };
-
-    match files.try_alloc(file, &mut KernelSource) {
-        Ok(h) => h,
-        Err(_) => u32::MAX,
+    let reused = file_free().and_then(|f| {
+        let n = f.len();
+        if n == 0 {
+            None
+        } else {
+            f.remove_at(n - 1)
+        }
+    });
+    match reused {
+        Some(h) => {
+            if let Some(s) = files.get_mut(h as usize) {
+                *s = FileData::new();
+            }
+            h
+        }
+        None => {
+            let h = files.len();
+            if files.push(FileData::new()).is_err() {
+                return u32::MAX;
+            }
+            u32::try_from(h).unwrap_or(u32::MAX)
+        }
     }
 }
 
 #[no_mangle]
 pub extern "C" fn rustfs_drop_file(h: u32) {
-    if let Some(files) = files() {
-        drop(files.free(h));
+    let Some(files) = files() else { return };
+    let Some(fd) = files.get_mut(h as usize) else {
+        return;
+    };
+    let peak = fd.map.store().peak();
+    let st = fd.map.store_mut();
+    st.release();
+    unsafe {
+        EXT_FILES += 1;
+        EXT_TOTAL += peak as u64;
+        EXT_HIST[(peak as usize).min(EXT_HIST_N - 1)] += 1;
+        if peak as usize > INLINE_EXTENTS {
+            EXT_SPILLED += 1;
+        }
+    }
+    if let Some(f) = file_free() {
+        let _ = f.push(h);
     }
 }
 
@@ -458,7 +768,7 @@ pub extern "C" fn rustfs_read(h: u32, buf: *mut u8, n: usize, pos: u64) -> isize
     let Some(files) = files() else {
         return -5;
     };
-    let Some(fd) = files.get(h) else {
+    let Some(fd) = files.get(h as usize) else {
         return -5;
     };
     let cached = store().is_some();
@@ -516,7 +826,7 @@ pub extern "C" fn rustfs_write(h: u32, buf: *const u8, n: usize, pos: u64) -> is
     let Some(files) = files() else {
         return -5;
     };
-    let Some(fd) = files.get_mut(h) else {
+    let Some(fd) = files.get_mut(h as usize) else {
         return -5;
     };
     let mut done = 0;

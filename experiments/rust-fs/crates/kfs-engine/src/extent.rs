@@ -70,6 +70,15 @@ impl<S: ExtentStore> ExtentMap<S> {
         self.extents.len()
     }
 
+    /// The backing store (for measurements and lifetime management).
+    pub fn store(&self) -> &S {
+        &self.extents
+    }
+
+    pub fn store_mut(&mut self) -> &mut S {
+        &mut self.extents
+    }
+
     pub fn is_empty(&self) -> bool {
         self.extents.is_empty()
     }

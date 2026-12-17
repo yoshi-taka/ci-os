@@ -43,7 +43,7 @@ typedef bool (*rustfs_emit_fn)(void *ctx, u64 slot, u64 ino, u32 kind,
 extern s64 rustfs_ns_readdir(u64 ino, void *ctx, rustfs_emit_fn emit);
 
 #define RUSTFS_NO_HANDLE ((u32)~0U)
-#define RUSTFS_CHUNKS_MAX 4096
+#define RUSTFS_CHUNKS_MAX 131072
 
 /* namespace kinds, as returned by rustfs_ns_stat */
 #define RUSTFS_KIND_DIR 0
@@ -115,19 +115,35 @@ void *kfs_chunk_alloc(size_t bytes)
 	return p;
 }
 
+/*
+ * Chunks are job-scoped: individual frees are no-ops and the whole registry
+ * is released at module exit. A linear lookup per free would be quadratic at
+ * 1M files, and returning memory mid-run buys little when the namespace and
+ * extent arena keep their high-water mark anyway.
+ */
 void kfs_chunk_free(void *p, size_t bytes)
 {
-	int i;
-
+	(void)p;
 	(void)bytes;
-	for (i = 0; i < rustfs_nchunks; i++) {
-		if (rustfs_chunks[i] == p) {
-			rustfs_chunks[i] = rustfs_chunks[--rustfs_nchunks];
-			kfree(p);
-			return;
-		}
+}
+
+void kfs_report_extents(u64 files, u64 extents, u64 spilled, u64 arena_used,
+			u64 arena_live, const u64 *hist, u32 n)
+{
+	char buf[160];
+	u32 i;
+	int len = 0;
+
+	pr_info("rustfs: extents files=%llu extents=%llu spilled=%llu arena_used=%llu arena_live=%llu\n",
+		files, extents, spilled, arena_used, arena_live);
+	for (i = 0; i < n && len < (int)sizeof(buf); i++) {
+		if (!hist[i])
+			continue;
+		len += scnprintf(buf + len, sizeof(buf) - len, "%s%u:%llu",
+				 len ? " " : "", i, hist[i]);
 	}
-	WARN_ON_ONCE(1);
+	pr_info("rustfs: extent histogram (per file, last bucket = %u+): %s\n",
+		n - 1, buf);
 }
 
 /* ---------------- file data path ---------------- */

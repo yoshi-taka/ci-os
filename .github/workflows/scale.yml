@@ -47,8 +47,14 @@ jobs:
           sudo timeout 300 apt-get install -y -qq build-essential || true
           sudo timeout 300 apt-get install -y -qq "linux-headers-$(uname -r)" || true
 
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+
       - name: build
-        run: make -C experiments/kfs
+        run: |
+          make -C experiments/kfs
+          make -C experiments/rust-freestanding/vfs_probe
 
       - name: run scaling
         run: |
@@ -61,6 +67,7 @@ jobs:
             IMG_MB="${{ github.event.inputs.img_mb || '4096' }}" \
             FILE_BYTES="${{ github.event.inputs.file_bytes || '64' }}" \
             FS_LIST="${{ github.event.inputs.fs || 'kfs' }}" \
+            RUSTFS_KO="$PWD/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" \
             bash experiments/kfs/scale.sh "scale"
           sudo chown -R "$(id -u):$(id -g)" "scale" || true
 
