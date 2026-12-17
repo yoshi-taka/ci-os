@@ -291,6 +291,14 @@ static struct inode *rustfs_iget(struct super_block *sb, u64 ino)
 	return inode;
 }
 
+/*
+ * Ino reuse is safe because the namespace handle is only freed here, during
+ * eviction: a concurrent iget_locked() on the reused number finds this inode
+ * with I_FREEING and waits in __wait_on_freeing_inode() until the VFS removes
+ * it from the hash (evict() wakes __I_NEW afterwards). Freeing a handle
+ * earlier would break that protocol. The engine/store calls themselves still
+ * assume one writer; the shim does not serialize them yet.
+ */
 static void rustfs_evict_inode(struct inode *inode)
 {
 	truncate_inode_pages_final(inode->i_mapping);
