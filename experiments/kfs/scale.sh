@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Scaling: create / read / remove N files on tmpfs, ext4 and kfs.
 # Must run as root. Usage: sudo bash scale.sh [outdir]
-# Env: N_LIST (space separated), DIRS, FILE_BYTES, IMG_MB.
+# Env: N_LIST (space separated), DIRS or DENSITY (files per dir), REPS,
+#      FILE_BYTES, IMG_MB.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -12,6 +13,8 @@ IMG="${KFS_IMG:-/tmp/kfs-scale.img}"
 EXT4_IMG="${EXT4_IMG:-/tmp/ext4-scale.img}"
 N_LIST="${N_LIST:-100000}"
 DIRS="${DIRS:-100}"
+DENSITY="${DENSITY:-}"
+REPS="${REPS:-1}"
 FILE_BYTES="${FILE_BYTES:-64}"
 IMG_MB="${IMG_MB:-4096}"
 
@@ -40,10 +43,16 @@ mem_now_kb() {
 	fi
 }
 
+# Global memory counters, so filesystems are compared outside cgroup charging.
+meminfo_kb() {
+	awk '/^Cached:/ {c=$2} /^Slab:/ {s=$2} /^SReclaimable:/ {sr=$2} /^Shmem:/ {sh=$2}
+	     END {print c+0, s+0, sr+0, sh+0}' /proc/meminfo
+}
+
 # Sample memory.current until the stop file appears; keep the maximum.
 sample_peak() { # base stopfile outfile
-	local base=$1 stop=$2 out=$3 max cur
-	max=$base
+	local stop=$2 out=$3 max cur
+	max=$1
 	while [ ! -e "$stop" ]; do
 		cur=$(mem_now_kb)
 		if [ "$cur" -gt "$max" ]; then
@@ -57,11 +66,12 @@ sample_peak() { # base stopfile outfile
 cc -O2 -o "$OUT/scale_files" "$HERE/scale_files.c" || exit 1
 
 CSV="$OUT/scale.csv"
-printf 'fs,n,dirs,create_ms,read_ms,remove_ms,peak_delta_kb\n' > "$CSV"
+printf 'fs,n,dirs,rep,create_ms,read_ms,remove_ms,peak_delta_kb,cached_kb,slab_kb,sreclaim_kb,shmem_kb\n' > "$CSV"
 
 run_one() {
-	local fs=$1 n=$2 dirs=$3
-	local t0 t1 t2 t3 p0 p1
+	local fs=$1 n=$2 dirs=$3 rep=$4
+	local t0 t1 t2 t3 base stop peakfile sampler peak
+	local c0 s0 sr0 sh0 c1 s1 sr1 sh1
 
 	case $fs in
 	tmpfs)
@@ -70,7 +80,7 @@ run_one() {
 	ext4)
 		rm -f "$EXT4_IMG"
 		truncate -s "${IMG_MB}M" "$EXT4_IMG"
-		mkfs.ext4 -q -F "$EXT4_IMG" || return 1
+		mkfs.ext4 -q -F -N "$((n + 1024))" "$EXT4_IMG" || return 1
 		mount -o loop "$EXT4_IMG" "$MNT" || return 1
 		;;
 	kfs)
@@ -84,9 +94,8 @@ run_one() {
 		;;
 	esac
 
-	local base stop peakfile sampler peak
-
 	base=$(mem_now_kb)
+	read -r c0 s0 sr0 sh0 <<< "$(meminfo_kb)"
 	stop="$OUT/.stop"
 	peakfile="$OUT/.peak"
 	rm -f "$stop" "$peakfile"
@@ -107,10 +116,12 @@ run_one() {
 	touch "$stop"
 	wait "$sampler"
 	peak=$(cat "$peakfile" 2>/dev/null || echo "$base")
+	read -r c1 s1 sr1 sh1 <<< "$(meminfo_kb)"
 
-	printf '%s,%s,%s,%s,%s,%s,%s\n' "$fs" "$n" "$dirs" \
-		$((t1 - t0)) $((t2 - t1)) $((t3 - t2)) $((peak - base)) >> "$CSV"
-	echo "$fs n=$n create=$((t1 - t0))ms read=$((t2 - t1))ms remove=$((t3 - t2))ms peak+$((peak - base))KiB"
+	printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' "$fs" "$n" "$dirs" "$rep" \
+		$((t1 - t0)) $((t2 - t1)) $((t3 - t2)) $((peak - base)) \
+		$((c1 - c0)) $((s1 - s0)) $((sr1 - sr0)) $((sh1 - sh0)) >> "$CSV"
+	echo "$fs n=$n dirs=$dirs rep=$rep create=$((t1 - t0))ms read=$((t2 - t1))ms remove=$((t3 - t2))ms peak+$((peak - base))KiB"
 
 	umount "$MNT"
 	case $fs in
@@ -120,9 +131,16 @@ run_one() {
 }
 
 for n in $N_LIST; do
-	for fs in tmpfs ext4 kfs; do
-		echo "== $fs n=$n dirs=$DIRS ==="
-		run_one "$fs" "$n" "$DIRS"
+	if [ -n "$DENSITY" ] && [ "$DENSITY" -gt 0 ] 2>/dev/null; then
+		dirs=$(( n / DENSITY ))
+		[ "$dirs" -lt 1 ] && dirs=1
+	else
+		dirs=$DIRS
+	fi
+	for rep in $(seq 1 "$REPS"); do
+		for fs in tmpfs ext4 kfs; do
+			run_one "$fs" "$n" "$dirs" "$rep"
+		done
 	done
 done
 

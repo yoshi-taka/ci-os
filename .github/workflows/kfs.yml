@@ -4,8 +4,20 @@ on:
   workflow_dispatch:
     inputs:
       scale_n:
-        description: "file count for the scale job"
+        description: "file counts for the scale job (space separated)"
         default: "100000"
+      scale_dirs:
+        description: "directory count (fixed-dirs experiment)"
+        default: "100"
+      scale_density:
+        description: "files per directory; overrides scale_dirs when set"
+        default: ""
+      scale_reps:
+        description: "repetitions"
+        default: "1"
+      scale_img_mb:
+        description: "image size in MiB"
+        default: "4096"
   push:
     paths:
       - "experiments/kfs/**"
@@ -210,6 +222,10 @@ jobs:
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" MEM_LIMIT=1G \
             N_LIST="${{ github.event.inputs.scale_n || '10000' }}" \
+            DIRS="${{ github.event.inputs.scale_dirs || '100' }}" \
+            DENSITY="${{ github.event.inputs.scale_density || '' }}" \
+            REPS="${{ github.event.inputs.scale_reps || '1' }}" \
+            IMG_MB="${{ github.event.inputs.scale_img_mb || '4096' }}" \
             bash experiments/kfs/scale.sh "scale-x86_64"
           sudo chown -R "$(id -u):$(id -g)" "scale-x86_64" || true
 
