@@ -19,7 +19,8 @@ mkdir -p "$OUT" "$MNT"
 
 fail() {
 	echo "FAILED: $*"
-	dmesg | tail -30 | tee -a "$OUT/dmesg.txt"
+	dmesg > "$OUT/dmesg.txt"
+	dmesg | tail -80
 	exit 1
 }
 
