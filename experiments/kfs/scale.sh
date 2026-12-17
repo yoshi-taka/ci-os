@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# Scaling: create / read / remove N files on tmpfs, ext4 and kfs.
+# Must run as root. Usage: sudo bash scale.sh [outdir]
+# Env: N_LIST (space separated), DIRS, FILE_BYTES, IMG_MB.
+set -uo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+KO="$HERE/kfs.ko"
+OUT="${1:-$HERE/kfs-scale-results}"
+MNT="${KFS_MNT:-/tmp/kfs-scale-mnt}"
+IMG="${KFS_IMG:-/tmp/kfs-scale.img}"
+EXT4_IMG="${EXT4_IMG:-/tmp/ext4-scale.img}"
+N_LIST="${N_LIST:-100000}"
+DIRS="${DIRS:-100}"
+FILE_BYTES="${FILE_BYTES:-64}"
+IMG_MB="${IMG_MB:-4096}"
+
+if [ -n "${MEM_LIMIT:-}" ] && [ -z "${MEM_WRAPPED:-}" ]; then
+	export MEM_WRAPPED=1
+	exec bash "$HERE/memrun.sh" "$MEM_LIMIT" "scale-$$" "$OUT" -- bash "$0" "$@"
+fi
+
+[ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
+dmesg -c > /dev/null 2>&1 || true
+mkdir -p "$OUT" "$MNT"
+
+{
+	echo "date=$(date -u)"
+	uname -a
+	findmnt -no SOURCE,FSTYPE,OPTIONS -T "$OUT" || true
+} > "$OUT/status.txt" 2>&1
+
+now_ms() { echo $(( $(date +%s%N) / 1000000 )); }
+
+mem_now_kb() {
+	if [ -r /sys/fs/cgroup/memory.current ]; then
+		echo $(( $(cat /sys/fs/cgroup/memory.current) / 1024 ))
+	else
+		awk '/MemAvailable/ {print $2; exit}' /proc/meminfo
+	fi
+}
+
+mem_peak_kb() {
+	if [ -r /sys/fs/cgroup/memory.peak ]; then
+		echo $(( $(cat /sys/fs/cgroup/memory.peak) / 1024 ))
+	else
+		mem_now_kb
+	fi
+}
+
+cc -O2 -o "$OUT/scale_files" "$HERE/scale_files.c" || exit 1
+
+CSV="$OUT/scale.csv"
+printf 'fs,n,dirs,create_ms,read_ms,remove_ms,peak_delta_kb\n' > "$CSV"
+
+run_one() {
+	local fs=$1 n=$2 dirs=$3
+	local t0 t1 t2 t3 p0 p1
+
+	case $fs in
+	tmpfs)
+		mount -t tmpfs -o size=8G tmpfs "$MNT" || return 1
+		;;
+	ext4)
+		rm -f "$EXT4_IMG"
+		truncate -s "${IMG_MB}M" "$EXT4_IMG"
+		mkfs.ext4 -q -F "$EXT4_IMG" || return 1
+		mount -o loop "$EXT4_IMG" "$MNT" || return 1
+		;;
+	kfs)
+		insmod "$KO" || return 1
+		rm -f "$IMG"
+		truncate -s "${IMG_MB}M" "$IMG"
+		mount -t kfs "$IMG" "$MNT" || { rmmod kfs; return 1; }
+		;;
+	*)
+		return 1
+		;;
+	esac
+
+	p0=$(mem_peak_kb)
+	t0=$(now_ms)
+	"$OUT/scale_files" create "$MNT" "$n" "$FILE_BYTES" "$dirs" ||
+		echo "$fs: create failed" >&2
+	t1=$(now_ms)
+	"$OUT/scale_files" read "$MNT" "$n" 0 "$dirs" ||
+		echo "$fs: read failed" >&2
+	t2=$(now_ms)
+	"$OUT/scale_files" remove "$MNT" "$n" 0 "$dirs" ||
+		echo "$fs: remove failed" >&2
+	t3=$(now_ms)
+	p1=$(mem_peak_kb)
+
+	printf '%s,%s,%s,%s,%s,%s,%s\n' "$fs" "$n" "$dirs" \
+		$((t1 - t0)) $((t2 - t1)) $((t3 - t2)) $((p1 - p0)) >> "$CSV"
+	echo "$fs n=$n create=$((t1 - t0))ms read=$((t2 - t1))ms remove=$((t3 - t2))ms peak+$((p1 - p0))KiB"
+
+	umount "$MNT"
+	case $fs in
+	kfs) rmmod kfs ;;
+	ext4) rm -f "$EXT4_IMG" ;;
+	esac
+}
+
+for n in $N_LIST; do
+	for fs in tmpfs ext4 kfs; do
+		echo "== $fs n=$n dirs=$DIRS ==="
+		run_one "$fs" "$n" "$DIRS"
+	done
+done
+
+cat "$CSV"
+echo "done $(date -u)" >> "$OUT/status.txt"

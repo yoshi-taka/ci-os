@@ -2,6 +2,10 @@ name: kfs
 
 on:
   workflow_dispatch:
+    inputs:
+      scale_n:
+        description: "file count for the scale job"
+        default: "100000"
   push:
     paths:
       - "experiments/kfs/**"
@@ -183,5 +187,37 @@ jobs:
         with:
           name: memory-${{ matrix.arch }}
           path: memory-${{ matrix.arch }}/
+          retention-days: 30
+          if-no-files-found: warn
+
+  scale:
+    name: scale-x86_64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: install headers and tools
+        run: |
+          sudo timeout 300 apt-get update -qq || true
+          sudo timeout 300 apt-get install -y -qq build-essential || true
+          sudo timeout 300 apt-get install -y -qq "linux-headers-$(uname -r)" || true
+
+      - name: build
+        run: make -C experiments/kfs
+
+      - name: run scaling
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" MEM_LIMIT=1G \
+            N_LIST="${{ github.event.inputs.scale_n || '10000' }}" \
+            bash experiments/kfs/scale.sh "scale-x86_64"
+          sudo chown -R "$(id -u):$(id -g)" "scale-x86_64" || true
+
+      - name: upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scale-x86_64
+          path: scale-x86_64/
           retention-days: 30
           if-no-files-found: warn
