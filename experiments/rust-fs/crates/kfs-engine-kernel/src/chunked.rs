@@ -115,15 +115,15 @@ impl<S: ChunkSource, T: 'static, const MAX_CHUNKS: usize> ChunkedVec<S, T, MAX_C
                 // Safety: both slots are inside this chunk.
                 unsafe { base.add(dsi).write(base.add(ssi).read()) };
             } else {
-                let (lo, hi) = self.chunks.split_at_mut(dci);
-                let (Some(dst), Some(src)) = (
-                    lo.get_mut(sci).and_then(|c| c.as_mut()),
-                    hi.first_mut().and_then(|c| c.as_mut()),
-                ) else {
-                    return;
-                };
-                // Safety: distinct chunks, both slots in range.
+                // Safety: sci != dci, so the two chunk references are disjoint.
+                let base = self.chunks.as_mut_ptr();
                 unsafe {
+                    let Some(dst) = (*base.add(dci)).as_mut() else {
+                        return;
+                    };
+                    let Some(src) = (*base.add(sci)).as_mut() else {
+                        return;
+                    };
                     dst.as_mut_ptr()
                         .add(dsi)
                         .write(src.as_mut_ptr().add(ssi).read())
@@ -166,11 +166,11 @@ impl<S: ChunkSource, T: 'static, const MAX_CHUNKS: usize> ChunkedVec<S, T, MAX_C
                 // Safety: both slots are inside this chunk.
                 unsafe { base.add(dsi).write(base.add(ssi).read()) };
             } else {
-                let (lo, hi) = self.chunks.split_at_mut(sci);
-                let dst = lo.get_mut(dci)?.as_mut()?;
-                let src = hi.first_mut()?.as_mut()?;
-                // Safety: distinct chunks, both slots in range.
+                // Safety: dci != sci, so the two chunk references are disjoint.
+                let base = self.chunks.as_mut_ptr();
                 unsafe {
+                    let dst = (*base.add(dci)).as_mut()?;
+                    let src = (*base.add(sci)).as_mut()?;
                     dst.as_mut_ptr()
                         .add(dsi)
                         .write(src.as_mut_ptr().add(ssi).read())

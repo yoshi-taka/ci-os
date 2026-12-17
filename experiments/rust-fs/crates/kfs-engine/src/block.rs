@@ -10,8 +10,6 @@
 //! This LRU is a working design to be compared against kernel mechanisms
 //! (page cache / address_space) after integration, not a final policy.
 
-use alloc::vec::Vec;
-
 use crate::{Error, Result};
 
 const HDR: usize = 32;
@@ -47,33 +45,6 @@ pub trait MemBlocks {
     fn get_mut(&mut self, i: usize) -> Option<&mut [u8]>;
 }
 
-impl MemBlocks for Vec<Vec<u8>> {
-    fn slots(&self) -> usize {
-        self.len()
-    }
-
-    fn try_reserve(&mut self, extra: usize) -> Result<()> {
-        Vec::try_reserve(self, extra).map_err(|_| Error::NoMem)
-    }
-
-    fn push_zeroed(&mut self) -> Result<usize> {
-        Vec::try_reserve(self, 1).map_err(|_| Error::NoMem)?;
-        let mut slot = Vec::new();
-        slot.try_reserve_exact(SLOT).map_err(|_| Error::NoMem)?;
-        slot.resize(SLOT, 0);
-        self.push(slot);
-        Ok(self.len() - 1)
-    }
-
-    fn get(&self, i: usize) -> Option<&[u8]> {
-        <[Vec<u8>]>::get(self, i).map(|v| v.as_slice())
-    }
-
-    fn get_mut(&mut self, i: usize) -> Option<&mut [u8]> {
-        <[Vec<u8>]>::get_mut(self, i).map(|v| v.as_mut_slice())
-    }
-}
-
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct Stats {
     pub reloads: u64,
@@ -93,15 +64,20 @@ pub struct BlockStore<B: Backing, M: MemBlocks> {
 
 fn le64(b: &[u8], at: usize) -> u64 {
     let mut a = [0u8; 8];
-    if let Some(s) = b.get(at..at + 8) {
-        a.copy_from_slice(s);
+    for (i, slot) in a.iter_mut().enumerate() {
+        if let Some(&x) = b.get(at + i) {
+            *slot = x;
+        }
     }
     u64::from_le_bytes(a)
 }
 
 fn put64(b: &mut [u8], at: usize, v: u64) {
-    if let Some(s) = b.get_mut(at..at + 8) {
-        s.copy_from_slice(&v.to_le_bytes());
+    let src = v.to_le_bytes();
+    for (i, x) in src.iter().enumerate() {
+        if let Some(slot) = b.get_mut(at + i) {
+            *slot = *x;
+        }
     }
 }
 
@@ -173,7 +149,9 @@ impl<B: Backing, M: MemBlocks> BlockStore<B, M> {
         let Some(src) = slot.get(HDR..HDR + n) else {
             return Err(Error::Invalid);
         };
-        out.copy_from_slice(src);
+        for (d, x) in out.iter_mut().zip(src.iter()) {
+            *d = *x;
+        }
         self.touch(i);
         Ok(())
     }
@@ -193,8 +171,12 @@ impl<B: Backing, M: MemBlocks> BlockStore<B, M> {
         let Some(dst) = slot.get_mut(HDR..HDR + data.len()) else {
             return Err(Error::Invalid);
         };
-        dst.copy_from_slice(data);
-        slot[META_DIRTY] = 1;
+        for (d, x) in dst.iter_mut().zip(data.iter()) {
+            *d = *x;
+        }
+        if let Some(d) = slot.get_mut(META_DIRTY) {
+            *d = 1;
+        }
         self.touch(i);
         Ok(())
     }
@@ -259,7 +241,9 @@ impl<B: Backing, M: MemBlocks> BlockStore<B, M> {
             return Err(Error::Invalid);
         };
         put64(slot, META_ID, id);
-        slot[META_DIRTY] = 0;
+        if let Some(d) = slot.get_mut(META_DIRTY) {
+            *d = 0;
+        }
         put64(slot, META_DISK, u64::MAX);
         put64(slot, META_USED, self.clock);
         Ok(i)
@@ -310,7 +294,9 @@ impl<B: Backing, M: MemBlocks> BlockStore<B, M> {
         self.stats.bytes_written += BLOCK as u64;
         self.stats.writeback += 1;
         if let Some(slot) = self.mem.get_mut(i) {
-            slot[META_DIRTY] = 0;
+            if let Some(d) = slot.get_mut(META_DIRTY) {
+                *d = 0;
+            }
             put64(slot, META_DISK, off);
         }
         Ok(())

@@ -27,6 +27,7 @@ pub enum Error {
 pub type Result<T> = core::result::Result<T, Error>;
 
 pub mod block;
+pub mod block_vec;
 pub mod extent;
 pub mod extent_vec;
 pub mod log;
