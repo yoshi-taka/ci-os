@@ -772,18 +772,20 @@ kfs は `buf_kb=64` 既定。
 
 ### 10.24 同一カーネル内での C vs Rust extent engine（2026-12-16 `[M]`）
 
-`experiments/rust-freestanding/extent_bench`: 同一アルゴリズム（foff 順の extent 配列、split/trim、隣接マージ）、固定容量 4096、20,000 ops（insert/truncate/lookup）、x86_64 runner kernel 7.0.0-1020-azure、`ktime_get_ns`、2ラウンド（単位 ns）。
+`experiments/rust-freestanding/extent_bench`: 同一アルゴリズム（foff 順の extent 配列、split/trim、隣接マージ）、固定容量 4096、20,000 ops（insert/truncate/lookup）、x86_64 runner kernel 7.0.0-1020-azure 系、`ktime_get_ns`、各 run 2ラウンド（単位 ns）。
 
-| round | C | Rust |
-|---|---:|---:|
-| 0 | 575,767 | 501,591 |
-| 1 | 437,016 | 417,408 |
+| run | C r0 | C r1 | Rust r0 | Rust r1 |
+|---|---:|---:|---:|---:|
+| 1 | 560,866 | 413,060 | 494,732 | 483,891 |
+| 2 | 575,767 | 437,016 | 501,591 | 417,408 |
+| 3 | 384,602 | 371,262 | 416,349 | 389,298 |
+| 中央値（6 sample） | **425,038** | | **450,650** | |
 
-両者 hash `29b2020c6ce9835a`、extents=10、errors=0、**MATCH**。
+全 run で hash `29b2020c6ce9835a`、extents=10、errors=0、**MATCH**。
 
 **観察**
-- この1 runでは Rust が両ラウンドとも C よりわずかに速い（−13%、−4.5%）。
-- 別 run では C 560,866/413,060、Rust 494,732/483,891 で、ラウンド間・run間のばらつきが差より大きい。**有意差は未確定**。反復が必要。
+- 中央値は C 425 µs、Rust 451 µs（Rust が約 6% 遅い）。
+- run 間のばらつきが ±25% 程度あり、差はノイズより小さい。**差なし**と判定する。
 - arm64 はモジュールの insmod が hang するため未計測（RCU stall、タスクは R 状態のまま NMI 不応答）。同じコードは userspace の arm64 では完走し、x86_64 カーネル内でも一致する。原因は未特定で、CI では arm64 を保留中。
 
 ## 11. 結果の解釈ルール
