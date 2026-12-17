@@ -1,25 +1,77 @@
 //! Disk-backed block store: memory-resident blocks with spill and reload.
 //!
-//! Resident blocks live in memory up to a configurable budget; everything else
-//! lives in the backing store. Memory-resident and disk-resident data are kept
-//! explicitly separate (`Mem` vs `Entry::Disk`), eviction is write-back, and a
-//! failed backing write leaves the block resident and readable.
+//! Memory-resident and disk-resident data are kept explicitly separate: a
+//! resident slot holds the block plus a small header (id, dirty, disk offset,
+//! LRU stamp), everything else lives in the backing store. Block `id` maps to
+//! the fixed disk offset `id * BLOCK`, so reloads need no side table.
+//! The resident storage is a trait: `Vec<Vec<u8>>` in tests, chunks in the
+//! kernel.
 //!
-//! Teardown is job-scoped: `discard` drops all in-memory state without walking
-//! the backing store, which the caller deletes as a whole.
+//! This LRU is a working design to be compared against kernel mechanisms
+//! (page cache / address_space) after integration, not a final policy.
 
 use alloc::vec::Vec;
 
 use crate::{Error, Result};
 
-pub const BLOCK: usize = 4096;
+const HDR: usize = 32;
+const META_ID: usize = 0; // u64, u64::MAX = free slot
+const META_DIRTY: usize = 8; // u8
+const META_DISK: usize = 16; // u64, u64::MAX = none
+const META_USED: usize = 24; // u64
+
+/// Bytes per resident slot (header plus payload).
+pub const SLOT: usize = 4096;
+/// Usable payload per slot.
+pub const BLOCK: usize = SLOT - HDR;
 
 /// Byte-addressed backing store (a file or block device in the kernel).
 pub trait Backing {
-    /// Reserve `len` bytes and return their offset.
-    fn alloc(&mut self, len: usize) -> Result<u64>;
+    /// Current backing length in bytes.
+    fn len(&mut self) -> Result<u64>;
+
+    fn is_empty(&mut self) -> Result<bool> {
+        Ok(self.len()? == 0)
+    }
     fn write(&mut self, off: u64, buf: &[u8]) -> Result<()>;
-    fn read(&mut self, off: u64, buf: &mut [u8]) -> Result<()>;
+    /// Read up to `buf.len()` bytes; returns the count actually read.
+    fn read(&mut self, off: u64, buf: &mut [u8]) -> Result<usize>;
+}
+
+/// Resident slot storage: `slots()` fixed-size `SLOT`-byte regions.
+pub trait MemBlocks {
+    fn slots(&self) -> usize;
+    fn try_reserve(&mut self, extra: usize) -> Result<()>;
+    fn push_zeroed(&mut self) -> Result<usize>;
+    fn get(&self, i: usize) -> Option<&[u8]>;
+    fn get_mut(&mut self, i: usize) -> Option<&mut [u8]>;
+}
+
+impl MemBlocks for Vec<Vec<u8>> {
+    fn slots(&self) -> usize {
+        self.len()
+    }
+
+    fn try_reserve(&mut self, extra: usize) -> Result<()> {
+        Vec::try_reserve(self, extra).map_err(|_| Error::NoMem)
+    }
+
+    fn push_zeroed(&mut self) -> Result<usize> {
+        Vec::try_reserve(self, 1).map_err(|_| Error::NoMem)?;
+        let mut slot = Vec::new();
+        slot.try_reserve_exact(SLOT).map_err(|_| Error::NoMem)?;
+        slot.resize(SLOT, 0);
+        self.push(slot);
+        Ok(self.len() - 1)
+    }
+
+    fn get(&self, i: usize) -> Option<&[u8]> {
+        <[Vec<u8>]>::get(self, i).map(|v| v.as_slice())
+    }
+
+    fn get_mut(&mut self, i: usize) -> Option<&mut [u8]> {
+        <[Vec<u8>]>::get_mut(self, i).map(|v| v.as_mut_slice())
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
@@ -31,46 +83,41 @@ pub struct Stats {
     pub bytes_read: u64,
 }
 
-struct Mem {
-    id: u64,
-    data: Vec<u8>,
-    dirty: bool,
-    used: u64,
-    disk: Option<u64>,
-}
-
-#[derive(Clone, Copy)]
-enum Loc {
-    Mem(usize),
-    Disk(u64),
-}
-
-struct Entry {
-    id: u64,
-    loc: Loc,
-}
-
-pub struct BlockStore<B: Backing> {
+pub struct BlockStore<B: Backing, M: MemBlocks> {
     backing: B,
+    mem: M,
     budget: usize,
-    resident: Vec<Mem>,
-    entries: Vec<Entry>,
     clock: u64,
     stats: Stats,
 }
 
-impl<B: Backing> BlockStore<B> {
-    pub fn new(backing: B, budget: usize) -> Result<Self> {
+fn le64(b: &[u8], at: usize) -> u64 {
+    let mut a = [0u8; 8];
+    if let Some(s) = b.get(at..at + 8) {
+        a.copy_from_slice(s);
+    }
+    u64::from_le_bytes(a)
+}
+
+fn put64(b: &mut [u8], at: usize, v: u64) {
+    if let Some(s) = b.get_mut(at..at + 8) {
+        s.copy_from_slice(&v.to_le_bytes());
+    }
+}
+
+fn disk_off(id: u64) -> Result<u64> {
+    id.checked_mul(BLOCK as u64).ok_or(Error::Overflow)
+}
+
+impl<B: Backing, M: MemBlocks> BlockStore<B, M> {
+    pub fn new(backing: B, mem: M, budget: usize) -> Result<Self> {
         if budget == 0 {
             return Err(Error::Invalid);
         }
-        let mut resident = Vec::new();
-        resident.try_reserve(budget).map_err(|_| Error::NoMem)?;
         Ok(Self {
             backing,
+            mem,
             budget,
-            resident,
-            entries: Vec::new(),
             clock: 0,
             stats: Stats::default(),
         })
@@ -81,7 +128,9 @@ impl<B: Backing> BlockStore<B> {
     }
 
     pub fn resident(&self) -> usize {
-        self.resident.len()
+        (0..self.mem.slots())
+            .filter(|&i| self.id_at(i) != u64::MAX)
+            .count()
     }
 
     pub fn backing(&self) -> &B {
@@ -91,22 +140,42 @@ impl<B: Backing> BlockStore<B> {
     /// Read `out` from block `id`; absent blocks read as zeros.
     pub fn read_block(&mut self, id: u64, out: &mut [u8]) -> Result<()> {
         let n = out.len().min(BLOCK);
-        let out = match out.get_mut(..n) {
-            Some(o) => o,
-            None => return Err(Error::Invalid),
+        let Some(out) = out.get_mut(..n) else {
+            return Err(Error::Invalid);
         };
-        if self.find(id).is_none() {
-            out.fill(0);
-            return Ok(());
-        }
-        let m = self.ensure_resident(id)?;
-        match self.resident.get(m).and_then(|r| r.data.get(..n)) {
-            Some(src) => {
-                out.copy_from_slice(src);
-                Ok(())
+        let i = match self.find(id) {
+            Some(i) => i,
+            None => {
+                let off = disk_off(id)?;
+                let end = off.checked_add(BLOCK as u64).ok_or(Error::Overflow)?;
+                if self.backing.len()? < end {
+                    out.fill(0);
+                    return Ok(());
+                }
+                let i = self.alloc_slot(id)?;
+                let Some(slot) = self.mem.get_mut(i) else {
+                    return Err(Error::Invalid);
+                };
+                let Some(payload) = slot.get_mut(HDR..HDR + BLOCK) else {
+                    return Err(Error::Invalid);
+                };
+                payload.fill(0);
+                let got = self.backing.read(off, payload)?;
+                self.stats.bytes_read += got as u64;
+                self.stats.reloads += 1;
+                put64(slot, META_DISK, off);
+                i
             }
-            None => Err(Error::Invalid),
-        }
+        };
+        let Some(slot) = self.mem.get(i) else {
+            return Err(Error::Invalid);
+        };
+        let Some(src) = slot.get(HDR..HDR + n) else {
+            return Err(Error::Invalid);
+        };
+        out.copy_from_slice(src);
+        self.touch(i);
+        Ok(())
     }
 
     /// Write `data` into block `id` (at most one block).
@@ -114,152 +183,136 @@ impl<B: Backing> BlockStore<B> {
         if data.len() > BLOCK {
             return Err(Error::Invalid);
         }
-        let m = self.ensure_resident(id)?;
-        let Some(mem) = self.resident.get_mut(m) else {
+        let i = match self.find(id) {
+            Some(i) => i,
+            None => self.alloc_slot(id)?,
+        };
+        let Some(slot) = self.mem.get_mut(i) else {
             return Err(Error::Invalid);
         };
-        let Some(dst) = mem.data.get_mut(..data.len()) else {
+        let Some(dst) = slot.get_mut(HDR..HDR + data.len()) else {
             return Err(Error::Invalid);
         };
         dst.copy_from_slice(data);
-        mem.dirty = true;
+        slot[META_DIRTY] = 1;
+        self.touch(i);
         Ok(())
     }
 
     /// Write every dirty resident block back to disk.
     pub fn flush(&mut self) -> Result<()> {
-        for m in 0..self.resident.len() {
-            if self.resident[m].dirty {
-                self.write_back(m)?;
+        for i in 0..self.mem.slots() {
+            if self.id_at(i) != u64::MAX && self.dirty_at(i) {
+                self.write_back(i)?;
             }
         }
         Ok(())
     }
 
-    /// Drop all in-memory state; the backing store is left intact for the
-    /// caller to discard as a whole.
+    /// Drop all in-memory state; the backing store is left for the caller to
+    /// discard as a whole (job-scoped teardown).
     pub fn discard(&mut self) {
-        self.resident.clear();
-        self.entries.clear();
+        for i in 0..self.mem.slots() {
+            if let Some(slot) = self.mem.get_mut(i) {
+                put64(slot, META_ID, u64::MAX);
+            }
+        }
+    }
+
+    fn id_at(&self, i: usize) -> u64 {
+        self.mem
+            .get(i)
+            .map(|s| le64(s, META_ID))
+            .unwrap_or(u64::MAX)
+    }
+
+    fn dirty_at(&self, i: usize) -> bool {
+        self.mem
+            .get(i)
+            .and_then(|s| s.get(META_DIRTY))
+            .is_some_and(|&d| d != 0)
     }
 
     fn find(&self, id: u64) -> Option<usize> {
-        self.entries.binary_search_by_key(&id, |e| e.id).ok()
+        (0..self.mem.slots()).find(|&i| self.id_at(i) == id)
     }
 
-    fn touch(&mut self, m: usize) {
+    fn touch(&mut self, i: usize) {
         self.clock += 1;
-        if let Some(r) = self.resident.get_mut(m) {
-            r.used = self.clock;
+        if let Some(slot) = self.mem.get_mut(i) {
+            put64(slot, META_USED, self.clock);
         }
     }
 
-    /// Make block `id` resident and return its slot. Reserves the entry before
-    /// any eviction so a failed operation leaks nothing.
-    fn ensure_resident(&mut self, id: u64) -> Result<usize> {
-        if let Some(e) = self.find(id) {
-            match self.entries[e].loc {
-                Loc::Mem(m) => {
-                    self.touch(m);
-                    return Ok(m);
-                }
-                Loc::Disk(off) => {
-                    let m = self.make_room()?;
-                    let Some(mem) = self.resident.get_mut(m) else {
-                        return Err(Error::Invalid);
-                    };
-                    let Some(data) = mem.data.get_mut(..) else {
-                        return Err(Error::Invalid);
-                    };
-                    self.backing.read(off, data)?;
-                    self.stats.bytes_read += BLOCK as u64;
-                    self.stats.reloads += 1;
-                    mem.id = id;
-                    mem.dirty = false;
-                    mem.disk = Some(off);
-                    self.entries[e].loc = Loc::Mem(m);
-                    self.touch(m);
-                    return Ok(m);
-                }
-            }
+    /// Get a free slot for `id`, evicting the LRU block when at budget.
+    fn alloc_slot(&mut self, id: u64) -> Result<usize> {
+        let mut free = (0..self.mem.slots()).find(|&i| self.id_at(i) == u64::MAX);
+        if free.is_none() && self.resident() >= self.budget {
+            self.evict_one()?;
+            free = (0..self.mem.slots()).find(|&i| self.id_at(i) == u64::MAX);
         }
-        // New block: reserve the entry first.
-        self.entries.try_reserve(1).map_err(|_| Error::NoMem)?;
-        let m = self.make_room()?;
-        let Some(mem) = self.resident.get_mut(m) else {
+        let i = match free {
+            Some(i) => i,
+            None => self.mem.push_zeroed()?,
+        };
+        let Some(slot) = self.mem.get_mut(i) else {
             return Err(Error::Invalid);
         };
-        mem.id = id;
-        mem.data.fill(0);
-        mem.dirty = false;
-        mem.disk = None;
-        self.touch(m);
-        let at = self.entries.partition_point(|e| e.id < id);
-        self.entries.insert(
-            at,
-            Entry {
-                id,
-                loc: Loc::Mem(m),
-            },
-        );
-        Ok(m)
+        put64(slot, META_ID, id);
+        slot[META_DIRTY] = 0;
+        put64(slot, META_DISK, u64::MAX);
+        put64(slot, META_USED, self.clock);
+        Ok(i)
     }
 
-    /// Return a resident slot, evicting the least recently used block.
-    fn make_room(&mut self) -> Result<usize> {
-        if self.resident.len() < self.budget {
-            let mut data = Vec::new();
-            data.try_reserve(BLOCK).map_err(|_| Error::NoMem)?;
-            data.resize(BLOCK, 0);
-            self.resident.try_reserve(1).map_err(|_| Error::NoMem)?;
-            self.resident.push(Mem {
-                id: u64::MAX,
-                data,
-                dirty: false,
-                used: 0,
-                disk: None,
-            });
-            return Ok(self.resident.len() - 1);
-        }
-        let mut victim = 0;
-        for i in 1..self.resident.len() {
-            if self.resident[i].used < self.resident[victim].used {
-                victim = i;
+    fn evict_one(&mut self) -> Result<()> {
+        let mut victim = None;
+        let mut oldest = u64::MAX;
+        for i in 0..self.mem.slots() {
+            if self.id_at(i) == u64::MAX {
+                continue;
+            }
+            let used = self.mem.get(i).map(|s| le64(s, META_USED)).unwrap_or(0);
+            if used < oldest {
+                oldest = used;
+                victim = Some(i);
             }
         }
-        if self.resident[victim].dirty || self.resident[victim].disk.is_none() {
-            self.write_back(victim)?;
+        let Some(v) = victim else {
+            return Ok(());
+        };
+        if self.dirty_at(v) {
+            self.write_back(v)?;
         }
-        let id = self.resident[victim].id;
-        let e = self.find(id).ok_or(Error::Invalid)?;
-        let off = self.resident[victim].disk.ok_or(Error::Invalid)?;
-        self.entries[e].loc = Loc::Disk(off);
         self.stats.evictions += 1;
-        Ok(victim)
+        if let Some(slot) = self.mem.get_mut(v) {
+            put64(slot, META_ID, u64::MAX);
+        }
+        Ok(())
     }
 
-    fn write_back(&mut self, m: usize) -> Result<()> {
-        let id = match self.resident.get(m) {
-            Some(r) => r.id,
+    fn write_back(&mut self, i: usize) -> Result<()> {
+        let (id, disk) = match self.mem.get(i) {
+            Some(s) => (le64(s, META_ID), le64(s, META_DISK)),
             None => return Err(Error::Invalid),
         };
-        let e = self.find(id).ok_or(Error::Invalid)?;
-        let off = match self.resident[m].disk {
-            Some(off) => off,
-            None => self.backing.alloc(BLOCK)?,
+        if id == u64::MAX {
+            return Err(Error::Invalid);
+        }
+        let off = match disk {
+            u64::MAX => disk_off(id)?,
+            off => off,
         };
-        let Some(data) = self.resident.get(m).and_then(|r| r.data.get(..BLOCK)) else {
+        let Some(data) = self.mem.get(i).and_then(|s| s.get(HDR..HDR + BLOCK)) else {
             return Err(Error::Invalid);
         };
         self.backing.write(off, data)?;
         self.stats.bytes_written += BLOCK as u64;
         self.stats.writeback += 1;
-        let Some(mem) = self.resident.get_mut(m) else {
-            return Err(Error::Invalid);
-        };
-        mem.dirty = false;
-        mem.disk = Some(off);
-        self.entries[e].loc = Loc::Mem(m);
+        if let Some(slot) = self.mem.get_mut(i) {
+            slot[META_DIRTY] = 0;
+            put64(slot, META_DISK, off);
+        }
         Ok(())
     }
 }
