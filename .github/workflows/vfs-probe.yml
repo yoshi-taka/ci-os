@@ -33,7 +33,7 @@ jobs:
 
       - name: kernel log
         if: always()
-        run: sudo dmesg > "vfs-probe-x86_64/dmesg-runner.txt" || true
+        run: sudo sh -c 'dmesg > vfs-probe-x86_64/dmesg-runner.txt' || true
 
       - name: upload
         if: always()
