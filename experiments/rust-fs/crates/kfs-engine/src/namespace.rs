@@ -7,6 +7,7 @@
 
 use alloc::vec::Vec;
 
+use crate::name_arena::{NameArena, NameRange};
 use crate::{Error, Result};
 
 pub type Ino = u64;
@@ -37,12 +38,6 @@ struct Child {
     ino: Ino,
 }
 
-#[derive(Clone, Copy)]
-struct NameRange {
-    off: u32,
-    len: u32,
-}
-
 struct Node {
     parent: Ino,
     kind: Kind,
@@ -71,8 +66,7 @@ impl Node {
 pub struct Namespace {
     nodes: Vec<Node>, // ino = index + 1
     free_nodes: Vec<Ino>,
-    names: Vec<u8>,
-    free_names: Vec<NameRange>,
+    names: NameArena<Vec<u8>>,
 }
 
 impl Namespace {
@@ -80,8 +74,7 @@ impl Namespace {
         let mut ns = Self {
             nodes: Vec::new(),
             free_nodes: Vec::new(),
-            names: Vec::new(),
-            free_names: Vec::new(),
+            names: NameArena::new(Vec::new()),
         };
         ns.nodes.try_reserve(1).map_err(|_| Error::NoMem)?;
         ns.nodes.push(Node::new(ROOT, Kind::Dir));
@@ -220,7 +213,7 @@ impl Namespace {
             .children
             .try_reserve(1)
             .map_err(|_| Error::NoMem)?;
-        let name = self.name_alloc(new_name)?;
+        let name = self.names.alloc(new_name)?;
 
         if let Some(t) = target {
             self.remove_child(new_dir, new_name, t);
@@ -297,12 +290,25 @@ impl Namespace {
     }
 
     fn name_of(&self, c: &Child) -> &[u8] {
-        &self.names[c.name_off as usize..][..c.name_len as usize]
+        self.names
+            .slice(NameRange {
+                off: c.name_off,
+                len: c.name_len as u32,
+            })
+            .unwrap_or(&[])
     }
 
     fn find(&self, n: &Node, name: &[u8]) -> Option<usize> {
         n.children
-            .binary_search_by(|c| self.name_of(c).cmp(name))
+            .binary_search_by(|c| {
+                self.names.cmp(
+                    NameRange {
+                        off: c.name_off,
+                        len: c.name_len as u32,
+                    },
+                    name,
+                )
+            })
             .ok()
     }
 
@@ -334,7 +340,7 @@ impl Namespace {
         if self.free_nodes.is_empty() {
             self.nodes.try_reserve(1).map_err(|_| Error::NoMem)?;
         }
-        let nr = self.name_alloc(name)?;
+        let nr = self.names.alloc(name)?;
 
         let ino = self.node_alloc(Node::new(dir, kind));
         let child = Child {
@@ -363,7 +369,7 @@ impl Namespace {
             .children
             .try_reserve(1)
             .map_err(|_| Error::NoMem)?;
-        let nr = self.name_alloc(name)?;
+        let nr = self.names.alloc(name)?;
         let child = Child {
             name_off: nr.off,
             name_len: nr.len as u16,
@@ -376,9 +382,20 @@ impl Namespace {
     fn insert_sorted(&mut self, dir: Ino, child: Child) {
         let at = {
             let n = &self.nodes[Self::slot(dir)];
-            let name = &self.names[child.name_off as usize..][..child.name_len as usize];
+            let newr = NameRange {
+                off: child.name_off,
+                len: child.name_len as u32,
+            };
             n.children
-                .binary_search_by(|c| self.name_of(c).cmp(name))
+                .binary_search_by(|c| {
+                    self.names.cmp_range(
+                        NameRange {
+                            off: c.name_off,
+                            len: c.name_len as u32,
+                        },
+                        newr,
+                    )
+                })
                 .unwrap_or_else(|i| i)
         };
         self.nodes[Self::slot(dir)].children.insert(at, child);
@@ -392,7 +409,7 @@ impl Namespace {
         if let Some(i) = at {
             let c = self.nodes[Self::slot(dir)].children.remove(i);
             debug_assert_eq!(c.ino, ino);
-            self.name_free(NameRange {
+            self.names.free(NameRange {
                 off: c.name_off,
                 len: c.name_len as u32,
             });
@@ -430,66 +447,6 @@ impl Namespace {
         } else {
             self.nodes.push(node);
             self.nodes.len() as Ino
-        }
-    }
-
-    fn name_alloc(&mut self, name: &[u8]) -> Result<NameRange> {
-        let mut best: Option<usize> = None;
-        for (i, r) in self.free_names.iter().enumerate() {
-            if r.len as usize >= name.len() && best.is_none_or(|b| self.free_names[b].len > r.len) {
-                best = Some(i);
-            }
-        }
-        if let Some(i) = best {
-            let r = self.free_names[i];
-            self.free_names[i] = NameRange {
-                off: r.off + name.len() as u32,
-                len: r.len - name.len() as u32,
-            };
-            if self.free_names[i].len == 0 {
-                self.free_names.swap_remove(i);
-            }
-            self.names[r.off as usize..][..name.len()].copy_from_slice(name);
-            return Ok(NameRange {
-                off: r.off,
-                len: name.len() as u32,
-            });
-        }
-        self.names
-            .try_reserve(name.len())
-            .map_err(|_| Error::NoMem)?;
-        let off = u32::try_from(self.names.len()).map_err(|_| Error::NoMem)?;
-        self.names.extend_from_slice(name);
-        Ok(NameRange {
-            off,
-            len: name.len() as u32,
-        })
-    }
-
-    fn name_free(&mut self, r: NameRange) {
-        let mut merged = r;
-        let mut i = 0;
-        while i < self.free_names.len() {
-            let f = self.free_names[i];
-            if f.off + f.len == merged.off {
-                merged = NameRange {
-                    off: f.off,
-                    len: f.len + merged.len,
-                };
-                self.free_names.remove(i);
-            } else if merged.off + merged.len == f.off {
-                merged = NameRange {
-                    off: merged.off,
-                    len: merged.len + f.len,
-                };
-                self.free_names.remove(i);
-            } else {
-                i += 1;
-            }
-        }
-        // Best effort: a push failure leaks the range but keeps correctness.
-        if self.free_names.try_reserve(1).is_ok() {
-            self.free_names.push(merged);
         }
     }
 }

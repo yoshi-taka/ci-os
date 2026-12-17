@@ -167,6 +167,24 @@ impl<S: ByteStorage> NameArena<S> {
         (r.len as usize).cmp(&name.len())
     }
 
+    /// Compare two stored names.
+    pub fn cmp_range(&self, a: NameRange, b: NameRange) -> Ordering {
+        let n = core::cmp::min(a.len, b.len);
+        for i in 0..n as usize {
+            let (Some(x), Some(y)) = (
+                self.store.get(a.off as usize + i),
+                self.store.get(b.off as usize + i),
+            ) else {
+                break;
+            };
+            match x.cmp(&y) {
+                Ordering::Equal => {}
+                o => return o,
+            }
+        }
+        a.len.cmp(&b.len)
+    }
+
     /// Copy a stored name into `out`.
     pub fn get(&self, r: NameRange, out: &mut [u8]) -> bool {
         if out.len() < r.len as usize {
@@ -219,5 +237,13 @@ impl<S: ByteStorage> NameArena<S> {
             self.store.set(off + i, *b);
         }
         Ok(())
+    }
+}
+
+impl<S: ByteStorage + AsRef<[u8]>> NameArena<S> {
+    /// Zero-copy view of a stored name, when the storage exposes its bytes.
+    pub fn slice(&self, r: NameRange) -> Option<&[u8]> {
+        let end = (r.off as usize).checked_add(r.len as usize)?;
+        self.store.as_ref().get(r.off as usize..end)
     }
 }
