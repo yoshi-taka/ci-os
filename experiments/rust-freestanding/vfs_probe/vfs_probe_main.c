@@ -6,6 +6,7 @@
 // entries), file data extents and blocks. Kernel memory is charged to the
 // job's memory cgroup (GFP_KERNEL_ACCOUNT).
 #include <linux/cred.h>
+#include <linux/dcache.h>
 #include <linux/fs.h>
 #include <linux/fs_context.h>
 #include <linux/init.h>
@@ -278,15 +279,15 @@ static struct inode *rustfs_iget(struct super_block *sb, u64 ino)
 static void rustfs_evict_inode(struct inode *inode)
 {
 	truncate_inode_pages_final(&inode->i_mapping);
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 5, 0)
-	clear_inode(inode);
-#endif
 	/* A still-linked file keeps its data; aux reattaches it on re-iget. */
 	if (S_ISREG(inode->i_mode) && inode->i_nlink == 0 && inode->i_private) {
 		rustfs_drop_file((u32)(unsigned long)inode->i_private);
 		inode->i_private = NULL;
 	}
 	rustfs_ns_close(inode->i_ino);
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 5, 0)
+	clear_inode(inode);
+#endif
 }
 
 /* ---------------- directory operations ---------------- */

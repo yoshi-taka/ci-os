@@ -145,6 +145,21 @@ fn kernel_namespace_matches_vec_namespace() {
     assert!(k.stat(kf).is_none());
     assert!(v.stat(vf).is_none());
 
+    // VFS inode lifecycle: each inode instantiation opens the node and
+    // records the data handle in aux; eviction closes it but a linked file
+    // keeps its data, so a later lookup reattaches to the same handle.
+    let a = k.create(ROOT, b"life", Kind::File).unwrap();
+    k.open(a).unwrap();
+    k.set_aux(a, 42).unwrap();
+    k.close(a).unwrap(); // icache eviction while still linked
+    assert_eq!(k.stat(a).unwrap().nlink, 1);
+    k.open(a).unwrap(); // re-iget
+    assert_eq!(k.aux(a).unwrap(), 42);
+    k.unlink(ROOT, b"life").unwrap();
+    assert!(k.stat(a).is_some(), "open-unlinked node stays observable");
+    k.close(a).unwrap();
+    assert!(k.stat(a).is_none(), "last close frees it");
+
     let s = k.stats();
     assert!(s.lookups > 0 && s.probes > 0, "{s:?}");
     assert!(s.rehashes > 0 && s.inserts > 0 && s.node_allocs > 0, "{s:?}");
