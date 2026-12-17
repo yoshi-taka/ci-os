@@ -832,18 +832,23 @@ peak は当初 cgroup `memory.peak` の前後差で記録したが単調値の�
 | ext4 | 203 | 69 | 133 | 45,024 |
 | kfs | 101 | 62 | 51 | 4,392 |
 
-**n = 100,000**
+**n = 100,000**（`memory.current` サンプリング、0.02 s 間隔）
 
-| fs | create | read | remove |
-|---|---:|---:|---:|
-| tmpfs | 1,090 | 585 | 792 |
-| ext4 | 3,758 | 826 | 2,257 |
-| kfs | 3,166 | 632 | 553 |
+| fs | create | read | remove | peak ΔKiB |
+|---|---:|---:|---:|---:|
+| tmpfs | 888 | 488 | 701 | 68,824 |
+| ext4 | 4,913 | 1,197 | 2,096 | 9,412 |
+| kfs | 4,249 | 563 | 473 | 20,516 |
+
+先行 run（peak サンプリング前）の時間は tmpfs 1,090/585/792、ext4 3,758/826/2,257、kfs 3,166/632/553 で、
+run 間のばらつきは 20–30% 程度。
 
 **観察**
-- 10k でも 100k でも kfs の read/remove は tmpfs 並み、create は 100k で ext4 に接近（kfs 3.2 s vs ext4 3.8 s）。
-- kfs の remove は最速（100k で 553 ms、ext4 の 1/4）。
-- 1M / 10M と peak メモリは `workflow_dispatch` の `scale_n` と新サンプラで追記する。
+- 10k でも 100k でも kfs の read/remove は tmpfs 並み。remove は最速（100k で 473 ms、ext4 の 1/4）。
+- create は kfs と ext4 がほぼ同等（4.2 s vs 4.9 s）、tmpfs が速い。
+- peak メモリは tmpfs が最大（shmem は cgroup に全額課金）。ext4 の page cache はこの cgroup には
+  ほとんど現れず、kfs は中間。同一予算での比較は cgroup 課金の性質も含めて解釈する。
+- 1M / 10M は `workflow_dispatch` の `scale_n` で実行する。
 
 ## 11. 結果の解釈ルール
 
