@@ -174,6 +174,14 @@ struct kfs_sb_info {
 	atomic64_t n_children;
 	atomic64_t n_names;
 	atomic64_t n_extents;
+	/* create-scaling counters (monotonic for the mount's lifetime) */
+	atomic64_t st_node_find;
+	atomic64_t st_node_probe;
+	atomic64_t st_child_find;
+	atomic64_t st_child_scan;
+	atomic64_t st_alloc_node;
+	atomic64_t st_alloc_child;
+	atomic64_t st_alloc_extent;
 	DECLARE_HASHTABLE(nodes, KFS_HASH_BITS);
 	spinlock_t nodes_lock;
 };
@@ -183,13 +191,50 @@ static struct kfs_sb_info *KFS_SBI(struct super_block *sb)
 	return sb->s_fs_info;
 }
 
+/* The single mounted instance, for on-demand counter snapshots. */
+static struct kfs_sb_info *kfs_stats_sbi;
+
+static void kfs_dump_ops(struct kfs_sb_info *sbi, const char *phase)
+{
+	pr_info("kfs: ops phase=%s node_find=%lld node_probe=%lld child_find=%lld child_scan=%lld alloc_node=%lld alloc_child=%lld alloc_extent=%lld kw_calls=%lld kw_bytes=%lld\n",
+		phase,
+		atomic64_read(&sbi->st_node_find),
+		atomic64_read(&sbi->st_node_probe),
+		atomic64_read(&sbi->st_child_find),
+		atomic64_read(&sbi->st_child_scan),
+		atomic64_read(&sbi->st_alloc_node),
+		atomic64_read(&sbi->st_alloc_child),
+		atomic64_read(&sbi->st_alloc_extent),
+		atomic64_read(&sbi->st_kw_calls),
+		atomic64_read(&sbi->st_kw_bytes));
+}
+
+static int kfs_stats_get(char *buf, const struct kernel_param *kp)
+{
+	(void)buf;
+	(void)kp;
+	if (kfs_stats_sbi)
+		kfs_dump_ops(kfs_stats_sbi, "snapshot");
+	return 0;
+}
+
+static const struct kernel_param_ops kfs_stats_ops = {
+	.get = kfs_stats_get,
+};
+
+module_param_cb(stats_dump, &kfs_stats_ops, NULL, 0444);
+MODULE_PARM_DESC(stats_dump, "read: log the current mount's scaling counters");
+
 static struct kfs_node *kfs_node_find(struct kfs_sb_info *sbi, u64 ino)
 {
 	struct kfs_node *n;
 	unsigned long flags;
 
 	spin_lock_irqsave(&sbi->nodes_lock, flags);
-	hash_for_each_possible(sbi->nodes, n, hash, ino) {
+	atomic64_inc(&sbi->st_node_find);
+	hlist_for_each_entry(n, &sbi->nodes[hash_min(ino, HASH_BITS(sbi->nodes))],
+			     hash) {
+		atomic64_inc(&sbi->st_node_probe);
 		if (n->ino == ino) {
 			spin_unlock_irqrestore(&sbi->nodes_lock, flags);
 			return n;
@@ -207,6 +252,7 @@ static struct kfs_node *kfs_node_create(struct kfs_sb_info *sbi, u64 ino,
 
 	if (!n)
 		return NULL;
+	atomic64_inc(&sbi->st_alloc_node);
 	n->ino = ino;
 	n->sbi = sbi;
 	n->mode = mode;
@@ -230,7 +276,9 @@ static struct kfs_child *kfs_child_find(struct kfs_node *n, const char *name,
 					size_t len){
 	struct kfs_child *c;
 
+	atomic64_inc(&n->sbi->st_child_find);
 	list_for_each_entry(c, &n->children, list) {
+		atomic64_inc(&n->sbi->st_child_scan);
 		if (strlen(c->name) == len && !memcmp(c->name, name, len))
 			return c;
 	}
@@ -245,6 +293,7 @@ static int kfs_child_add(struct kfs_node *n, const char *name, size_t len,
 
 	if (!c)
 		return -ENOMEM;
+	atomic64_inc(&n->sbi->st_alloc_child);
 	memcpy(c->name, name, len);
 	c->name[len] = 0;
 	c->ino = ino;
@@ -339,12 +388,14 @@ static int kfs_extent_replace(struct kfs_node *n, u64 foff, u64 doff, u64 len)
 	new = kmalloc(sizeof(*new), GFP_KERNEL);
 	if (!new)
 		return -ENOMEM;
+	atomic64_inc(&n->sbi->st_alloc_extent);
 	if (split) {
 		right = kmalloc(sizeof(*right), GFP_NOFS);
 		if (!right) {
 			kfree(new);
 			return -ENOMEM;
 		}
+		atomic64_inc(&n->sbi->st_alloc_extent);
 	}
 
 	list_for_each_entry_safe(e, tmp, &n->extents, list) {
@@ -1832,6 +1883,7 @@ static void kfs_put_super(struct super_block *sb)
 		atomic64_read(&sbi->st_flush_ns));
 	kvfree(sbi->wbuf);
 
+	kfs_dump_ops(sbi, "umount");
 	pr_info("kfs: index nodes=%lld node_bytes=%lld children=%lld child_bytes=%lld name_bytes=%lld extents=%lld extent_bytes=%lld approx_bytes=%lld\n",
 		atomic64_read(&sbi->n_nodes),
 		atomic64_read(&sbi->n_nodes) * (long long)sizeof(struct kfs_node),
@@ -1862,6 +1914,7 @@ static void kfs_put_super(struct super_block *sb)
 		kfree(n);
 	}
 	spin_unlock_irqrestore(&sbi->nodes_lock, flags);
+	kfs_stats_sbi = NULL;
 	kfree(sbi);
 	sb->s_fs_info = NULL;
 }
@@ -1890,6 +1943,7 @@ static int kfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	hash_init(sbi->nodes);
 	atomic64_set(&sbi->next_ino, 1);
 	sb->s_fs_info = sbi;
+	kfs_stats_sbi = sbi;
 
 	pr_info("kfs: mount source=%s\n", fc->source ? fc->source : "(null)");
 	if (!fc->source) {
@@ -2006,6 +2060,7 @@ err_file:
 	filp_close(sbi->backing, NULL);
 	sbi->backing = NULL;
 err_sbi:
+	kfs_stats_sbi = NULL;
 	kfree(sbi);
 	sb->s_fs_info = NULL;
 	return err;
