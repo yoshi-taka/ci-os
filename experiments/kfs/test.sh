@@ -189,8 +189,8 @@ fi
 
 umount "$MNT"
 rmmod kfs
-dmesg | tail -40 > "$OUT/dmesg.txt"
-dmesg | grep -E 'WARNING:|BUG:|Oops|general protection|Unable to handle' > "$OUT/kernel-errors.txt" || true
+dmesg > "$OUT/dmesg.txt"
+dmesg | grep -E -A20 'WARNING:|BUG:|Oops|general protection|Unable to handle' > "$OUT/kernel-errors.txt" || true
 du -h "$IMG" > "$OUT/store-size.txt"
 cat "$OUT/store-size.txt"
 echo "== index memory / store =="
