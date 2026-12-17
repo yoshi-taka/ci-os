@@ -30,11 +30,13 @@ pub mod block;
 pub mod extent;
 pub mod extent_vec;
 pub mod log;
+pub mod name_arena;
 pub mod namespace;
 pub mod pool;
 
 pub use block::{Backing, BlockStore};
 pub use extent::{Extent, ExtentMap, Segment};
 pub use log::{Rec, RecKind, Super};
+pub use name_arena::{ByteStorage, NameArena, NameRange};
 pub use namespace::{Ino, Kind, Namespace, Stat};
 pub use pool::Pool;
