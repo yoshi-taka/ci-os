@@ -16,8 +16,9 @@
 #include <linux/uaccess.h>
 #include <linux/uio.h>
 
-extern bool rustfs_init(void);
+extern bool rustfs_init(u64 mem_blocks);
 extern void rustfs_exit(void);
+extern void rustfs_stats(void);
 extern u32 rustfs_new_file(void);
 extern void rustfs_drop_file(u32 h);
 extern ssize_t rustfs_read(u32 h, u8 *buf, size_t n, u64 pos);
@@ -34,6 +35,45 @@ static const struct super_operations rustfs_super_operations;
 
 void *kfs_chunk_alloc(size_t bytes);
 void kfs_chunk_free(void *p, size_t bytes);
+u64 kfs_backing_len(void);
+ssize_t kfs_backing_write(u64 off, const void *buf, size_t len);
+ssize_t kfs_backing_read(u64 off, void *buf, size_t len);
+void kfs_report(u64 reloads, u64 evictions, u64 writeback, u64 written, u64 read);
+
+static struct file *rustfs_backing;
+
+static int rustfs_mem_blocks = 64;
+module_param(rustfs_mem_blocks, int, 0444);
+MODULE_PARM_DESC(rustfs_mem_blocks, "resident data blocks in memory");
+
+u64 kfs_backing_len(void)
+{
+	return rustfs_backing ? (u64)i_size_read(file_inode(rustfs_backing)) : 0;
+}
+
+ssize_t kfs_backing_write(u64 off, const void *buf, size_t len)
+{
+	loff_t pos = off;
+
+	if (!rustfs_backing)
+		return -EIO;
+	return kernel_write(rustfs_backing, buf, len, &pos);
+}
+
+ssize_t kfs_backing_read(u64 off, void *buf, size_t len)
+{
+	loff_t pos = off;
+
+	if (!rustfs_backing)
+		return -EIO;
+	return kernel_read(rustfs_backing, buf, len, &pos);
+}
+
+void kfs_report(u64 reloads, u64 evictions, u64 writeback, u64 written, u64 read)
+{
+	pr_info("rustfs: cache reloads=%llu evictions=%llu writeback=%llu written=%llu read=%llu\n",
+		reloads, evictions, writeback, written, read);
+}
 
 static void *rustfs_chunks[RUSTFS_CHUNKS_MAX];
 static int rustfs_nchunks;
@@ -227,16 +267,37 @@ static const struct inode_operations rustfs_file_inode_operations = {
 
 /* ---------------- mount ---------------- */
 
+static void rustfs_put_super(struct super_block *sb)
+{
+	if (rustfs_backing) {
+		filp_close(rustfs_backing, NULL);
+		rustfs_backing = NULL;
+	}
+}
+
 static const struct super_operations rustfs_super_operations = {
 	.statfs = simple_statfs,
+	.put_super = rustfs_put_super,
 };
 
 static int rustfs_fill_super(struct super_block *sb, struct fs_context *fc)
 {
-	struct inode *inode = new_inode(sb);
+	struct inode *inode;
+	int err;
 
-	if (!inode)
+	if (!fc->source)
+		return -EINVAL;
+	rustfs_backing = filp_open(fc->source, O_RDWR | O_CREAT | O_LARGEFILE, 0600);
+	if (IS_ERR(rustfs_backing)) {
+		err = PTR_ERR(rustfs_backing);
+		rustfs_backing = NULL;
+		return err;
+	}
+	inode = new_inode(sb);
+	if (!inode) {
+		rustfs_put_super(sb);
 		return -ENOMEM;
+	}
 	inode->i_mode = S_IFDIR | 0755;
 	inode->i_op = &rustfs_dir_inode_operations;
 	inode->i_fop = &simple_dir_operations;
@@ -274,7 +335,7 @@ static int __init rustfs_probe_init(void)
 {
 	int ret;
 
-	if (!rustfs_init())
+	if (!rustfs_init((u64)rustfs_mem_blocks))
 		return -ENOMEM;
 	ret = register_filesystem(&rustfs_fs_type);
 	if (ret) {
@@ -290,6 +351,7 @@ static void __exit rustfs_probe_exit(void)
 	int i;
 
 	unregister_filesystem(&rustfs_fs_type);
+	rustfs_stats();
 	rustfs_exit();
 	for (i = 0; i < rustfs_nchunks; i++)
 		kfree(rustfs_chunks[i]);

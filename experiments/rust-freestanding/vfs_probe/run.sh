@@ -49,7 +49,10 @@ if kill -0 "$pid" 2>/dev/null; then
 	exit 1
 fi
 wait "$pid" 2>/dev/null || fail "insmod"
-timeout 60 mount -t rustfs none "$MNT" || {
+RIMG=/tmp/rustfs-backing.img
+rm -f "$RIMG"
+truncate -s 256M "$RIMG"
+timeout 60 mount -t rustfs "$RIMG" "$MNT" || {
 	rmmod rustfs_probe
 	fail "mount"
 }
@@ -73,6 +76,7 @@ fi
 echo "== umount/rmmod =="
 umount "$MNT" || fail "umount"
 rmmod rustfs_probe || fail "rmmod"
+rm -f "$RIMG"
 
 dmesg | grep -E "rustfs" | tee "$OUT/dmesg.txt"
 grep -E 'WARNING:|BUG:|Oops|general protection|Unable to handle' "$OUT/dmesg.txt" \

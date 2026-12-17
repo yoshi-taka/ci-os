@@ -8,6 +8,7 @@ KO="$HERE/kfs.ko"
 IMG="${KFS_IMG:-/tmp/kfs-life.img}"
 MNT="${KFS_MNT:-/tmp/kfs-life-mnt}"
 EXT4_IMG="${EXT4_IMG:-/tmp/ext4-life.img}"
+RUSTFS_IMG="${RUSTFS_IMG:-/tmp/rustfs-life.img}"
 EXT4_MNT="${EXT4_MNT:-/tmp/ext4-life-mnt}"
 OUT="${1:-$HERE/kfs-life-results}"
 REPS="${2:-5}"
@@ -94,8 +95,10 @@ done
 if [ -n "${RUSTFS_KO:-}" ]; then
 	insmod "$RUSTFS_KO" || exit 1
 	for rep in $(seq 1 "$REPS"); do
+		rm -f "$RUSTFS_IMG"
+		truncate -s "${IMG_MB}M" "$RUSTFS_IMG"
 		t0=$(now_ms)
-		mount -t rustfs none "$MNT" || exit 1
+		mount -t rustfs "$RUSTFS_IMG" "$MNT" || exit 1
 		t1=$(now_ms)
 		cp -a "$SRC/." "$MNT/"
 		t2=$(now_ms)
@@ -103,6 +106,7 @@ if [ -n "${RUSTFS_KO:-}" ]; then
 		t3=$(now_ms)
 		sync
 		umount "$MNT"
+		rm -f "$RUSTFS_IMG"
 		t4=$(now_ms)
 		record rustfs "$rep" "$t0" "$t1" "$t2" "$t3" "$t4"
 	done

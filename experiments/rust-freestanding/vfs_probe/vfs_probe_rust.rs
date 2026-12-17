@@ -1,11 +1,14 @@
 //! Minimal VFS filesystem data path in freestanding no_std Rust.
 //!
-//! The C shim owns the VFS objects (superblock, inodes, dentries, file ops);
-//! Rust owns file data: extents mapping file offsets to blocks, and the block
-//! pool. No `alloc` crate and no dependency on Rust for Linux.
+//! Memory-resident blocks are explicitly separated from disk-resident data:
+//! file data goes through `BlockStore`, which spills to a backing file
+//! supplied by the C shim. No `alloc` crate and no dependency on Rust for
+//! Linux.
 
 #![no_std]
 
+#[path = "../../rust-fs/crates/kfs-engine/src/block.rs"]
+mod block;
 #[path = "../../rust-fs/crates/kfs-engine/src/extent.rs"]
 mod extent;
 #[path = "../../rust-fs/crates/kfs-engine/src/pool.rs"]
@@ -44,13 +47,16 @@ fn panic(_info: &PanicInfo) -> ! {
 extern "C" {
     fn kfs_chunk_alloc(bytes: usize) -> *mut u8;
     fn kfs_chunk_free(ptr: *mut u8, bytes: usize);
+    fn kfs_backing_len() -> u64;
+    fn kfs_backing_write(off: u64, buf: *const u8, len: usize) -> isize;
+    fn kfs_backing_read(off: u64, buf: *mut u8, len: usize) -> isize;
+    fn kfs_report(reloads: u64, evictions: u64, writeback: u64, written: u64, read: u64);
 }
 
 const CHUNK: usize = 4096;
-const BLOCK: usize = 512;
 const MAX_FILES: usize = 128;
 const FILE_CHUNKS: usize = 8;
-const BLOCK_CHUNKS: usize = 64;
+const DATA_CHUNKS: usize = 64;
 
 struct KernelSource;
 
@@ -86,66 +92,85 @@ impl<T: 'static> pool::ChunkSource<T> for KernelSource {
     }
 }
 
+struct FileBacking;
+
+impl block::Backing for FileBacking {
+    fn len(&mut self) -> Result<u64> {
+        Ok(unsafe { kfs_backing_len() })
+    }
+
+    fn write(&mut self, off: u64, buf: &[u8]) -> Result<()> {
+        let r = unsafe { kfs_backing_write(off, buf.as_ptr().cast(), buf.len()) };
+        if r == buf.len() as isize {
+            Ok(())
+        } else {
+            Err(Error::Invalid)
+        }
+    }
+
+    fn read(&mut self, off: u64, buf: &mut [u8]) -> Result<usize> {
+        let r = unsafe { kfs_backing_read(off, buf.as_mut_ptr().cast(), buf.len()) };
+        if r < 0 {
+            Err(Error::Invalid)
+        } else {
+            Ok(r as usize)
+        }
+    }
+}
+
 struct FileData {
     map: extent::ExtentMap<chunked::ChunkedExtents<KernelSource, FILE_CHUNKS>>,
 }
 
+type DataStore = block::BlockStore<FileBacking, chunked::ChunkedVec<KernelSource, u8, DATA_CHUNKS>>;
+
 static mut FILES: Option<pool::Pool<FileData, MAX_FILES>> = None;
-static mut DATA: Option<pool::Pool<[u8; BLOCK], BLOCK_CHUNKS>> = None;
+static mut STORE: Option<DataStore> = None;
 
 fn files() -> Option<&'static mut pool::Pool<FileData, MAX_FILES>> {
     unsafe { (*core::ptr::addr_of_mut!(FILES)).as_mut() }
 }
 
-fn data() -> Option<&'static mut pool::Pool<[u8; BLOCK], BLOCK_CHUNKS>> {
-    unsafe { (*core::ptr::addr_of_mut!(DATA)).as_mut() }
-}
-
-fn slots() -> usize {
-    data().map(|p| p.slots_per_chunk()).unwrap_or(0)
-}
-
-fn handle(dense: u32) -> u32 {
-    let s = slots() as u32;
-
-    if s == 0 {
-        return u32::MAX;
-    }
-    ((dense / s) << 16) | (dense % s)
-}
-
-fn block(dense: u32) -> Option<&'static [u8; BLOCK]> {
-    let d = data()?;
-
-    d.get(handle(dense)).map(|b| &*b)
-}
-
-fn block_mut(dense: u32) -> Option<&'static mut [u8; BLOCK]> {
-    let d = data()?;
-
-    d.get_mut(handle(dense))
+fn store() -> Option<&'static mut DataStore> {
+    unsafe { (*core::ptr::addr_of_mut!(STORE)).as_mut() }
 }
 
 #[no_mangle]
-pub extern "C" fn rustfs_init() -> bool {
+pub extern "C" fn rustfs_init(mem_blocks: u64) -> bool {
+    if mem_blocks == 0 {
+        return false;
+    }
+    let mem: chunked::ChunkedVec<KernelSource, u8, DATA_CHUNKS> =
+        chunked::ChunkedVec::new(KernelSource);
+    let Ok(store) = block::BlockStore::new(FileBacking, mem, mem_blocks as usize) else {
+        return false;
+    };
     unsafe {
         FILES = Some(pool::Pool::new());
-        DATA = Some(pool::Pool::new());
+        STORE = Some(store);
     }
     true
 }
 
 #[no_mangle]
 pub extern "C" fn rustfs_exit() {
+    if let Some(st) = store() {
+        let _ = st.flush();
+    }
     unsafe {
+        STORE = None;
         if let Some(f) = (*core::ptr::addr_of_mut!(FILES)).as_mut() {
             f.release(&mut KernelSource);
         }
-        if let Some(d) = (*core::ptr::addr_of_mut!(DATA)).as_mut() {
-            d.release(&mut KernelSource);
-        }
         FILES = None;
-        DATA = None;
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn rustfs_stats() {
+    if let Some(st) = store() {
+        let s = st.stats();
+        unsafe { kfs_report(s.reloads, s.evictions, s.writeback, s.bytes_written, s.bytes_read) };
     }
 }
 
@@ -154,7 +179,7 @@ pub extern "C" fn rustfs_new_file() -> u32 {
     let Some(files) = files() else {
         return u32::MAX;
     };
-    if data().is_none() {
+    if store().is_none() {
         return u32::MAX;
     }
     let file = FileData {
@@ -185,7 +210,6 @@ pub extern "C" fn rustfs_read(h: u32, buf: *mut u8, n: usize, pos: u64) -> isize
     if buf.is_null() {
         return -22;
     }
-    let out = unsafe { core::slice::from_raw_parts_mut(buf, n) };
     let mut done = 0;
 
     for seg in fd.map.segments(pos, n as u64) {
@@ -198,26 +222,27 @@ pub extern "C" fn rustfs_read(h: u32, buf: *mut u8, n: usize, pos: u64) -> isize
 
                 while i < l {
                     let linear = d + i as u64;
-                    let dense = (linear / BLOCK as u64) as u32;
-                    let boff = (linear % BLOCK as u64) as usize;
-                    let take = core::cmp::min(BLOCK - boff, l - i);
-                    let Some(b) = block(dense) else {
+                    let id = linear / block::BLOCK as u64;
+                    let boff = (linear % block::BLOCK as u64) as usize;
+                    let take = core::cmp::min(block::BLOCK - boff, l - i);
+                    let Some(st) = store() else {
                         return if done > 0 { done as isize } else { -5 };
                     };
-
+                    let mut tmp = [0u8; block::BLOCK];
+                    if st.read_block(id, &mut tmp).is_err() {
+                        return if done > 0 { done as isize } else { -5 };
+                    }
                     unsafe {
                         core::ptr::copy_nonoverlapping(
-                            b.as_ptr().add(boff),
-                            out.as_mut_ptr().add(at + i),
+                            tmp.as_ptr().add(boff),
+                            buf.add(at + i),
                             take,
                         )
                     };
                     i += take;
                 }
             }
-            None => unsafe {
-                core::ptr::write_bytes(out.as_mut_ptr().add(at), 0, l);
-            },
+            None => unsafe { core::ptr::write_bytes(buf.add(at), 0, l) },
         }
         done += l;
     }
@@ -235,75 +260,29 @@ pub extern "C" fn rustfs_write(h: u32, buf: *const u8, n: usize, pos: u64) -> is
     if buf.is_null() {
         return -22;
     }
-    let src = unsafe { core::slice::from_raw_parts(buf, n) };
     let mut done = 0;
 
     while done < n {
         let cur = pos + done as u64;
-        let bstart = cur - cur % BLOCK as u64;
-        let boff = (cur % BLOCK as u64) as usize;
-        let take = core::cmp::min(BLOCK - boff, n - done);
-
-        let mapped = fd
-            .map
-            .lookup(bstart)
-            .filter(|(_, avail)| *avail >= BLOCK as u64)
-            .map(|(d, _)| (d / BLOCK as u64) as u32);
-
-        let dense = match mapped {
-            Some(dense) => dense,
-            None => {
-                // Read-modify-write of one block: keep old bytes, install the
-                // full-block extent, then overwrite the new range.
-                let mut tmp = [0u8; BLOCK];
-
-                for seg in fd.map.segments(bstart, BLOCK as u64) {
-                    if let Some(d) = seg.doff {
-                        let from = (seg.foff - bstart) as usize;
-
-                        for i in 0..seg.len as usize {
-                            let linear = d + i as u64;
-                            let Some(b) = block((linear / BLOCK as u64) as u32) else {
-                                return if done > 0 { done as isize } else { -5 };
-                            };
-
-                            unsafe {
-                                *tmp.get_unchecked_mut(from + i) =
-                                    *b.get_unchecked((linear % BLOCK as u64) as usize);
-                            }
-                        }
-                    }
-                }
-                let Some(d) = data() else {
-                    return if done > 0 { done as isize } else { -5 };
-                };
-                let bh = match d.try_alloc(tmp, &mut KernelSource) {
-                    Ok(b) => b,
-                    Err(_) => return if done > 0 { done as isize } else { -12 },
-                };
-                let dense = (bh >> 16) * d.slots_per_chunk() as u32 + (bh & 0xffff);
-
-                if fd
-                    .map
-                    .insert(bstart, dense as u64 * BLOCK as u64, BLOCK as u64)
-                    .is_err()
-                {
-                    return if done > 0 { done as isize } else { -12 };
-                }
-                dense
-            }
-        };
-
-        let Some(b) = block_mut(dense) else {
+        let bstart = cur - cur % block::BLOCK as u64;
+        let boff = (cur % block::BLOCK as u64) as usize;
+        let take = core::cmp::min(block::BLOCK - boff, n - done);
+        let id = bstart / block::BLOCK as u64;
+        let Some(st) = store() else {
             return if done > 0 { done as isize } else { -5 };
         };
-        unsafe {
-            core::ptr::copy_nonoverlapping(
-                src.as_ptr().add(done),
-                b.as_mut_ptr().add(boff),
-                take,
-            )
-        };
+        let mut tmp = [0u8; block::BLOCK];
+
+        if st.read_block(id, &mut tmp).is_err() {
+            return if done > 0 { done as isize } else { -5 };
+        }
+        unsafe { core::ptr::copy_nonoverlapping(buf.add(done), tmp.as_mut_ptr().add(boff), take) };
+        if st.write_block(id, &tmp).is_err() {
+            return if done > 0 { done as isize } else { -12 };
+        }
+        if fd.map.insert(bstart, bstart, block::BLOCK as u64).is_err() {
+            return if done > 0 { done as isize } else { -12 };
+        }
         done += take;
     }
     done as isize
