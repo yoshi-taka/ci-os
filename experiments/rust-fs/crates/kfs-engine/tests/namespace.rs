@@ -138,3 +138,24 @@ fn names_are_reused_after_unlink() {
     let f = n.create(ROOT, b"small", Kind::File).unwrap();
     assert!(n.stat(f).is_some());
 }
+
+#[test]
+fn freed_ino_is_rejected_and_never_aliases_a_reused_slot() {
+    let mut n = ns();
+    let a = n.create(ROOT, b"a", Kind::File).unwrap();
+    n.unlink(ROOT, b"a").unwrap();
+    // The slot is free (and may be reused): a stale handle must not revive it.
+    assert_eq!(n.link(a, ROOT, b"b"), Err(Error::NotFound));
+    let c = n.create(ROOT, b"c", Kind::File).unwrap();
+    assert_eq!(n.lookup(ROOT, b"b").unwrap(), None);
+    assert_eq!(n.stat(c).unwrap().nlink, 1);
+}
+
+#[test]
+fn freed_dir_ino_is_rejected() {
+    let mut n = ns();
+    let d = n.mkdir(ROOT, b"d").unwrap();
+    n.rmdir(ROOT, b"d").unwrap();
+    assert_eq!(n.create(d, b"x", Kind::File), Err(Error::NotFound));
+    assert_eq!(n.mkdir(d, b"y"), Err(Error::NotFound));
+}

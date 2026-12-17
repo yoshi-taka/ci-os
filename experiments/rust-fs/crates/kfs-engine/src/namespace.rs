@@ -292,12 +292,8 @@ impl Namespace {
 
     /// Index of a node that is still observable (linked or open).
     fn live(&self, ino: Ino) -> Result<usize> {
-        let i = Self::idx(ino).ok_or(Error::NotFound)?;
-        let n = self.nodes.get(i).ok_or(Error::NotFound)?;
-        if n.nlink == 0 && n.opens == 0 {
-            return Err(Error::NotFound);
-        }
-        Ok(i)
+        self.node(ino)?;
+        Ok(Self::slot(ino))
     }
 
     fn idx(ino: Ino) -> Option<usize> {
@@ -308,10 +304,15 @@ impl Namespace {
         (ino - 1) as usize
     }
 
+    /// A node that is still observable. A freed slot is never handed out:
+    /// its ino may be reused, so accepting it would alias two entries.
     fn node(&self, ino: Ino) -> Result<&Node> {
-        Self::idx(ino)
-            .and_then(|i| self.nodes.get(i))
-            .ok_or(Error::NotFound)
+        let i = Self::idx(ino).ok_or(Error::NotFound)?;
+        let n = self.nodes.get(i).ok_or(Error::NotFound)?;
+        if n.nlink == 0 && n.opens == 0 {
+            return Err(Error::NotFound);
+        }
+        Ok(n)
     }
 
     fn name_of(&self, c: &Child) -> &[u8] {
