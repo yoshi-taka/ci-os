@@ -65,6 +65,9 @@ void kfs_report(u64 reloads, u64 evictions, u64 writeback, u64 written, u64 read
 
 static struct file *rustfs_backing;
 
+/* Remove-path attribution (one run at 1M showed 158 s of kernel CPU). */
+static u64 t_unlink_ns, t_vfs_unlink_ns, t_trunc_ns, t_drop_ns, t_close_ns;
+
 static int rustfs_mem_blocks = 64;
 module_param(rustfs_mem_blocks, int, 0444);
 MODULE_PARM_DESC(rustfs_mem_blocks, "resident data blocks in memory");
@@ -301,13 +304,20 @@ static struct inode *rustfs_iget(struct super_block *sb, u64 ino)
  */
 static void rustfs_evict_inode(struct inode *inode)
 {
+	u64 t0 = ktime_get_ns();
+
 	truncate_inode_pages_final(inode->i_mapping);
+	t_trunc_ns += ktime_get_ns() - t0;
 	/* A still-linked file keeps its data; aux reattaches it on re-iget. */
 	if (S_ISREG(inode->i_mode) && inode->i_nlink == 0 && inode->i_private) {
+		t0 = ktime_get_ns();
 		rustfs_drop_file((u32)(unsigned long)inode->i_private);
 		inode->i_private = NULL;
+		t_drop_ns += ktime_get_ns() - t0;
 	}
+	t0 = ktime_get_ns();
 	rustfs_ns_close(inode->i_ino);
+	t_close_ns += ktime_get_ns() - t0;
 	/* The VFS requires I_FREEING|I_CLEAR after evict_inode. */
 	clear_inode(inode);
 }
@@ -395,10 +405,12 @@ static struct dentry *rustfs_mkdir(struct mnt_idmap *idmap, struct inode *dir,
 
 static int rustfs_unlink(struct inode *dir, struct dentry *dentry)
 {
+	u64 t0 = ktime_get_ns();
 	s64 err = rustfs_ns_unlink(dir->i_ino,
 				  (const u8 *)dentry->d_name.name,
 				  dentry->d_name.len, false);
 
+	t_unlink_ns += ktime_get_ns() - t0;
 	if (err)
 		return (int)err;
 	__simple_unlink(dir, dentry);
@@ -480,6 +492,8 @@ static void rustfs_put_super(struct super_block *sb)
 		filp_close(rustfs_backing, NULL);
 		rustfs_backing = NULL;
 	}
+	pr_info("rustfs: remove times ns_unlink=%llu vfs_unlink=%llu trunc=%llu drop=%llu close=%llu\n",
+		t_unlink_ns, t_vfs_unlink_ns, t_trunc_ns, t_drop_ns, t_close_ns);
 }
 
 static const struct super_operations rustfs_super_operations = {

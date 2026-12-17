@@ -12,10 +12,9 @@
 //! - [`TableStore`]: per-directory hash tables (`Vec` or chunked buddy),
 //! - [`ByteStorage`]: name bytes (`Vec` or `ChunkedVec`).
 //!
-//! Tables grow by doubling, and are rehashed at the same size when
-//! tombstones dominate, so memory stays proportional to live entries.
-//! Tombstone and live counts are tracked per directory: counting them by
-//! scanning the table on every insert would itself be quadratic.
+//! Tables grow by doubling. Deletion shifts later entries back into the hole
+//! (Knuth's algorithm R) instead of leaving tombstones, so probe sequences
+//! stay short under remove-heavy workloads and no purge pass is needed.
 
 #[cfg(not(kernel_build))]
 use alloc::vec::Vec;
@@ -83,8 +82,6 @@ pub struct Node {
     table: u64,
     /// Live entries in `table`.
     children_len: u32,
-    /// Tombstones in `table`, tracked so reserve is O(1).
-    tombs: u32,
     /// Caller payload (e.g. a file-data handle); the engine never reads it.
     aux: u64,
 }
@@ -102,7 +99,6 @@ impl Node {
             size: 0,
             table: 0,
             children_len: 0,
-            tombs: 0,
             aux: 0,
         }
     }
@@ -572,7 +568,6 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
         for _ in 0..cap {
             match self.table_get(n, i) {
                 Some(c) if c.name_len == 0 => return None,
-                Some(c) if c.name_len == u16::MAX => {}
                 Some(c) => {
                     run += 1;
                     self.counters.probes.set(self.counters.probes.get() + 1);
@@ -659,22 +654,15 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
 
     /// Ensure the hash table can take `extra` more entries (fallible).
     fn child_reserve(&mut self, dir: Ino, extra: usize) -> Result<()> {
-        let (cap, live, tombs) = {
+        let (cap, live) = {
             let n = self.dir(dir)?;
-            (self.cap(n), n.children_len as usize, n.tombs as usize)
+            (self.cap(n), n.children_len as usize)
         };
         if cap == 0 {
             return self.rehash(dir, 8);
         }
-        if (live + tombs + extra).saturating_mul(4) > cap.saturating_mul(3) {
-            // If the live entries fit, rebuild at the same size to drop
-            // tombstones instead of growing without bound.
-            let need = live + extra;
-            let ncap = if need.saturating_mul(4) <= cap.saturating_mul(3) {
-                cap
-            } else {
-                cap.checked_mul(2).ok_or(Error::NoMem)?
-            };
+        if (live + extra).saturating_mul(4) > cap.saturating_mul(3) {
+            let ncap = cap.checked_mul(2).ok_or(Error::NoMem)?;
             return self.rehash(dir, ncap);
         }
         Ok(())
@@ -718,7 +706,6 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
         }
         if let Some(n) = self.nodes.get_mut(Self::handle(dir)?) {
             n.table = new;
-            n.tombs = 0;
         }
         let old_cap = if old != 0 { self.tables.cap(old) } else { 0 };
         if old != 0 {
@@ -749,18 +736,13 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
         }
         let mask = cap - 1;
         let mut i = (self.hash_child(&c) as usize) & mask;
-        let mut tomb = None;
 
         for _ in 0..cap {
             match self.tables.get(table, i) {
                 Some(s) if s.name_len == 0 => {
-                    let at = tomb.unwrap_or(i);
-                    self.tables.set(table, at, c);
+                    self.tables.set(table, i, c);
                     if let Some(n) = self.nodes.get_mut(h) {
                         n.children_len += 1;
-                        if at != i {
-                            n.tombs -= 1;
-                        }
                     }
                     self.counters
                         .inserts
@@ -768,34 +750,21 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
                     self.counters.entries.set(self.counters.entries.get() + 1);
                     return;
                 }
-                Some(s) if s.name_len == u16::MAX => {
-                    if tomb.is_none() {
-                        tomb = Some(i);
-                    }
-                }
                 Some(_) => {}
                 None => return,
             }
             i = (i + 1) & mask;
         }
-        if let Some(at) = tomb {
-            self.tables.set(table, at, c);
-            if let Some(n) = self.nodes.get_mut(h) {
-                n.children_len += 1;
-                n.tombs -= 1;
-            }
-            self.counters
-                .inserts
-                .set(self.counters.inserts.get() + 1);
-            self.counters.entries.set(self.counters.entries.get() + 1);
-        }
     }
 
+    /// Remove one entry and close the hole by shifting later entries back
+    /// (Knuth's algorithm R). This keeps every probe sequence intact without
+    /// tombstones, so remove-heavy workloads do not degrade.
     fn remove_child(&mut self, dir: Ino, name: &[u8], ino: Ino) {
         let Ok(h) = Self::handle(dir) else {
             return;
         };
-        let (table, i, c) = {
+        let (table, at, c) = {
             let Some(n) = self.nodes.get(h) else {
                 return;
             };
@@ -808,10 +777,38 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
             (n.table, i, c)
         };
         debug_assert_eq!(c.ino as Ino + 1, ino);
-        self.tables.set(table, i, Child::TOMB);
+        let cap = self.tables.cap(table);
+        if cap == 0 {
+            return;
+        }
+        let mask = cap - 1;
+        let mut hole = at;
+        let mut j = at;
+        loop {
+            j = (j + 1) & mask;
+            let Some(slot) = self.tables.get(table, j) else {
+                break;
+            };
+            if slot.name_len == 0 {
+                break;
+            }
+            let home = (self.hash_child(&slot) as usize) & mask;
+            // If the home lies in the cyclic range (hole, j], moving the
+            // entry to `hole` would break its probe chain.
+            let stays = if hole <= j {
+                hole < home && home <= j
+            } else {
+                hole < home || home <= j
+            };
+            if stays {
+                continue;
+            }
+            self.tables.set(table, hole, slot);
+            hole = j;
+        }
+        self.tables.set(table, hole, Child::EMPTY);
         if let Some(n) = self.nodes.get_mut(h) {
             n.children_len -= 1;
-            n.tombs += 1;
         }
         self.counters.removes.set(self.counters.removes.get() + 1);
         self.counters.entries.set(self.counters.entries.get() - 1);
