@@ -1037,6 +1037,44 @@ dirs=100 / 10k / 100k（密度は 10,000 / 100 / 10 files/dir）。単位 µs/op
   確保し、`MAX_FILES` と C の chunk registry で上限に当たる。100k ファイルの比較には
   extent の共有アリーナ（と chunk registry の拡張）が必要。§10.31 の制約を参照。
 
+### 10.35 4者比較: ext4 / tmpfs / C kfs / Rust FS（x86_64 CI、2026-12-18 `[M]`）
+
+`scale.yml`（n=10k/100k、dirs=100、REPS=2、MEM_LIMIT=1G、IMG 4 GiB）と、同じ dispatch の
+lifecycle job（5,000 小ファイル＋8 MiB blob、N=5000、REPS=3、MEM_LIMIT=1G）。Rust FS は
+vfs_probe（名前空間は Rust、データは backing file）。単位 ms。
+
+| fs | n | create | read | remove |
+|---|---:|---:|---:|---:|
+| tmpfs | 10k | 114 / 113 | 62 / 61 | 82 / 83 |
+| ext4 | 10k | 264 / 264 | 73 / 85 | 162 / 163 |
+| kfs | 10k | 139 / 120 | 69 / 70 | 62 / 62 |
+| rustfs | 10k | 138 / 141 | 80 / 82 | 82 / 84 |
+| tmpfs | 100k | 1090 / 1111 | 560 / 591 | 788 / 829 |
+| ext4 | 100k | 3736 / 3955 | 768 / 764 | 2231 / 2231 |
+| kfs | 100k | 3953 / 3618 | 651 / 647 | 576 / 578 |
+| rustfs | 100k | **1406 / 1408** | 787 / 781 | 831 / 831 |
+
+lifecycle（3 rep 平均、ms）:
+
+| fs | mount | populate | export | destroy | total |
+|---|---:|---:|---:|---:|---:|
+| ext4 | 9.3 | 227.7 | 14.3 | 217.0 | 468.3 |
+| tmpfs | 4.0 | 163.7 | 13.7 | 24.3 | 205.7 |
+| rustfs | 3.7 | 184.3 | 13.3 | 138.3 | 339.7 |
+| kfs | 3.3 | 152.3 | 13.7 | 736.0 | 905.3 |
+
+**読み方**
+- Rust FS の create は 100k で ext4 / C kfs の約 1/2.6–1/2.8、tmpfs の 1.3 倍。remove は tmpfs 並みで
+  ext4 の約 1/2.7。ただし rustfs は journal・fsync を持たない probe なので、これは上限値であり
+  ext4 と同じ耐久性の比較ではない。
+- lifecycle は tmpfs < rustfs < ext4 < kfs の順（この run）。kfs の destroy 736 ms は
+  §10.23 の x86 25.6 ms と大きく違う。backing の書き戻しと runner 差が疑わしく、1 run の値で
+  順位を断定しない。
+- メモリ: 4 者とも 1 GiB 予算で完走した（同一予算での成功率は同等）。cgroup 課金は異なり、
+  rustfs の backing page cache は cgroup ではなく global Cached に現れる（cached_kb 約 397 MB）。
+  したがってメモリ使用量の優劣は主張しない。
+- scale_files は create/read/remove のみで、rename・churn・並行性は含まない（§10.32 で engine 単体を測定）。
+
 ## 11. 結果の解釈ルール
 
 - 差が IQR より小さいものは「差なし」と判定する。
