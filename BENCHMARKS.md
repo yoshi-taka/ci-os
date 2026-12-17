@@ -1075,6 +1075,41 @@ lifecycle（3 rep 平均、ms）:
   したがってメモリ使用量の優劣は主張しない。
 - scale_files は create/read/remove のみで、rename・churn・並行性は含まない（§10.32 で engine 単体を測定）。
 
+### 10.36 Rust FS 1M（実カーネル）と remove 経路の修正（x86_64 CI、2026-12-18 `[M]`）
+
+1M ファイル、dirs=10,000、MEM_LIMIT=4G、IMG 8 GiB、1 run、`scale_files`。Rust FS は vfs_probe。
+
+| 版 | create | read | remove |
+|---|---:|---:|---:|
+| 初回（tombstone 版） | 9,277 | 3,613 | **158,282** |
+| backward-shift ＋ name arena 修正後 | 5,598 | 2,056 | **1,447** |
+
+C ブリッジの内訳（修正前、remove）: `ns_unlink` 134.3 s、truncate 0.05 s、drop_file 0.05 s、
+ns_close 0.02 s、VFS unlink 0。修正後は `ns_unlink` 0.25 s、truncate 0.06 s、drop 0.08 s、
+close 0.02 s。
+
+**原因と修正**
+- name arena の free が唯一の全走査フリーリストを毎回舐めていた。create では mkdir と
+  ファイル作成が交互に起きるため、dir 名がファイル名の穴を分断し、1M unlink で O(n²)。
+  userspace の scale テストは dir を先に全部作るので再現しなかった（割り当て順序の差）。
+- 修正: power-of-two のサイズクラス別フリーリスト（alloc 時に分割）。alloc/free とも O(1)。
+  モデル proptest が「9 バイトのブロックを 10 バイト要求に再利用」するバグを検出し、
+  長さ検査を追加した。
+- 追加で linear probing の削除を tombstone から backward-shift（Knuth の algorithm R）に
+  変え、削除が続いても probe 列が伸びないようにした。
+
+**分布（実測、dmesg）**
+- 100k scale（64 B ファイル）: 99,999 eviction すべて 1 extent、サイズはすべて <4K。
+- lifecycle（5,000 小ファイル＋8 MiB blob、3 rep = 15,000 eviction）: 1 extent 14,997、
+  2 extents 3（8 MiB blob）。サイズは <4K 14,997、<16M 3。
+- 逐次書き込みは隣接 extent がマージされるため、1 MiB/8 MiB のファイルでも 1–2 extent。
+  **inline 2 で通常のワークロードは足り、共有 arena が必要なのは断片化した更新パターンだけ**。
+  空ファイルはデータ管理領域を持たない（`FileExtents` は len=0 の inline）。
+
+**注意**: runner の速度差が大きく（同じ 100k create が 1,449 ms と 668 ms）、絶対値は run 間で
+比較しない。1M の remove 修正前後は同一条件・同一 runner ではないが、カウンタの内訳が
+134 s → 0.25 s と直接示している。
+
 ## 11. 結果の解釈ルール
 
 - 差が IQR より小さいものは「差なし」と判定する。
