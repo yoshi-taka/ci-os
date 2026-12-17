@@ -87,6 +87,10 @@ impl chunked::ChunkSource for KernelSource {
         NonNull::new(unsafe { kfs_chunk_alloc(bytes) })
     }
 
+    fn index_chunk(&mut self) -> Option<NonNull<u8>> {
+        NonNull::new(unsafe { kfs_chunk_alloc(CHUNK) })
+    }
+
     fn free(&mut self, ptr: NonNull<u8>, bytes: usize) {
         unsafe { kfs_chunk_free(ptr.as_ptr(), bytes) }
     }
@@ -141,10 +145,10 @@ impl block::Backing for FileBacking {
 }
 
 struct FileData {
-    map: extent::ExtentMap<chunked::ChunkedExtents<KernelSource, FILE_CHUNKS>>,
+    map: extent::ExtentMap<chunked::ChunkedExtents<KernelSource, FILE_CHUNKS, 0>>,
 }
 
-type DataStore = block::BlockStore<FileBacking, chunked::ChunkedVec<KernelSource, u8, DATA_CHUNKS>>;
+type DataStore = block::BlockStore<FileBacking, chunked::ChunkedVec<KernelSource, u8, DATA_CHUNKS, 0>>;
 
 static mut FILES: Option<pool::Pool<FileData, MAX_FILES>> = None;
 static mut STORE: Option<DataStore> = None;
@@ -176,15 +180,17 @@ fn next_block() -> u64 {
 // value is built on the kernel stack (16 KiB on x86_64). The probe needs
 // single-digit nodes; large-scale namespace runs use the userspace harness.
 // Growing past this needs in-place construction, not bigger constants.
-const NS_NODE_CHUNKS: usize = 16;
-const NS_TABLE_CHUNKS: usize = 16;
-const NS_NAME_CHUNKS: usize = 8;
+const NS_INLINE: usize = 8;
+const NS_INDEX: usize = 128;
 
 type Ns = namespace_kernel::KernelNamespace<
     KernelSource,
-    NS_NODE_CHUNKS,
-    NS_TABLE_CHUNKS,
-    NS_NAME_CHUNKS,
+    NS_INLINE,
+    NS_INDEX,
+    NS_INLINE,
+    NS_INDEX,
+    NS_INLINE,
+    NS_INDEX,
 >;
 
 static mut NAMESPACE: Option<Ns> = None;
@@ -382,7 +388,7 @@ pub extern "C" fn rustfs_init(mem_blocks: u64) -> bool {
         // Minimal configuration: no Rust-side cache.
         return true;
     }
-    let mem: chunked::ChunkedVec<KernelSource, u8, DATA_CHUNKS> =
+    let mem: chunked::ChunkedVec<KernelSource, u8, DATA_CHUNKS, 0> =
         chunked::ChunkedVec::new(KernelSource);
     let Ok(store) = block::BlockStore::new(FileBacking, mem, mem_blocks as usize) else {
         return false;
