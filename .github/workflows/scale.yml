@@ -1,0 +1,74 @@
+name: scale
+
+# Focused scaling runs (create/read/remove with kfs counters). Kept separate
+# from kfs.yml so a measurement dispatch does not rebuild the whole matrix.
+on:
+  workflow_dispatch:
+    inputs:
+      n:
+        description: "file counts (space separated)"
+        default: "10000 100000"
+      dirs:
+        description: "directory count (fixed-dirs experiment)"
+        default: "100"
+      density:
+        description: "files per directory; overrides dirs when set"
+        default: ""
+      reps:
+        description: "repetitions"
+        default: "3"
+      fs:
+        description: "filesystems to measure (space separated)"
+        default: "kfs"
+      img_mb:
+        description: "image size in MiB"
+        default: "4096"
+      mem_limit:
+        description: "memory limit for the job"
+        default: "1G"
+      file_bytes:
+        description: "bytes per file"
+        default: "64"
+
+permissions:
+  contents: read
+
+jobs:
+  scale:
+    name: scale
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: install headers and tools
+        run: |
+          sudo timeout 300 apt-get update -qq || true
+          sudo timeout 300 apt-get install -y -qq build-essential || true
+          sudo timeout 300 apt-get install -y -qq "linux-headers-$(uname -r)" || true
+
+      - name: build
+        run: make -C experiments/kfs
+
+      - name: run scaling
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            MEM_LIMIT="${{ github.event.inputs.mem_limit || '1G' }}" \
+            N_LIST="${{ github.event.inputs.n || '10000 100000' }}" \
+            DIRS="${{ github.event.inputs.dirs || '100' }}" \
+            DENSITY="${{ github.event.inputs.density || '' }}" \
+            REPS="${{ github.event.inputs.reps || '3' }}" \
+            IMG_MB="${{ github.event.inputs.img_mb || '4096' }}" \
+            FILE_BYTES="${{ github.event.inputs.file_bytes || '64' }}" \
+            FS_LIST="${{ github.event.inputs.fs || 'kfs' }}" \
+            bash experiments/kfs/scale.sh "scale"
+          sudo chown -R "$(id -u):$(id -g)" "scale" || true
+
+      - name: upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scale
+          path: scale/
+          retention-days: 30
+          if-no-files-found: warn
