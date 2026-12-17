@@ -71,14 +71,10 @@ fn check(n: &Namespace) {
     while let Some(ino) = stack.pop() {
         let st = n.stat(ino).expect("reachable node must be alive");
         if st.kind == Kind::Dir {
-            let mut prev: Option<Vec<u8>> = None;
+            let mut names: Vec<Vec<u8>> = Vec::new();
             let mut subdirs = 0;
             for (name, child) in n.readdir(ino).unwrap() {
-                let name = name.to_vec();
-                if let Some(p) = &prev {
-                    assert!(p < &name, "children must be sorted and unique");
-                }
-                prev = Some(name);
+                names.push(name.to_vec());
                 let cst = n.stat(child).expect("child must be alive");
                 if cst.kind == Kind::Dir {
                     assert_eq!(cst.parent, ino, "parent link");
@@ -89,6 +85,10 @@ fn check(n: &Namespace) {
                 *entries.entry(child).or_default() += 1;
                 stack.push(child);
             }
+            let mut unique = names.clone();
+            unique.sort();
+            unique.dedup();
+            assert_eq!(unique.len(), names.len(), "children must be unique");
             assert_eq!(st.nlink, 2 + subdirs, "dir nlink = 2 + subdirs");
         }
     }
