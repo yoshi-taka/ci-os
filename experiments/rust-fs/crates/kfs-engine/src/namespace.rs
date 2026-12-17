@@ -90,7 +90,7 @@ pub struct Node {
 }
 
 impl Node {
-    fn new(parent: Ino, kind: Kind) -> Self {
+    pub fn new(parent: Ino, kind: Kind) -> Self {
         Self {
             parent,
             kind,
@@ -139,8 +139,16 @@ pub struct Stats {
     pub rehashes: u64,
     /// Node slots handed out.
     pub node_allocs: u64,
+    /// Entries removed (unlink, rename-over, rmdir).
+    pub removes: u64,
+    /// Entries moved while rebuilding a table.
+    pub rehash_moves: u64,
+    /// Longest probe sequence seen at any search.
+    pub probes_max: u64,
     /// Directory-table slots currently allocated.
     pub slots: u64,
+    /// Live directory entries currently stored.
+    pub entries: u64,
 }
 
 #[derive(Default)]
@@ -150,7 +158,11 @@ struct Counters {
     inserts: Cell<u64>,
     rehashes: Cell<u64>,
     node_allocs: Cell<u64>,
+    removes: Cell<u64>,
+    rehash_moves: Cell<u64>,
+    probes_max: Cell<u64>,
     slots: Cell<u64>,
+    entries: Cell<u64>,
 }
 
 pub struct NamespaceOver<N: NodeStore, T: TableStore, S: ByteStorage> {
@@ -192,6 +204,11 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
         Ok(ns)
     }
 
+    /// Directory-table storage (for backend-specific measurements).
+    pub fn tables(&self) -> &T {
+        &self.tables
+    }
+
     pub fn stats(&self) -> Stats {
         Stats {
             lookups: self.counters.lookups.get(),
@@ -199,7 +216,11 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
             inserts: self.counters.inserts.get(),
             rehashes: self.counters.rehashes.get(),
             node_allocs: self.counters.node_allocs.get(),
+            removes: self.counters.removes.get(),
+            rehash_moves: self.counters.rehash_moves.get(),
+            probes_max: self.counters.probes_max.get(),
             slots: self.counters.slots.get(),
+            entries: self.counters.entries.get(),
         }
     }
 
@@ -547,12 +568,17 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
             return None;
         }
         let mut i = (self.hash_name(name) as usize) & mask;
+        let mut run = 0u64;
         for _ in 0..cap {
             match self.table_get(n, i) {
                 Some(c) if c.name_len == 0 => return None,
                 Some(c) if c.name_len == u16::MAX => {}
                 Some(c) => {
+                    run += 1;
                     self.counters.probes.set(self.counters.probes.get() + 1);
+                    if run > self.counters.probes_max.get() {
+                        self.counters.probes_max.set(run);
+                    }
                     if self.names.cmp(
                         NameRange {
                             off: c.name_off,
@@ -674,6 +700,9 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
                 if !c.is_live() {
                     continue;
                 }
+                self.counters
+                    .rehash_moves
+                    .set(self.counters.rehash_moves.get() + 1);
                 let mut j = (self.hash_child(&c) as usize) & mask;
                 loop {
                     match self.tables.get(new, j) {
@@ -736,6 +765,7 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
                     self.counters
                         .inserts
                         .set(self.counters.inserts.get() + 1);
+                    self.counters.entries.set(self.counters.entries.get() + 1);
                     return;
                 }
                 Some(s) if s.name_len == u16::MAX => {
@@ -757,6 +787,7 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
             self.counters
                 .inserts
                 .set(self.counters.inserts.get() + 1);
+            self.counters.entries.set(self.counters.entries.get() + 1);
         }
     }
 
@@ -782,6 +813,8 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
             n.children_len -= 1;
             n.tombs += 1;
         }
+        self.counters.removes.set(self.counters.removes.get() + 1);
+        self.counters.entries.set(self.counters.entries.get() - 1);
         self.names.free(NameRange {
             off: c.name_off,
             len: c.name_len as u32,
