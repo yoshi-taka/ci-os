@@ -98,38 +98,85 @@ impl<S: ChunkSource, T: 'static, const MAX_CHUNKS: usize> ChunkedVec<S, T, MAX_C
 
     /// Insert at `i` (requires `i <= len` and spare capacity).
     pub fn insert_at(&mut self, i: usize, value: T) {
-        if i > self.len || self.len == self.capacity() {
+        if i > self.len || self.len == self.capacity() || self.slots == 0 {
             return;
         }
-        let len = self.len;
-        let Some(src) = self.slot_ptr(i) else {
+        let slots = self.slots;
+        let mut j = self.len;
+        while j > i {
+            let (sci, ssi) = ((j - 1) / slots, (j - 1) % slots);
+            let (dci, dsi) = (j / slots, j % slots);
+
+            if sci == dci {
+                let Some(chunk) = self.chunks.get_mut(dci).and_then(|c| c.as_mut()) else {
+                    return;
+                };
+                let base = chunk.as_mut_ptr();
+                // Safety: both slots are inside this chunk.
+                unsafe { base.add(dsi).write(base.add(ssi).read()) };
+            } else {
+                let (lo, hi) = self.chunks.split_at_mut(dci);
+                let (Some(dst), Some(src)) = (
+                    lo.get_mut(sci).and_then(|c| c.as_mut()),
+                    hi.first_mut().and_then(|c| c.as_mut()),
+                ) else {
+                    return;
+                };
+                // Safety: distinct chunks, both slots in range.
+                unsafe {
+                    dst.as_mut_ptr()
+                        .add(dsi)
+                        .write(src.as_mut_ptr().add(ssi).read())
+                };
+            }
+            j -= 1;
+        }
+        let Some(chunk) = self.chunks.get_mut(i / slots).and_then(|c| c.as_mut()) else {
             return;
         };
-        if len > i {
-            let Some(dst) = self.slot_ptr(i + 1) else {
-                return;
-            };
-            // Safety: [i, len) and [i+1, len+1) are below capacity; the
-            // overlapping bit copy is a move and the source is overwritten.
-            unsafe { core::ptr::copy(src, dst, len - i) };
-        }
-        // Safety: slot i is within capacity.
-        unsafe { src.write(MaybeUninit::new(value)) };
+        // Safety: slot i is inside the chunk.
+        unsafe {
+            chunk
+                .as_mut_ptr()
+                .add(i % slots)
+                .write(MaybeUninit::new(value))
+        };
         self.len += 1;
     }
 
     /// Remove at `i`, shifting later elements left.
     pub fn remove_at(&mut self, i: usize) -> Option<T> {
-        if i >= self.len {
+        if i >= self.len || self.slots == 0 {
             return None;
         }
-        let src = self.slot_ptr(i)?;
-        // Safety: slot i was initialized.
-        let out = unsafe { src.read().assume_init() };
-        if i + 1 < self.len {
-            let next = self.slot_ptr(i + 1)?;
-            // Safety: [i+1, len) is initialized and below capacity.
-            unsafe { core::ptr::copy(next, src, self.len - i - 1) };
+        let slots = self.slots;
+        let out = {
+            let chunk = self.chunks.get_mut(i / slots)?.as_mut()?;
+            // Safety: slot i is initialized.
+            unsafe { chunk.as_mut_ptr().add(i % slots).read().assume_init() }
+        };
+        let mut j = i;
+        while j + 1 < self.len {
+            let (sci, ssi) = ((j + 1) / slots, (j + 1) % slots);
+            let (dci, dsi) = (j / slots, j % slots);
+
+            if sci == dci {
+                let chunk = self.chunks.get_mut(dci)?.as_mut()?;
+                let base = chunk.as_mut_ptr();
+                // Safety: both slots are inside this chunk.
+                unsafe { base.add(dsi).write(base.add(ssi).read()) };
+            } else {
+                let (lo, hi) = self.chunks.split_at_mut(sci);
+                let dst = lo.get_mut(dci)?.as_mut()?;
+                let src = hi.first_mut()?.as_mut()?;
+                // Safety: distinct chunks, both slots in range.
+                unsafe {
+                    dst.as_mut_ptr()
+                        .add(dsi)
+                        .write(src.as_mut_ptr().add(ssi).read())
+                };
+            }
+            j += 1;
         }
         self.len -= 1;
         Some(out)
@@ -157,15 +204,6 @@ impl<S: ChunkSource, T: 'static, const MAX_CHUNKS: usize> ChunkedVec<S, T, MAX_C
             .get_mut(i / self.slots)?
             .as_mut()?
             .get_mut(i % self.slots)
-    }
-
-    /// Raw pointer to slot `i`; `None` if `i` is beyond the chunk table.
-    fn slot_ptr(&mut self, i: usize) -> Option<*mut MaybeUninit<T>> {
-        if self.slots == 0 {
-            return None;
-        }
-        let chunk = self.chunks.get_mut(i / self.slots)?.as_mut()?;
-        Some(unsafe { chunk.as_mut_ptr().add(i % self.slots) })
     }
 
     fn grow(&mut self) -> Result<(), Error> {
