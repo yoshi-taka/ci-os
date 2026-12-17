@@ -24,18 +24,21 @@ fn alloc_free_reuse() {
 }
 
 #[test]
-fn coalesces_adjacent_ranges() {
+fn reuses_a_freed_class_and_splits_larger_blocks() {
     let mut a = NameArena::new(Vec::new());
-    let r1 = a.alloc(b"aaaaaaaa").unwrap();
-    let r2 = a.alloc(b"bbbbbbbb").unwrap();
-    let r3 = a.alloc(b"cccccccc").unwrap();
+    let r1 = a.alloc(&[7u8; 16]).unwrap();
+    let r2 = a.alloc(&[8u8; 16]).unwrap();
     a.free(r1);
-    a.free(r3);
+    // Same class: the freed block comes back.
+    let r3 = a.alloc(&[9u8; 16]).unwrap();
+    assert_eq!(r3.off, r1.off);
+    assert_ne!(r3.off, r2.off);
+    // Smaller request: the block is split and the remainder stays usable.
     a.free(r2);
-    // Only a coalesced range can hold this.
-    let big = a.alloc(b"0123456789abcdef01234567").unwrap();
-    assert_eq!(big.off, r1.off);
-    assert_eq!(big.len, 24);
+    let a1 = a.alloc(&[1u8; 8]).unwrap();
+    let a2 = a.alloc(&[2u8; 8]).unwrap();
+    assert_eq!(a1.off, r2.off);
+    assert_eq!(a2.off, r2.off + 8);
 }
 
 #[test]

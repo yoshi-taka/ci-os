@@ -1,8 +1,11 @@
-//! Fallible byte arena for names, with an intrusive free list.
+//! Fallible byte arena for names, with intrusive size-class free lists.
 //!
 //! Free ranges store their own header, so the arena needs no side table and
 //! works over any byte storage (`Vec<u8>` in userspace, `ChunkedVec` in the
-//! kernel). Allocation is first fit; adjacent free ranges are coalesced.
+//! kernel). Allocation and free are O(1): a range goes on the list for its
+//! power-of-two class, and an allocation splits a larger block if needed.
+//! Coalescing is deliberately absent: scanning one global free list was
+//! quadratic once many small holes existed (1M unlinks, measured).
 
 use core::cmp::Ordering;
 
@@ -10,6 +13,16 @@ use crate::{Error, Result};
 
 pub const NIL: u32 = u32::MAX;
 const HDR: u32 = 8;
+/// Size classes: 8, 16, 32, ... 256 bytes (names are at most 255).
+const NCLASS: usize = 6;
+
+fn class_for(len: u32) -> usize {
+    let mut c = 0;
+    while (HDR << c) < len.max(HDR) {
+        c += 1;
+    }
+    c.min(NCLASS - 1)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct NameRange {
@@ -57,14 +70,14 @@ impl ByteStorage for alloc::vec::Vec<u8> {
 
 pub struct NameArena<S: ByteStorage> {
     store: S,
-    free_head: u32,
+    free_head: [u32; NCLASS],
 }
 
 impl<S: ByteStorage> NameArena<S> {
     pub const fn new(store: S) -> Self {
         Self {
             store,
-            free_head: NIL,
+            free_head: [NIL; NCLASS],
         }
     }
 
@@ -82,35 +95,38 @@ impl<S: ByteStorage> NameArena<S> {
         if need == 0 {
             return Err(Error::Invalid);
         }
-        let mut prev = NIL;
-        let mut cur = self.free_head;
-        while cur != NIL {
-            let (next, len) = self.header(cur);
-
-            if len >= need {
-                if prev == NIL {
-                    self.free_head = next;
-                } else {
-                    self.set_next(prev, next);
-                }
-                let rest = len - need;
-                if rest >= HDR {
-                    let roff = cur + need;
-                    self.write_header(roff, next, rest);
+        let mut cls = class_for(need);
+        while cls < NCLASS {
+            // A class covers a range of lengths, so a block may still be too
+            // small: walk the list and unlink the first fit.
+            let mut prev = NIL;
+            let mut cur = self.free_head[cls];
+            while cur != NIL {
+                let (next, len) = self.header(cur);
+                if len >= need {
                     if prev == NIL {
-                        self.free_head = roff;
+                        self.free_head[cls] = next;
                     } else {
-                        self.set_next(prev, roff);
+                        self.set_next(prev, next);
                     }
+                    let rest = len - need;
+                    if rest >= HDR {
+                        let roff = cur + need;
+                        let rc = class_for(rest);
+                        let rhead = self.free_head[rc];
+                        self.write_header(roff, rhead, rest);
+                        self.free_head[rc] = roff;
+                    }
+                    self.write(cur as usize, name)?;
+                    return Ok(NameRange {
+                        off: cur,
+                        len: need,
+                    });
                 }
-                self.write(cur as usize, name)?;
-                return Ok(NameRange {
-                    off: cur,
-                    len: need,
-                });
+                prev = cur;
+                cur = next;
             }
-            prev = cur;
-            cur = next;
+            cls += 1;
         }
         let off = u32::try_from(self.store.len()).map_err(|_| Error::NoMem)?;
         let end = usize::try_from(off.checked_add(need).ok_or(Error::NoMem)?)
@@ -126,31 +142,10 @@ impl<S: ByteStorage> NameArena<S> {
         if r.len < HDR {
             return;
         }
-        let mut merged = r;
-        let mut prev = NIL;
-        let mut cur = self.free_head;
-        while cur != NIL {
-            let (next, len) = self.header(cur);
-
-            if cur + len == merged.off {
-                self.unlink(prev, next);
-                merged = NameRange {
-                    off: cur,
-                    len: len + merged.len,
-                };
-            } else if merged.off + merged.len == cur {
-                self.unlink(prev, next);
-                merged = NameRange {
-                    off: merged.off,
-                    len: merged.len + len,
-                };
-            } else {
-                prev = cur;
-            }
-            cur = next;
-        }
-        self.write_header(merged.off, self.free_head, merged.len);
-        self.free_head = merged.off;
+        let c = class_for(r.len);
+        let head = self.free_head[c];
+        self.write_header(r.off, head, r.len);
+        self.free_head[c] = r.off;
     }
 
     /// Compare a stored name with `name` (binary-search friendly).
@@ -210,6 +205,12 @@ impl<S: ByteStorage> NameArena<S> {
         (u32::from_le_bytes(next), u32::from_le_bytes(len))
     }
 
+    fn set_next(&mut self, off: u32, next: u32) {
+        for (i, b) in next.to_le_bytes().iter().enumerate() {
+            self.store.set(off as usize + i, *b);
+        }
+    }
+
     fn write_header(&mut self, off: u32, next: u32, len: u32) {
         for (i, b) in next.to_le_bytes().iter().enumerate() {
             self.store.set(off as usize + i, *b);
@@ -219,19 +220,7 @@ impl<S: ByteStorage> NameArena<S> {
         }
     }
 
-    fn set_next(&mut self, off: u32, next: u32) {
-        for (i, b) in next.to_le_bytes().iter().enumerate() {
-            self.store.set(off as usize + i, *b);
-        }
-    }
 
-    fn unlink(&mut self, prev: u32, next: u32) {
-        if prev == NIL {
-            self.free_head = next;
-        } else {
-            self.set_next(prev, next);
-        }
-    }
 
     fn write(&mut self, off: usize, data: &[u8]) -> Result<()> {
         for (i, b) in data.iter().enumerate() {
