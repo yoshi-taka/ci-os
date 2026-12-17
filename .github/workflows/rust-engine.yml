@@ -5,6 +5,7 @@ on:
   push:
     paths:
       - "experiments/rust-fs/crates/kfs-engine/**"
+      - "experiments/rust-fs/crates/kfs-engine-kernel/**"
       - "experiments/rust-fs/Cargo.toml"
       - "experiments/rust-fs/Cargo.lock"
       - ".github/workflows/rust-engine.yml"
