@@ -210,8 +210,9 @@ static int rustfs_flush_range(struct inode *inode, loff_t start, loff_t end)
 
 	if (!rustfs_range_needs_writeback(inode, start, end))
 		return 0;
-	pr_info_ratelimited("rustfs: flush ino=%lu %lld-%lld nrpages=%lu\n",
-			    inode->i_ino, start, end, inode->i_mapping->nrpages);
+	pr_info_ratelimited("rustfs: flush ino=%lu %lld-%lld nrpages=%lu flags=%x\n",
+			    inode->i_ino, start, end, inode->i_mapping->nrpages,
+			    current->flags);
 	err = filemap_write_and_wait_range(inode->i_mapping, start, end);
 	/* A writeback error can arrive as a positive errno; callers return
 	 * this value from read()/write(), where positive means "bytes". */
@@ -396,6 +397,8 @@ static int rustfs_writepages(struct address_space *mapping,
 	struct folio *folio = NULL;
 	int err = 0;
 
+	pr_info_ratelimited("rustfs: wp called ino=%lu aops=%px nr=%ld\n",
+			    inode->i_ino, mapping->a_ops, wbc->nr_to_write);
 	if (!inode->i_private)
 		return -EIO;
 	/*
