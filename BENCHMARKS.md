@@ -1316,6 +1316,26 @@ strace プロファイル（1G、1 反復）は 50308997453 で、時間の表�
   未実装の hard link が原因だった。
 - 方針どおり、ロックフリー化・独自キャッシュ・追加のデータ構造には着手しない。
 
+### 10.44 FS 依存の実 workload: pnpm と agent（x86_64 CI、2026-12-18 `[M]`）
+
+`scale.yml` + `fs_workloads.sh`、FS_LIST="ext4 rustfs"、MEM_LIMIT=1G、IMG 4 GiB、1 run。
+単位秒、`time -v` の elapsed。
+
+| workload | ext4 | rustfs | 備考 |
+|---|---:|---:|---|
+| pnpm install cold | 1.89 | **0.24** | run 50325162816 |
+| pnpm install warm | 0.09 | **0.08** | node_modules 削除後 |
+| agent list | 0.00 | 0.00 | run 50318832623 |
+| agent grep | 0.02 (exit 1) | 0.02 (exit 1) | 一致なしの exit 1 で FS 失敗ではない |
+| agent read 5000 files | 0.05 | 0.06 | |
+| agent edit 200 files | 0.02 | 0.02 | |
+
+- pnpm の書き込み（File system outputs）は ext4 301,776 blocks、Rust FS 49,944 blocks。
+  ツリーは 1,192 files / 29 dirs / 25 MB。
+- 最初の pnpm 実行（run 50318821327）は symlink 未対応の EPERM で exit 1 だった。
+  symlink を VFS に接続した後の上の値。
+- 各 1 run。pnpm cold の差は大きいが、順位は断定せず再現を待つ。
+
 ## 11. 結果の解釈ルール
 
 - 差が IQR より小さいものは「差なし」と判定する。

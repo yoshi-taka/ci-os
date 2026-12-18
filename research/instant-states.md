@@ -1,0 +1,149 @@
+# Instant workspace states: restore / clone / reset / share
+
+開発方針（2026-12-18）: CI/Agent 専用の高速・低メモリ FS。既存の Rust engine と
+ディスクレイアウトを最大限活用し、全面再設計には戻らない。マイクロベンチだけの
+最適化はしない。image 生成・索引構築・GC を測定区間の外へ移して性能を主張しない。
+
+## 1. 既存資産（再利用できる範囲）
+
+| 資産 | 場所 | そのまま使える点 | 不足している点 |
+|---|---|---|---|
+| VFS ブリッジ | `experiments/rust-freestanding/vfs_probe` | inode/dentry、read/write、mmap（read/write）、hard link、symlink、mode、rename | snapshot/reset の入口 |
+| namespace | `crates/kfs-engine/src/namespace.rs` | pool/chunk backed の O(1) 操作、48 B node、1M create 5.6 s / remove 1.45 s | 永続化、COW、参照カウント、世代 |
+| データパス | `vfs_probe_rust.rs` | dense 追記、write 増幅 1.0、extent map | extent の共有、COW、in-place 再利用 |
+| ディスクレイアウト | backing file 1 本、append-only | 連続領域にそのまま置ける | 世代・共有・GC の区画 |
+| ログ codec | `crates/kfs-engine/src/log.rs` | Create..Link の on-disk record、C kfs と wire 互換 | Rust namespace がまだ消費しない |
+| 計測基盤 | `experiments/bench` | 同一 commit の実 OSS CI、cgroup 上限、PSI、I/O、寿命の行列 | 復元・clone・reset 用の workload |
+
+現行 engine には **永続 namespace image・COW・refcount・世代・GC** がない。
+4 方式はどれも同じ 3〜5 個のプリミティブの組み合わせで、個別の全面設計はしない。
+
+## 2. 共通プリミティブ
+
+- **P1 checkpoint**: namespace の不変 image（chunk 配列＋free list＋root＋カウンタ）。
+- **P2 generation root**: ルートの参照カウント。clone = ref++、destroy = ref--。
+- **P3 delta / COW**: 世代以降の変更を delta に置き、base を書き換えない。
+- **P4 data extent 共有**: extent 範囲の参照カウントと、書き込み時の COW。
+- **P5 epoch GC**: 参照の落ちた chunk/extent を遅延回収。
+
+| 方式 | P1 | P2 | P3 | P4 | P5 |
+|---|:-:|:-:|:-:|:-:|:-:|
+| Instant restore | ● | ○ | ○ | ○ | ○ |
+| Instant clone | ● | ● | ● | ● | ● |
+| Instant reset | ○ | ● | ● | ● | ● |
+| Workspace sharing | ● | ● | ● | ● | ● |
+
+## 3. 候補設計
+
+### 3.1 Instant restore
+
+**仕組み**: 事前に作った workspace image（namespace checkpoint + データ）を mount 時に
+取り込む。`fast-cache-action` が cache から image を取得し、FS はそれを 1 回の
+シーケンシャル読み込みで開く。個々の mkdir/create/write は行わない。
+
+- **省略できる操作**: 全ファイルの VFS create/write/close、dentry/inode 割当、extent insert、
+  name arena へのコピー。1M ファイルなら 100 万回規模。
+- **残る処理**: image の読み込み（O(bytes)）、chunk 割当、free list 再構築、
+  軽い整合性検査。計算量は O(image bytes + chunks)。
+- **必要メモリ**: namespace 48 B/node＋table＋name＋データの page cache。現行と同じ。
+- **ディスク**: image サイズ ≒ namespace＋データ。重複排除は §3.4 の範囲。
+- **期待短縮**: create 5.6 s/1M が image 読み込み（連続 I/O）に置き換わる。データが
+  支配的な場合は namespace 分の短縮は小さい（要実測）。
+- **既存 FS での代替**: tar cache 展開（現在の fast-cache-action）、EROFS/SquashFS lower、
+  OverlayFS lower、reflink コピー。tar 展開は同一 runner で比較可能。
+- **実装コスト**: 中〜高。image 形式、mount option、C ブリッジ、検証が必要。
+- **反証条件**: image 読み込み＋検証が tar 展開より遅い。またはデータ支配で
+  namespace 復元の寄与が 10% 未満。
+
+### 3.2 Instant clone
+
+**仕組み**: workspace = 不変 base root＋workspace ごとの delta。clone は root の参照
+コピーだけで O(1)。更新は COW で delta に書く。
+
+- **再利用**: `NamespaceOver<N,T,W>` は store が trait なので、base を参照する COW
+  `NodeStore`/`TableStore` を差し込める。name arena は追記専用なので共有しやすい。
+  `FileExtents` はファイル単位なので、data handle の refcount＋COW を足す。
+- **省略できる操作**: workspace 生成時の全ファイルコピー（pnpm の node_modules、
+  agent workspace の初期化）。clone は数回の参照操作。
+- **残る処理**: lookup は delta → base の 2 段（base probe が増える）。初回更新で
+  対象 node/table の COW（1 回だけ）。計算量は O(1) clone、O(1) lookup（2 定数倍）。
+- **必要メモリ**: base は共有、delta のみ。同一コンテナ 3 つでページキャッシュが
+  3 倍になった OverlayFS の実測 [M] を避けられる可能性。
+- **ディスク**: base 共有。更新分だけ。
+- **期待短縮**: workspace 生成がファイル数に依存しなくなる。複数 Agent で効く。
+- **既存 FS での代替**: OverlayFS（mount を跨ぐと page cache 非共有）、ext4 reflink
+  （ツリー作成は必要）、btrfs/zfs snapshot（汎用・重い）。
+- **実装コスト**: 高。COW store、refcount、data extent COW。
+- **反証条件**: 小さな delta で COW のオーバーヘッドがコピーを上回る。
+  または page cache 共有が実際には起きない。
+
+### 3.3 Instant reset / destroy
+
+**仕組み**: workspace を世代単位で捨てる。ルート参照を落とし、chunk/extent は GC に回す。
+個別 unlink をしない。
+
+- **省略できる操作**: 1M unlink 1.45 s（修正後）と、それに伴う VFS dentry/inode 破棄。
+- **残る処理**: 参照の drop は O(1)。GC は chunk 単位の走査で償却。
+- **必要メモリ**: GC まで保持。
+- **ディスク**: GC まで保持。
+- **期待短縮**: teardown と rollback。ただし DESIGN H6 のとおり、GH-hosted の
+  単発 job は VM ごと破棄されるので効果は小さい。同一 job 内の snapshot/rollback、
+  Agent sandbox、self-hosted で効く。
+- **既存 FS での代替**: tmpfs umount（実質 O(1)）、OverlayFS upper の削除、
+  btrfs subvolume delete（chunk 数に比例し遅いことがある）。
+- **実装コスト**: 中。世代所有の arena と GC。
+- **反証条件**: GC のコストが unlink 以上。または reset を使う実 workload がない。
+
+### 3.4 Workspace sharing
+
+**仕組み**: CAS（内容アドレス）と不変 image で、ファイル内容と namespace を
+workspace 間で共有する。
+
+- **省略できる操作**: 同一内容の再書き込み・再展開。pnpm は既に store の hard link で
+  ユーザー空間 CAS をしている。
+- **残る処理**: ハッシュ、dedupe 検索、COW。
+- **必要メモリ**: 共有分だけ page cache。
+- **ディスク**: 重複排除できるほど減る。
+- **期待短縮**: 複数 workspace が同じ依存を展開する場合。
+- **既存 FS での代替**: reflink、OverlayFS lower、pnpm store の hard link、EROFS。
+- **実装コスト**: 高。ハッシュと整合性、COW。
+- **反証条件**: 実 workspace 間の重複率が低い（DESIGN H4 の同一 workspace 内
+  1.01–1.14× は低い。workspace 間は未測定）。
+
+## 4. 現行版の実 workload 評価（2026-12-18 時点）
+
+| workload | ext4 | Rust FS | 結果 |
+|---|---|---|---|
+| ripgrep CI（clean/test） | 8.55 / 4.64 s | 8.50 / 4.64 s | 差なし（§10.43） |
+| agent list/read/edit | 0.00 / 0.05 / 0.02 s | 0.00 / 0.06 / 0.02 s | 同等 |
+| pnpm install cold | 1.89 s | **0.24 s** | Rust FS が速い（1 run） |
+| pnpm install warm | 0.09 s | **0.08 s** | 同等（1 run） |
+
+pnpm は最初 `ERR_PNPM_PACKAGE_MANAGER_SYMLINK_FAILED`（EPERM）で失敗した。原因は
+symlink 未対応で、`Kind::Symlink` はあったが作成 API がなかった。symlink を VFS に
+接続した後は cold install が ext4 の 1.89 s に対して 0.24 s（書き込みは ext4
+301,776 blocks vs Rust FS 49,944 blocks）。small file の密配置と journal なしが
+効いている可能性があるが、1 run なので順位は断定しない。
+
+## 5. 最小実装の選定
+
+現時点で**最も有望**なのは **Instant restore**:
+
+- 既存レイアウト（固定長 chunk 配列＋dense backing）をそのまま image にできる。
+- COW・refcount・GC を必要としない（P1 だけで成立）。
+- 比較対象が明確（tar 展開、EROFS、OverlayFS）。
+- ユーザーが挙げた「大量ファイルを含む cache restore」に直結する。
+
+ただし pnpm を動かすには symlink が必要だったので、先に実装した（済み）。
+順序は **symlink（済）→ namespace checkpoint（P1）→ kernel mount で restore** とする。
+clone/reset/share は P2–P5 が必要なので、この文書の設計に留め、実装は
+restore の実測結果を見てから判断する。
+
+## 6. 計測計画
+
+- workload: cache restore（大量ファイル）、pnpm、git workspace 初期化、
+  複数 Agent の並行 workspace 生成、snapshot/rollback/reset、job 終了 cleanup。
+- 各区間: 準備 / 実行 / artifact export / 破棄。image 生成などの事前コストは
+  別枠で報告し、複数回利用の償却効果と混ぜない。
+- 比較: ext4、OverlayFS、reflink、tar/EROFS image。
+- 指標: 経過時間、成功数、peak memory、物理 I/O、CPU、PSI。
