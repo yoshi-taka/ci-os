@@ -79,9 +79,9 @@ run_mode() {
 	python3 - "$MNT/a" "$MNT/sub/g" <<-'PY' || fail "$label mmap"
 		import mmap, sys
 		def mapped(path):
-			with open(path, "rb") as f:
-				with mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ) as m:
-					return bytes(m[:])
+		    with open(path, "rb") as f:
+		        with mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ) as m:
+		            return bytes(m[:])
 		assert mapped(sys.argv[1]) == b"keep-a\n", mapped(sys.argv[1])
 		assert mapped(sys.argv[2]) == b"nested\n", mapped(sys.argv[2])
 	PY
@@ -90,14 +90,14 @@ run_mode() {
 		import mmap, sys
 		path = sys.argv[1]
 		with open(path, "rb") as f:
-			with mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ) as m:
-				before = bytes(m[:])
+		    with mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ) as m:
+		        before = bytes(m[:])
 		assert before == b"keep-a\n", before
 		with open(path, "ab") as f:
-			f.write(b"appended")
+		    f.write(b"appended")
 		with open(path, "rb") as f:
-			with mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ) as m:
-				after = bytes(m[:])
+		    with mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ) as m:
+		        after = bytes(m[:])
 		assert after == b"keep-a\nappended", after
 	PY
 	# Drop dentries and inodes: names and inode metadata must come back from
