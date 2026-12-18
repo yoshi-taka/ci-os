@@ -173,6 +173,7 @@ run_mode() {
 	echo 3 > /proc/sys/vm/drop_caches || fail "$label drop caches"
 	[ "$(cat "$MNT/a")" = "keep-a" ] || fail "$label a after drop"
 	[ "$(cat "$MNT/sub/g")" = nested ] || fail "$label nested after drop"
+	[ "$("$MNT/x")" = exec-ok ] || fail "$label exec mode after drop"
 	cmp /tmp/wm-expected "$MNT/wm" || fail "$label mmap file after drop"
 	rm -f /tmp/wm-expected
 	stamp "== $label: big file =="

@@ -37,7 +37,8 @@ extern u64 rustfs_ns_lookup(u64 parent, const u8 *name, size_t len);
 extern s64 rustfs_ns_create(u64 parent, const u8 *name, size_t len, bool dir);
 extern s64 rustfs_ns_unlink(u64 parent, const u8 *name, size_t len, bool dir);
 extern s64 rustfs_ns_rename(u64 op, const u8 *on, size_t ol, u64 np, const u8 *nn, size_t nl);
-extern s64 rustfs_ns_stat(u64 ino, u32 *kind, u32 *nlink, u64 *size);
+extern s64 rustfs_ns_stat(u64 ino, u32 *kind, u32 *nlink, u64 *size, u32 *mode);
+extern s64 rustfs_ns_set_mode(u64 ino, u32 mode);
 extern s64 rustfs_ns_set_size(u64 ino, u64 size);
 extern s64 rustfs_ns_open(u64 ino);
 extern s64 rustfs_ns_close(u64 ino);
@@ -459,6 +460,7 @@ static struct inode *rustfs_iget(struct super_block *sb, u64 ino)
 {
 	struct inode *inode = iget_locked(sb, ino);
 	u32 kind = RUSTFS_KIND_REG, nlink = 1;
+	u32 mode = 0;
 	u64 size = 0;
 	s64 err;
 
@@ -466,7 +468,7 @@ static struct inode *rustfs_iget(struct super_block *sb, u64 ino)
 		return ERR_PTR(-ENOMEM);
 	if (!(inode_state_read_once(inode) & I_NEW))
 		return inode;
-	err = rustfs_ns_stat(ino, &kind, &nlink, &size);
+	err = rustfs_ns_stat(ino, &kind, &nlink, &size, &mode);
 	if (err) {
 		iget_failed(inode);
 		return ERR_PTR((int)err);
@@ -477,6 +479,8 @@ static struct inode *rustfs_iget(struct super_block *sb, u64 ino)
 		return ERR_PTR((int)err);
 	}
 	inode->i_mode = rustfs_mode(kind);
+	if (mode)
+		inode->i_mode = (inode->i_mode & S_IFMT) | (mode & 07777);
 	set_nlink(inode, nlink);
 	i_size_write(inode, (loff_t)size);
 	inode->i_blocks = (size + 511) >> 9;
@@ -571,11 +575,15 @@ static int rustfs_create(struct mnt_idmap *idmap, struct inode *dir,
 	u32 fh;
 
 	(void)idmap;
-	(void)mode;
 	(void)excl;
 	ino = rustfs_ns_create(dir->i_ino, name, len, false);
 	if (ino < 0)
 		return (int)ino;
+	err = rustfs_ns_set_mode(ino, mode);
+	if (err) {
+		rustfs_ns_unlink(dir->i_ino, name, len, false);
+		return (int)err;
+	}
 	fh = rustfs_new_file();
 	if (fh == RUSTFS_NO_HANDLE) {
 		rustfs_ns_unlink(dir->i_ino, name, len, false);
@@ -594,9 +602,6 @@ static int rustfs_create(struct mnt_idmap *idmap, struct inode *dir,
 		rustfs_ns_unlink(dir->i_ino, name, len, false);
 		return PTR_ERR(inode);
 	}
-	/* The VFS passes permission bits; the namespace does not store them
-	 * yet, so a re-iget after eviction falls back to 0644. */
-	inode->i_mode = S_IFREG | (mode & 07777);
 	d_instantiate(dentry, inode);
 	return 0;
 }
@@ -607,19 +612,22 @@ static struct dentry *rustfs_mkdir(struct mnt_idmap *idmap, struct inode *dir,
 	const u8 *name = (const u8 *)dentry->d_name.name;
 	size_t len = dentry->d_name.len;
 	struct inode *inode;
-	s64 ino;
+	s64 ino, err;
 
 	(void)idmap;
-	(void)mode;
 	ino = rustfs_ns_create(dir->i_ino, name, len, true);
 	if (ino < 0)
 		return ERR_PTR((int)ino);
+	err = rustfs_ns_set_mode(ino, mode);
+	if (err) {
+		rustfs_ns_unlink(dir->i_ino, name, len, true);
+		return ERR_PTR((int)err);
+	}
 	inode = rustfs_iget(dir->i_sb, ino);
 	if (IS_ERR(inode)) {
 		rustfs_ns_unlink(dir->i_ino, name, len, true);
 		return ERR_CAST(inode);
 	}
-	inode->i_mode = S_IFDIR | (mode & 07777);
 	inc_nlink(dir);
 	d_instantiate(dentry, inode);
 	return NULL;
@@ -756,6 +764,8 @@ static int rustfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
 		}
 	}
 	setattr_copy(idmap, inode, iattr);
+	if (iattr->ia_valid & ATTR_MODE)
+		rustfs_ns_set_mode(inode->i_ino, inode->i_mode & 07777);
 	mark_inode_dirty(inode);
 	return 0;
 }

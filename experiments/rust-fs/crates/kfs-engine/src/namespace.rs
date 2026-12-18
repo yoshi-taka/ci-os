@@ -43,6 +43,8 @@ pub struct Stat {
     pub kind: Kind,
     pub nlink: u32,
     pub size: u64,
+    /// Permission bits (07777); 0 means "no mode stored yet".
+    pub mode: u16,
 }
 
 /// One open-addressing slot. `name_len == 0` is empty, `u16::MAX` is a
@@ -82,6 +84,8 @@ pub struct Node {
     table: u64,
     /// Live entries in `table`.
     children_len: u32,
+    /// Permission bits (07777), stored so a re-iget keeps them.
+    mode: u16,
     /// Caller payload (e.g. a file-data handle); the engine never reads it.
     aux: u64,
 }
@@ -99,10 +103,15 @@ impl Node {
             size: 0,
             table: 0,
             children_len: 0,
+            mode: 0,
             aux: 0,
         }
     }
 }
+
+// Nodes dominate memory at 1M+ files. Adding fields must not grow the slot:
+// the mode lives in padding that already existed.
+const _: () = assert!(core::mem::size_of::<Node>() <= 48);
 
 /// Node slots. `alloc` returns a reusable handle (never `u32::MAX`).
 pub trait NodeStore {
@@ -232,6 +241,7 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
             kind: n.kind,
             nlink: n.nlink,
             size: n.size,
+            mode: n.mode,
         })
     }
 
@@ -460,6 +470,15 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
 
     pub fn set_size(&mut self, ino: Ino, size: u64) -> Result<()> {
         self.node_mut(ino)?.size = size;
+        Ok(())
+    }
+
+    pub fn mode(&self, ino: Ino) -> Result<u16> {
+        Ok(self.node(ino)?.mode)
+    }
+
+    pub fn set_mode(&mut self, ino: Ino, mode: u16) -> Result<()> {
+        self.node_mut(ino)?.mode = mode & 0o7777;
         Ok(())
     }
 

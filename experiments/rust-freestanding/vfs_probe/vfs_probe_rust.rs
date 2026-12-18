@@ -637,7 +637,7 @@ pub extern "C" fn rustfs_ns_rename(
 }
 
 #[no_mangle]
-pub extern "C" fn rustfs_ns_stat(ino: u64, kind: *mut u32, nlink: *mut u32, size: *mut u64) -> i64 {
+pub extern "C" fn rustfs_ns_stat(ino: u64, kind: *mut u32, nlink: *mut u32, size: *mut u64, mode: *mut u32) -> i64 {
     let _g = Guard::new();
     let Some(ns) = ns() else { return -5 };
     match ns.stat(ino) {
@@ -652,10 +652,23 @@ pub extern "C" fn rustfs_ns_stat(ino: u64, kind: *mut u32, nlink: *mut u32, size
                 if let Some(v) = size.as_mut() {
                     *v = st.size;
                 }
+                if let Some(v) = mode.as_mut() {
+                    *v = st.mode as u32;
+                }
             }
             0
         }
         None => -2,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn rustfs_ns_set_mode(ino: u64, mode: u32) -> i64 {
+    let _g = Guard::new();
+    let Some(ns) = ns() else { return -5 };
+    match ns.set_mode(ino, (mode & 0o7777) as u16) {
+        Ok(()) => 0,
+        Err(e) => errno(e),
     }
 }
 
