@@ -594,6 +594,9 @@ static int rustfs_create(struct mnt_idmap *idmap, struct inode *dir,
 		rustfs_ns_unlink(dir->i_ino, name, len, false);
 		return PTR_ERR(inode);
 	}
+	/* The VFS passes permission bits; the namespace does not store them
+	 * yet, so a re-iget after eviction falls back to 0644. */
+	inode->i_mode = S_IFREG | (mode & 07777);
 	d_instantiate(dentry, inode);
 	return 0;
 }
@@ -616,6 +619,7 @@ static struct dentry *rustfs_mkdir(struct mnt_idmap *idmap, struct inode *dir,
 		rustfs_ns_unlink(dir->i_ino, name, len, true);
 		return ERR_CAST(inode);
 	}
+	inode->i_mode = S_IFDIR | (mode & 07777);
 	inc_nlink(dir);
 	d_instantiate(dentry, inode);
 	return NULL;

@@ -154,6 +154,19 @@ run_mode() {
 		assert got[8192:8195] == b"end"
 		open("/tmp/wm-expected", "wb").write(got)
 	PY
+	# Executables: cargo runs build scripts it just compiled, so the create
+	# mode must reach the inode, and chmod must update it.
+	stamp "== $label: executable mode =="
+	printf '#!/bin/sh\necho exec-ok\n' > "$MNT/x" || fail "$label write x"
+	chmod 755 "$MNT/x" || fail "$label chmod x"
+	[ "$("$MNT/x")" = exec-ok ] || fail "$label exec x"
+	python3 - "$MNT/y" <<-'PY' || fail "$label create mode"
+		import os, sys
+		fd = os.open(sys.argv[1], os.O_CREAT | os.O_WRONLY, 0o755)
+		os.write(fd, b"#!/bin/sh\necho create-ok\n")
+		os.close(fd)
+	PY
+	[ "$("$MNT/y")" = create-ok ] || fail "$label exec y"
 	# Drop dentries and inodes: names and inode metadata must come back from
 	# the Rust namespace, not from the VFS cache.
 	stamp "== $label: drop caches =="
@@ -189,7 +202,7 @@ run_mode() {
 		) &
 	done
 	wait || fail "$label concurrent"
-	rm "$MNT/a" "$MNT/coh" "$MNT/huge" "$MNT/sub/g" || fail "$label unlink"
+	rm "$MNT/a" "$MNT/coh" "$MNT/huge" "$MNT/sub/g" "$MNT/x" "$MNT/y" || fail "$label unlink"
 	rmdir "$MNT/sub" || fail "$label rmdir"
 	stamp "== $label: umount =="
 	timeout 120 umount "$MNT" || fail "$label umount"
