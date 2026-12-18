@@ -701,8 +701,8 @@ static const char *rustfs_get_link(struct dentry *dentry, struct inode *inode,
 		return ERR_PTR(-ENOMEM);
 	n = rustfs_read((u32)(unsigned long)inode->i_private, (u8 *)buf, size,
 			0);
-	pr_info_ratelimited("rustfs: get_link ino=%llu size=%zu n=%zd\n",
-			    inode->i_ino, size, n);
+	pr_info_ratelimited("rustfs: get_link ino=%llu mode=%o size=%zu n=%zd\n",
+			    inode->i_ino, inode->i_mode, size, n);
 	if (n != (ssize_t)size) {
 		kfree(buf);
 		return ERR_PTR(-EIO);
@@ -763,6 +763,9 @@ static int rustfs_rename(struct mnt_idmap *idmap, struct inode *old_dir,
 	s64 err;
 
 	(void)idmap;
+	pr_info_ratelimited("rustfs: rename moved=%llu mode=%o target=%d flags=%x\n",
+			    moved->i_ino, moved->i_mode,
+			    target ? (int)target->i_ino : 0, flags);
 	if (flags & ~(unsigned int)RENAME_NOREPLACE)
 		return -EINVAL;
 	if (target && (flags & RENAME_NOREPLACE))
