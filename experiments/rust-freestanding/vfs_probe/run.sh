@@ -75,7 +75,7 @@ cat > /tmp/kcore_extract.py <<-'PY'
 	sys.exit(1)
 PY
 {
-	for sym in filemap_write_and_wait_range filemap_fdatawrite_range do_writepages; do
+	for sym in filemap_write_and_wait_range filemap_fdatawrite_range filemap_fdatawrite_wbc do_writepages; do
 		a=$(awk -v s="$sym" '$3 == s { print $1; exit }' /proc/kallsyms)
 		echo "== $sym @ $a"
 		[ -n "$a" ] || continue
@@ -85,6 +85,15 @@ PY
 			echo "kcore extract failed"
 		fi
 	done
+	# The shared helper below filemap_fdatawrite_range (call target, no symbol).
+	a=$(awk '$3 == "filemap_fdatawrite_range" { print $1; exit }' /proc/kallsyms)
+	if [ -n "$a" ]; then
+		h=$(python3 -c "print(hex(int('$a', 16) - 0x110))")
+		echo "== helper @ $h"
+		if python3 /tmp/kcore_extract.py "$h" 0x300 /tmp/helper.bin; then
+			objdump -D -b binary -m i386:x86-64 --adjust-vma="$h" /tmp/helper.bin
+		fi
+	fi
 } > "$OUT/disasm.txt" 2>&1 || true
 
 CSV="$OUT/modes.csv"
