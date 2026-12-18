@@ -126,6 +126,36 @@ run_mode() {
 		fail "mount $label"
 	}
 
+	# Temporary: call tree of filemap_write_and_wait_range for a dirty
+	# MAP_SHARED page, to see which gate skips a_ops->writepages.
+	if [ -d /sys/kernel/tracing ]; then
+		T=/sys/kernel/tracing
+		echo 0 > $T/tracing_on
+		echo > $T/trace
+		echo function_graph > $T/current_tracer
+		echo filemap_write_and_wait_range > $T/set_graph_function
+		echo 1 > $T/tracing_on
+	fi
+	python3 - "$MNT/fg" <<-'PY' || true
+		import mmap, os, sys
+		p = sys.argv[1]
+		with open(p, "wb") as f:
+		    f.write(b"x" * 1000)
+		fd = os.open(p, os.O_RDWR)
+		m = mmap.mmap(fd, 0, prot=mmap.PROT_READ | mmap.PROT_WRITE)
+		m[100:110] = b"y" * 10
+		open(p, "rb").read()
+		m.close()
+		os.close(fd)
+	PY
+	if [ -d /sys/kernel/tracing ]; then
+		T=/sys/kernel/tracing
+		echo 0 > $T/tracing_on
+		cat $T/trace > "$OUT/fgraph-$label.txt" 2>/dev/null || true
+		echo nop > $T/current_tracer
+		echo > $T/set_graph_function
+	fi
+
 	stamp "== $label: create/write =="
 	echo "keep-a" > "$MNT/a" || fail "$label write a"
 	mkdir "$MNT/sub" || fail "$label mkdir"
