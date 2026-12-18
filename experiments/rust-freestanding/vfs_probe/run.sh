@@ -48,6 +48,45 @@ timeout 600 make -C "$HERE" > "$OUT/build.log" 2>&1 || {
 	cp "$HERE/rustfs_probe.ko" "$OUT/" 2>/dev/null || true
 } > "$OUT/kernel-source.txt" 2>&1 || true
 
+# Temporary: disassemble kernel writeback functions from /proc/kcore.
+cat > /tmp/kcore_extract.py <<-'PY'
+	import struct, sys
+	addr = int(sys.argv[1], 16)
+	n = int(sys.argv[2])
+	out = sys.argv[3]
+	with open('/proc/kcore', 'rb') as f:
+	    hdr = f.read(64)
+	    if hdr[:4] != b'\x7fELF':
+	        sys.exit(1)
+	    e_phoff = struct.unpack_from('<Q', hdr, 0x20)[0]
+	    e_phentsize = struct.unpack_from('<H', hdr, 0x36)[0]
+	    e_phnum = struct.unpack_from('<H', hdr, 0x38)[0]
+	    for i in range(e_phnum):
+	        f.seek(e_phoff + i * e_phentsize)
+	        ph = f.read(e_phentsize)
+	        if struct.unpack_from('<I', ph, 0)[0] != 1:
+	            continue
+	        p_offset, p_vaddr, _paddr, _filesz, p_memsz = \
+	            struct.unpack_from('<QQQQQ', ph, 8)
+	        if p_vaddr <= addr < p_vaddr + p_memsz:
+	            f.seek(p_offset + (addr - p_vaddr))
+	            open(out, 'wb').write(f.read(n))
+	            sys.exit(0)
+	sys.exit(1)
+PY
+{
+	for sym in filemap_write_and_wait_range filemap_fdatawrite_range do_writepages; do
+		a=$(awk -v s="$sym" '$3 == s { print $1; exit }' /proc/kallsyms)
+		echo "== $sym @ $a"
+		[ -n "$a" ] || continue
+		if python3 /tmp/kcore_extract.py "0x$a" 0x400 "/tmp/$sym.bin"; then
+			objdump -D -b binary -m i386:x86-64 --adjust-vma="0x$a" "/tmp/$sym.bin"
+		else
+			echo "kcore extract failed"
+		fi
+	done
+} > "$OUT/disasm.txt" 2>&1 || true
+
 CSV="$OUT/modes.csv"
 printf 'mode,write_ms,read_ms\n' > "$CSV"
 
