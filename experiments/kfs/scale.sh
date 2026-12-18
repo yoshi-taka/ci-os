@@ -115,7 +115,7 @@ run_one() {
 		;;
 	rustfs)
 		[ -n "$RUSTFS_KO" ] || return 1
-		insmod "$RUSTFS_KO" || return 1
+		insmod "$RUSTFS_KO" ${RUSTFS_PARAMS:-rustfs_mem_blocks=0} || return 1
 		rm -f "$IMG"
 		truncate -s "${IMG_MB}M" "$IMG"
 		mount -t rustfs "$IMG" "$MNT" || { rmmod rustfs_probe; return 1; }

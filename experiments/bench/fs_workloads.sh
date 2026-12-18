@@ -53,7 +53,7 @@ run_one() {
 		;;
 	rustfs)
 		[ -n "$RUSTFS_KO" ] || return 1
-		insmod "$RUSTFS_KO" || return 1
+		insmod "$RUSTFS_KO" ${RUSTFS_PARAMS:-rustfs_mem_blocks=0} || return 1
 		rm -f "$IMG"
 		truncate -s "${IMG_MB}M" "$IMG"
 		mount -t rustfs "$IMG" "$MNT" || { rmmod rustfs_probe; return 1; }
@@ -66,7 +66,8 @@ run_one() {
 	echo "[$(date +%H:%M:%S)] $fs: workload $MODE"
 	rm -rf "$MNT/work"
 	mkdir -p "$MNT/work"
-	CI_OS_WORK="$MNT/work" bash "$HERE/workloads.sh" "$MODE" "$OUT/$fs"
+	CI_OS_WORK="$MNT/work" timeout -k 10 "${WORK_TIMEOUT:-1800}" \
+		bash "$HERE/workloads.sh" "$MODE" "$OUT/$fs"
 	rc=$?
 	echo "[$(date +%H:%M:%S)] $fs: done rc=$rc"
 

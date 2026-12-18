@@ -109,7 +109,7 @@ for rep in $(seq 1 "$REPS"); do
 done
 
 if [ -n "${RUSTFS_KO:-}" ]; then
-	insmod "$RUSTFS_KO" || exit 1
+	insmod "$RUSTFS_KO" ${RUSTFS_PARAMS:-rustfs_mem_blocks=0} || exit 1
 	for rep in $(seq 1 "$REPS"); do
 		rm -f "$RUSTFS_IMG"
 		truncate -s "${IMG_MB}M" "$RUSTFS_IMG"
