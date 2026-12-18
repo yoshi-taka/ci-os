@@ -86,19 +86,20 @@ run_mode() {
 		assert mapped(sys.argv[2]) == b"nested\n", mapped(sys.argv[2])
 	PY
 	# mmap coherence: a page cached before a write must not survive it.
-	python3 - "$MNT/a" <<-'PY' || fail "$label mmap coherence"
+	printf 'coh\n' > "$MNT/coh" || fail "$label write coh"
+	python3 - "$MNT/coh" <<-'PY' || fail "$label mmap coherence"
 		import mmap, sys
 		path = sys.argv[1]
 		with open(path, "rb") as f:
 		    with mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ) as m:
 		        before = bytes(m[:])
-		assert before == b"keep-a\n", before
+		assert before == b"coh\n", before
 		with open(path, "ab") as f:
 		    f.write(b"appended")
 		with open(path, "rb") as f:
 		    with mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ) as m:
 		        after = bytes(m[:])
-		assert after == b"keep-a\nappended", after
+		assert after == b"coh\nappended", after
 	PY
 	# Drop dentries and inodes: names and inode metadata must come back from
 	# the Rust namespace, not from the VFS cache.
@@ -133,7 +134,7 @@ run_mode() {
 		) &
 	done
 	wait || fail "$label concurrent"
-	rm "$MNT/a" "$MNT/huge" "$MNT/sub/g" || fail "$label unlink"
+	rm "$MNT/a" "$MNT/coh" "$MNT/huge" "$MNT/sub/g" || fail "$label unlink"
 	rmdir "$MNT/sub" || fail "$label rmdir"
 	stamp "== $label: umount =="
 	timeout 120 umount "$MNT" || fail "$label umount"
