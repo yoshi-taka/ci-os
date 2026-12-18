@@ -35,6 +35,7 @@ extern void rustfs_truncate_file(u32 h, u64 size);
 extern u64 rustfs_ns_root(void);
 extern u64 rustfs_ns_lookup(u64 parent, const u8 *name, size_t len);
 extern s64 rustfs_ns_create(u64 parent, const u8 *name, size_t len, bool dir);
+extern s64 rustfs_ns_symlink(u64 parent, const u8 *name, size_t len);
 extern s64 rustfs_ns_unlink(u64 parent, const u8 *name, size_t len, bool dir);
 extern s64 rustfs_ns_rename(u64 op, const u8 *on, size_t ol, u64 np, const u8 *nn, size_t nl);
 extern s64 rustfs_ns_stat(u64 ino, u32 *kind, u32 *nlink, u64 *size, u32 *mode);
@@ -500,7 +501,7 @@ static struct inode *rustfs_iget(struct super_block *sb, u64 ino)
 		inode->i_op = &rustfs_file_inode_operations;
 		inode->i_fop = &rustfs_file_operations;
 		inode->i_mapping->a_ops = &rustfs_aops;
-		if (kind == RUSTFS_KIND_REG) {
+		if (kind == RUSTFS_KIND_REG || kind == RUSTFS_KIND_LNK) {
 			u64 aux = rustfs_ns_aux(ino);
 
 			if (!aux) {
@@ -530,7 +531,8 @@ static void rustfs_evict_inode(struct inode *inode)
 	truncate_inode_pages_final(inode->i_mapping);
 	t_trunc_ns += ktime_get_ns() - t0;
 	/* A still-linked file keeps its data; aux reattaches it on re-iget. */
-	if (S_ISREG(inode->i_mode) && inode->i_private) {
+	if ((S_ISREG(inode->i_mode) || S_ISLNK(inode->i_mode)) &&
+	    inode->i_private) {
 		u32 h = (u32)(unsigned long)inode->i_private;
 		u64 size = (u64)i_size_read(inode);
 
@@ -669,6 +671,82 @@ static int rustfs_link(struct dentry *old_dentry, struct inode *dir,
 	return 0;
 }
 
+/*
+ * A symlink target is just file data: the node has Kind::Symlink, a data
+ * handle in aux, and the target bytes in the normal data path. That keeps
+ * one storage mechanism and lets the target survive eviction.
+ */
+static void rustfs_free_link(void *p)
+{
+	kfree(p);
+}
+
+static const char *rustfs_get_link(struct dentry *dentry, struct inode *inode,
+				  struct delayed_call *done)
+{
+	size_t size = (size_t)i_size_read(inode);
+	char *buf;
+	ssize_t n;
+
+	if (!dentry)
+		return ERR_PTR(-ECHILD);
+	if (!inode->i_private)
+		return ERR_PTR(-EIO);
+	buf = kmalloc(size + 1, GFP_KERNEL);
+	if (!buf)
+		return ERR_PTR(-ENOMEM);
+	n = rustfs_read((u32)(unsigned long)inode->i_private, (u8 *)buf, size,
+			0);
+	if (n != (ssize_t)size) {
+		kfree(buf);
+		return ERR_PTR(-EIO);
+	}
+	buf[size] = '\0';
+	set_delayed_call(done, rustfs_free_link, buf);
+	return buf;
+}
+
+static int rustfs_symlink(struct mnt_idmap *idmap, struct inode *dir,
+			  struct dentry *dentry, const char *target)
+{
+	const u8 *name = (const u8 *)dentry->d_name.name;
+	size_t len = dentry->d_name.len;
+	size_t tlen = strlen(target);
+	struct inode *inode;
+	s64 ino, err;
+	u32 fh;
+
+	(void)idmap;
+	ino = rustfs_ns_symlink(dir->i_ino, name, len);
+	if (ino < 0)
+		return (int)ino;
+	fh = rustfs_new_file();
+	if (fh == RUSTFS_NO_HANDLE) {
+		rustfs_ns_unlink(dir->i_ino, name, len, false);
+		return -ENOMEM;
+	}
+	err = rustfs_ns_set_aux(ino, (u64)fh + 1);
+	if (err)
+		goto fail;
+	err = rustfs_write(fh, (const u8 *)target, tlen, 0);
+	if (err != (s64)tlen) {
+		err = err < 0 ? err : -EIO;
+		goto fail;
+	}
+	rustfs_ns_set_size(ino, tlen);
+	inode = rustfs_iget(dir->i_sb, ino);
+	if (IS_ERR(inode)) {
+		err = PTR_ERR(inode);
+		goto fail;
+	}
+	d_instantiate(dentry, inode);
+	return 0;
+fail:
+	rustfs_drop_file(fh, 0);
+	rustfs_ns_unlink(dir->i_ino, name, len, false);
+	return (int)err;
+}
+
 static int rustfs_rename(struct mnt_idmap *idmap, struct inode *old_dir,
 			 struct dentry *old_dentry, struct inode *new_dir,
 			 struct dentry *new_dentry, unsigned int flags)
@@ -797,6 +875,7 @@ static const struct inode_operations rustfs_dir_inode_operations = {
 	.create = rustfs_create,
 	.mkdir = rustfs_mkdir,
 	.link = rustfs_link,
+	.symlink = rustfs_symlink,
 	.unlink = rustfs_unlink,
 	.rmdir = rustfs_rmdir,
 	.rename = rustfs_rename,
@@ -805,6 +884,7 @@ static const struct inode_operations rustfs_dir_inode_operations = {
 
 static const struct inode_operations rustfs_file_inode_operations = {
 	.setattr = rustfs_setattr,
+	.get_link = rustfs_get_link,
 };
 
 /* ---------------- mount ---------------- */

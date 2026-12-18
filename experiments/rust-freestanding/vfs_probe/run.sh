@@ -176,6 +176,15 @@ run_mode() {
 	[ "$(stat -c %h "$MNT/l1")" = 2 ] || fail "$label link count"
 	[ "$(cat "$MNT/l2")" = linked ] || fail "$label link read"
 	rm "$MNT/l1" || fail "$label unlink l1"
+	# Symlinks: pnpm links node_modules entries to its virtual store.
+	stamp "== $label: symlink =="
+	printf 'target\n' > "$MNT/t1" || fail "$label write t1"
+	ln -s t1 "$MNT/s1" || fail "$label symlink"
+	[ "$(readlink "$MNT/s1")" = t1 ] || fail "$label readlink"
+	[ "$(cat "$MNT/s1")" = target ] || fail "$label follow symlink"
+	long=$(printf 'd%.0s' $(seq 1 200))
+	ln -s "$long" "$MNT/s2" || fail "$label long symlink"
+	[ "$(readlink "$MNT/s2")" = "$long" ] || fail "$label long readlink"
 	# Drop dentries and inodes: names and inode metadata must come back from
 	# the Rust namespace, not from the VFS cache.
 	stamp "== $label: drop caches =="
@@ -186,6 +195,7 @@ run_mode() {
 	[ "$(stat -c %h "$MNT/l2")" = 1 ] || fail "$label link count after drop"
 	[ "$(cat "$MNT/l2")" = linked ] || fail "$label link after drop"
 	rm "$MNT/l2" || fail "$label unlink l2"
+	[ "$(readlink "$MNT/s1")" = t1 ] || fail "$label symlink after drop"
 	cmp /tmp/wm-expected "$MNT/wm" || fail "$label mmap file after drop"
 	rm -f /tmp/wm-expected
 	stamp "== $label: big file =="
@@ -215,7 +225,7 @@ run_mode() {
 		) &
 	done
 	wait || fail "$label concurrent"
-	rm "$MNT/a" "$MNT/coh" "$MNT/huge" "$MNT/sub/g" "$MNT/x" "$MNT/y" || fail "$label unlink"
+	rm "$MNT/a" "$MNT/coh" "$MNT/huge" "$MNT/sub/g" "$MNT/x" "$MNT/y" "$MNT/t1" "$MNT/s1" "$MNT/s2" || fail "$label unlink"
 	rmdir "$MNT/sub" || fail "$label rmdir"
 	stamp "== $label: umount =="
 	timeout 120 umount "$MNT" || fail "$label umount"
