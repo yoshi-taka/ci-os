@@ -1192,6 +1192,39 @@ page cache の書き込み経路（dirty_folio と writepages）が要る。rust
 - これは journal のない probe の測定で、耐久性の比較ではない。
 - 証拠 artifact: run 50210002549 の `fs-workloads`（dmesg-runner.txt に rust-lld の oops）。
 
+### 10.41 Writable MAP_SHARED mmap（Rust FS、x86_64 CI、2026-12-18 `[M]`）
+
+`vfs-probe.yml` x86_64、run 50222287087（direct / lru4 / lru16 の 3 modes すべて成功）。
+
+**原因と修正**
+- §10.40 の rust-lld oops: write fault が `folio_mark_dirty` → `a_ops->dirty_folio`（NULL）を呼ぶ。
+  a_ops に `dirty_folio = filemap_dirty_folio` と `writepages`（dirty folio を `rustfs_write` で
+  データパスへ書き戻す）を追加した。
+- `write_begin` / `write_end` は不要。buffered write は `rustfs_write_iter` を通り
+  `generic_perform_write` を使わず、mmap fault が呼ぶのは `read_folio` / `dirty_folio` /
+  `writepages` だけである（実装前に呼び出し経路を確認）。
+- dirty folio を作っても kernel が `writepages` を呼ばなかった。原因は nodev superblock の
+  bdi が `noop_backing_dev_info` で `BDI_CAP_WRITEBACK` を持たず、`mapping_can_writeback()` が
+  false だったこと。`super_setup_bdi()` を `fill_super` で呼んで修正した。
+  （function_graph で `filemap_write_and_wait_range` → `filemap_writeback` が
+  `do_writepages` を呼ばないことを確認して特定した。）
+- `ftruncate` は VFS の i_size と page cache だけ更新し、Rust extent map と namespace size を
+  置き去りにしていた。`setattr` を実装して extent map を truncate し namespace size を更新する
+  （linker は出力を mmap する前に ftruncate する）。
+
+**検証（run.sh の assertion、3 modes 共通）**
+- MAP_SHARED write → msync なしの `read()` が新データを返す。
+- MAP_SHARED write → `msync` → `read()`。
+- `write()` → mmap read（逆方向）。
+- ftruncate で拡張 → hole はゼロ、tail page への mmap write → `read()`。
+- `drop_caches` 後もファイル内容が一致（namespace の size が正しい）。
+- write 後の page cache 無効化: invalidated=2、busy=0。
+
+**注意**
+- journal のない probe。mmap の書き戻しは folio 単位（4 KiB）なので、小さな mmap write でも
+  4 KiB をデータパスに書く。1 MiB の cp/cmp は direct 9/1 ms、lru4 9/2 ms、lru16 9/2 ms
+  （1 run で、性能の結論ではない）。
+
 ## 11. 結果の解釈ルール
 
 - 差が IQR より小さいものは「差なし」と判定する。
