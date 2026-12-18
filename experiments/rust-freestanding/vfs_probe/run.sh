@@ -39,63 +39,6 @@ timeout 600 make -C "$HERE" > "$OUT/build.log" 2>&1 || {
 	exit 1
 }
 
-{
-	echo "== kernel source search =="
-	uname -r
-	find /usr/src /lib/modules/"$(uname -r)" -name 'filemap.c' 2>/dev/null | head
-	grep -rn "mapping_needs_writeback" /usr/src/linux-headers-"$(uname -r)" 2>/dev/null | head
-	ls /usr/src | head
-	cp "$HERE/rustfs_probe.ko" "$OUT/" 2>/dev/null || true
-} > "$OUT/kernel-source.txt" 2>&1 || true
-
-# Temporary: disassemble kernel writeback functions from /proc/kcore.
-cat > /tmp/kcore_extract.py <<-'PY'
-	import struct, sys
-	addr = int(sys.argv[1], 16)
-	n = int(sys.argv[2], 0)
-	out = sys.argv[3]
-	with open('/proc/kcore', 'rb') as f:
-	    hdr = f.read(64)
-	    if hdr[:4] != b'\x7fELF':
-	        sys.exit(1)
-	    e_phoff = struct.unpack_from('<Q', hdr, 0x20)[0]
-	    e_phentsize = struct.unpack_from('<H', hdr, 0x36)[0]
-	    e_phnum = struct.unpack_from('<H', hdr, 0x38)[0]
-	    for i in range(e_phnum):
-	        f.seek(e_phoff + i * e_phentsize)
-	        ph = f.read(e_phentsize)
-	        if struct.unpack_from('<I', ph, 0)[0] != 1:
-	            continue
-	        p_offset, p_vaddr, _paddr, _filesz, p_memsz = \
-	            struct.unpack_from('<QQQQQ', ph, 8)
-	        if p_vaddr <= addr < p_vaddr + p_memsz:
-	            f.seek(p_offset + (addr - p_vaddr))
-	            open(out, 'wb').write(f.read(n))
-	            sys.exit(0)
-	sys.exit(1)
-PY
-{
-	for sym in filemap_write_and_wait_range filemap_fdatawrite_range filemap_fdatawrite_wbc do_writepages; do
-		a=$(awk -v s="$sym" '$3 == s { print $1; exit }' /proc/kallsyms)
-		echo "== $sym @ $a"
-		[ -n "$a" ] || continue
-		if python3 /tmp/kcore_extract.py "0x$a" 0x400 "/tmp/$sym.bin"; then
-			objdump -D -b binary -m i386:x86-64 --adjust-vma="0x$a" "/tmp/$sym.bin"
-		else
-			echo "kcore extract failed"
-		fi
-	done
-	# The shared helper below filemap_fdatawrite_range (call target, no symbol).
-	a=$(awk '$3 == "filemap_fdatawrite_range" { print $1; exit }' /proc/kallsyms)
-	if [ -n "$a" ]; then
-		h=$(python3 -c "print(hex(int('$a', 16) - 0x110))")
-		echo "== helper @ $h"
-		if python3 /tmp/kcore_extract.py "$h" 0x300 /tmp/helper.bin; then
-			objdump -D -b binary -m i386:x86-64 --adjust-vma="$h" /tmp/helper.bin
-		fi
-	fi
-} > "$OUT/disasm.txt" 2>&1 || true
-
 CSV="$OUT/modes.csv"
 printf 'mode,write_ms,read_ms\n' > "$CSV"
 
@@ -125,36 +68,6 @@ run_mode() {
 		rmmod rustfs_probe
 		fail "mount $label"
 	}
-
-	# Temporary: call tree of filemap_write_and_wait_range for a dirty
-	# MAP_SHARED page, to see which gate skips a_ops->writepages.
-	if [ -d /sys/kernel/tracing ]; then
-		T=/sys/kernel/tracing
-		echo 0 > $T/tracing_on
-		echo > $T/trace
-		echo function_graph > $T/current_tracer
-		echo filemap_write_and_wait_range > $T/set_graph_function
-		echo 1 > $T/tracing_on
-	fi
-	python3 - "$MNT/fg" <<-'PY' || true
-		import mmap, os, sys
-		p = sys.argv[1]
-		with open(p, "wb") as f:
-		    f.write(b"x" * 1000)
-		fd = os.open(p, os.O_RDWR)
-		m = mmap.mmap(fd, 0, prot=mmap.PROT_READ | mmap.PROT_WRITE)
-		m[100:110] = b"y" * 10
-		open(p, "rb").read()
-		m.close()
-		os.close(fd)
-	PY
-	if [ -d /sys/kernel/tracing ]; then
-		T=/sys/kernel/tracing
-		echo 0 > $T/tracing_on
-		cat $T/trace > "$OUT/fgraph-$label.txt" 2>/dev/null || true
-		echo nop > $T/current_tracer
-		echo > $T/set_graph_function
-	fi
 
 	stamp "== $label: create/write =="
 	echo "keep-a" > "$MNT/a" || fail "$label write a"
@@ -196,7 +109,7 @@ run_mode() {
 	# explicit msync, across a ftruncate gap.
 	stamp "== $label: writable mmap =="
 	python3 - "$MNT/wm" <<-'PY' || fail "$label writable mmap"
-		import mmap, os, sys, time
+		import mmap, os, sys
 		path = sys.argv[1]
 		with open(path, "wb") as f:
 		    f.write(b"0123456789" * 100)          # 1000 bytes
@@ -205,17 +118,16 @@ run_mode() {
 		m[100:110] = b"ABCDEFGHIJ"
 		# no msync: read() must flush the dirty page first
 		with open(path, "rb") as f:
-		    before = f.read()
-		os.sync()
-		time.sleep(0.5)
-		with open(path, "rb") as f:
-		    after = f.read()
-		# explicit msync
+		    data = f.read()
+		assert data[90:120] == b"0123456789ABCDEFGHIJ0123456789", \
+		    data[90:120]
+		# explicit msync must also reach the data path
+		m[200:210] = b"klmnopqrst"
 		m.flush()
 		with open(path, "rb") as f:
 		    msynced = f.read()
-		assert msynced[90:120] == b"0123456789ABCDEFGHIJ0123456789", \
-		    ("sync", before[90:120], after[90:120], "msync", msynced[90:120])
+		assert msynced[190:220] == b"0123456789klmnopqrst0123456789", \
+		    msynced[190:220]
 		# reverse direction: write() then mmap read
 		with open(path, "r+b") as f:
 		    f.seek(500)

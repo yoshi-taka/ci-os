@@ -210,18 +210,7 @@ static int rustfs_flush_range(struct inode *inode, loff_t start, loff_t end)
 
 	if (!rustfs_range_needs_writeback(inode, start, end))
 		return 0;
-	pr_info_ratelimited("rustfs: flush ino=%lu %lld-%lld nrpages=%lu flags=%x aops=%px wp=%px dirty_tag=%d wb_tag=%d\n",
-			    inode->i_ino, start, end, inode->i_mapping->nrpages,
-			    current->flags, inode->i_mapping->a_ops,
-			    inode->i_mapping->a_ops ?
-				inode->i_mapping->a_ops->writepages : NULL,
-			    mapping_tagged(inode->i_mapping, PAGECACHE_TAG_DIRTY),
-			    mapping_tagged(inode->i_mapping, PAGECACHE_TAG_WRITEBACK));
 	err = filemap_write_and_wait_range(inode->i_mapping, start, end);
-	pr_info_ratelimited("rustfs: flush done ino=%lu err=%d dirty_tag=%d wb_tag=%d\n",
-			    inode->i_ino, err,
-			    mapping_tagged(inode->i_mapping, PAGECACHE_TAG_DIRTY),
-			    mapping_tagged(inode->i_mapping, PAGECACHE_TAG_WRITEBACK));
 	/* A writeback error can arrive as a positive errno; callers return
 	 * this value from read()/write(), where positive means "bytes". */
 	return err > 0 ? -err : err;
@@ -388,8 +377,6 @@ static int rustfs_read_folio(struct file *file, struct folio *folio)
 			return (int)n;
 		}
 	}
-	pr_info_ratelimited("rustfs: read_folio ino=%lu idx=%lu pos=%lld want=%zu n=%zd\n",
-			    inode->i_ino, folio->index, pos, want, n);
 	flush_dcache_folio(folio);
 	kunmap_local(dst);
 	folio_mark_uptodate(folio);
@@ -405,8 +392,6 @@ static int rustfs_writepages(struct address_space *mapping,
 	struct folio *folio = NULL;
 	int err = 0;
 
-	pr_info_ratelimited("rustfs: wp called ino=%lu aops=%px nr=%ld\n",
-			    inode->i_ino, mapping->a_ops, wbc->nr_to_write);
 	if (!inode->i_private)
 		return -EIO;
 	/*
@@ -417,10 +402,6 @@ static int rustfs_writepages(struct address_space *mapping,
 	 */
 	if (current->flags & PF_MEMALLOC)
 		return 0;
-	pr_info_ratelimited("rustfs: wp enter ino=%lu h=%u nr=%ld sync=%d start=%lld end=%lld cyclic=%d\n",
-			    inode->i_ino, h, wbc->nr_to_write,
-			    wbc->sync_mode, wbc->range_start, wbc->range_end,
-			    wbc->range_cyclic);
 	while ((folio = writeback_iter(mapping, wbc, folio, &err))) {
 		loff_t pos = folio_pos(folio);
 		loff_t isize = i_size_read(inode);
@@ -428,10 +409,6 @@ static int rustfs_writepages(struct address_space *mapping,
 		u8 *kaddr;
 		ssize_t n;
 
-		pr_info_ratelimited("rustfs: wp folio ino=%lu idx=%lu pos=%lld size=%lld uptodate=%d dirty=%d\n",
-				    inode->i_ino, folio->index, pos, isize,
-				    folio_test_uptodate(folio),
-				    folio_test_dirty(folio));
 		if (!folio_test_uptodate(folio) || pos >= isize) {
 			/* Whole folio past EOF: never file data. */
 			folio_unlock(folio);
@@ -443,8 +420,6 @@ static int rustfs_writepages(struct address_space *mapping,
 		kaddr = kmap_local_folio(folio, 0);
 		n = rustfs_write(h, kaddr, len, (u64)pos);
 		kunmap_local(kaddr);
-		pr_info_ratelimited("rustfs: wp ino=%lu pos=%lld len=%zu n=%zd\n",
-				    inode->i_ino, pos, len, n);
 		folio_end_writeback(folio);
 		if (n != (ssize_t)len) {
 			/* filemap_dirty_folio refuses while writeback is set,
@@ -454,27 +429,12 @@ static int rustfs_writepages(struct address_space *mapping,
 		}
 		folio_unlock(folio);
 	}
-	pr_info_ratelimited("rustfs: wp exit ino=%lu err=%d\n", inode->i_ino, err);
 	return err;
-}
-
-static bool rustfs_dirty_folio(struct address_space *mapping,
-			       struct folio *folio)
-{
-	bool was_dirty = folio_test_dirty(folio);
-	bool ret = filemap_dirty_folio(mapping, folio);
-
-	pr_info_ratelimited("rustfs: dirty ino=%lu idx=%lu was=%d ret=%d now=%d tag=%d\n",
-			    mapping->host ? mapping->host->i_ino : 0,
-			    folio->index, was_dirty, ret,
-			    folio_test_dirty(folio),
-			    mapping_tagged(mapping, PAGECACHE_TAG_DIRTY));
-	return ret;
 }
 
 static const struct address_space_operations rustfs_aops = {
 	.read_folio = rustfs_read_folio,
-	.dirty_folio = rustfs_dirty_folio,
+	.dirty_folio = filemap_dirty_folio,
 	.writepages = rustfs_writepages,
 };
 
@@ -837,6 +797,15 @@ static int rustfs_fill_super(struct super_block *sb, struct fs_context *fc)
 
 	if (!fc->source)
 		return -EINVAL;
+	/*
+	 * A nodev superblock otherwise gets noop_backing_dev_info, whose
+	 * capabilities lack BDI_CAP_WRITEBACK. mapping_can_writeback() would
+	 * then be false and the kernel would never call a_ops->writepages:
+	 * dirty mmap pages would never reach the data path.
+	 */
+	err = super_setup_bdi(sb);
+	if (err)
+		return err;
 	rustfs_backing = filp_open(fc->source, O_RDWR | O_CREAT | O_LARGEFILE, 0600);
 	if (IS_ERR(rustfs_backing)) {
 		err = PTR_ERR(rustfs_backing);
@@ -883,9 +852,6 @@ static int __init rustfs_probe_init(void)
 {
 	int ret;
 
-	pr_info("rustfs: aops=%px read=%px dirty=%px wp=%px\n",
-		&rustfs_aops, rustfs_read_folio, rustfs_dirty_folio,
-		rustfs_writepages);
 	if (!rustfs_init((u64)rustfs_mem_blocks))
 		return -ENOMEM;
 	ret = register_filesystem(&rustfs_fs_type);
