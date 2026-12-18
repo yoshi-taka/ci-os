@@ -1265,51 +1265,56 @@ runner、上限間は runner が異なる（絶対値を横断比較しない）
 
 | mem | fs | 成功 | clean | incremental | test | cell total |
 |---|---|---:|---:|---:|---:|---:|
-| 512M | ext4 | 0/5 | 8.89 | 4.00 | 4.83 | 15.5 |
-| 512M | tmpfs | 0/5 | - | - | - | 5.6 |
-| 512M | rustfs | **4/5** | 9.69 | 0.98 | 5.67 | 16.8 |
-| 512M | kfs | 0/5 | - | - | - | 4.3 |
-| 1G | ext4 | 5/5 | 11.58 | 0.63 | 6.34 | 19.7 |
-| 1G | tmpfs | 5/5 | 11.41 | 0.61 | 6.17 | 18.4 |
-| 1G | rustfs | 5/5 | 12.31 | 1.74 | 6.56 | 22.3 |
-| 1G | kfs | 0/5 | - | - | - | 6.4 |
-| 2G | ext4 | 5/5 | 11.88 | 0.66 | 6.24 | 19.6 |
-| 2G | tmpfs | 5/5 | 11.84 | 0.65 | 6.21 | 19.0 |
-| 2G | rustfs | 5/5 | 13.32 | 1.90 | 6.43 | 22.3 |
-| 2G | kfs | 0/5 | - | - | - | 5.9 |
-| 4G | ext4 | 5/5 | 8.33 | 0.46 | 4.58 | 14.0 |
-| 4G | tmpfs | 5/5 | 8.06 | 0.45 | 4.48 | 13.2 |
-| 4G | rustfs | 5/5 | 9.14 | 1.39 | 4.72 | 16.8 |
-| 4G | kfs | 0/5 | - | - | - | 4.2 |
+| 512M | ext4 | 1/5 | 12.61 | 2.44 | 6.92 | 22.2 |
+| 512M | tmpfs | 0/5 | - | - | - | 10.6 |
+| 512M | rustfs | 1/5 | 12.84 | 2.85 | 8.16 | 25.8 |
+| 512M | kfs | 0/5 | - | - | - | 6.0 |
+| 1G | ext4 | 5/5 | 8.55 | 0.46 | 4.64 | 13.9 |
+| 1G | tmpfs | 5/5 | 8.33 | 0.46 | 4.55 | 13.5 |
+| 1G | rustfs | 5/5 | 8.50 | 0.49 | 4.64 | 13.9 |
+| 1G | kfs | 0/5 | - | - | - | 4.4 |
+| 2G | ext4 | 5/5 | 12.33 | 0.73 | 6.44 | 20.0 |
+| 2G | tmpfs | 5/5 | 12.24 | 0.66 | 6.42 | 19.6 |
+| 2G | rustfs | 5/5 | 12.41 | 0.73 | 6.48 | 20.5 |
+| 2G | kfs | 0/5 | - | - | - | 6.1 |
+| 4G | ext4 | 5/5 | 7.83 | 0.47 | 4.12 | 14.3 |
+| 4G | tmpfs | 5/5 | 7.79 | 0.49 | 4.01 | 12.7 |
+| 4G | rustfs | 5/5 | 7.98 | 0.51 | 4.24 | 15.0 |
+| 4G | kfs | 0/5 | - | - | - | 4.8 |
 
-run: 512M 50298574870、1G 50298584773、2G 50298594387、4G 50298604069。
+run: 512M 50309001686、1G 50309011998、2G 50309022351、4G 50309032203。
+strace プロファイル（1G、1 反復）は 50308997453 で、時間の表には入れない。
 
-**観察**
-- C kfs は全 cell で cargo exit 101（C 版は凍結済み、§10.40 の別件）。
-- **512M**: ext4 と tmpfs は OOM kill で全滅（ext4 は 2–4 回、tmpfs は 5–7 回）。
-  Rust FS だけが 4/5 完走。ただし cgroup peak はどちらも上限に張り付き、series の
-  file cache 最大値は rustfs 461 MB > ext4 391 MB で、「メモリ使用量が少ない」わけではない。
-  dirty/writeback の最大値も同程度（ext4 77/15 MB、rustfs 84/12 MB）。
-  OOM を避けた機構はまだ特定していない（候補であって結論ではない）。
-- **1G–4G**: ext4/tmpfs/rustfs はすべて 5/5。Rust FS は clean build で 6–12%、
-  test で 3–5% 遅く、incremental は約 3 倍遅い（1.4–1.9 s vs 0.45–0.66 s）。
-- **CPU**: user 時間は 4 FS で同一（1G で clean 32.3 s、test 11.3 s、incremental 0.6 s）。
-  差はすべて system 時間（clean +1.0–1.8 s、incremental +1.0–1.3 s、test +0.25–0.45 s）。
-- **物理 I/O**: Rust FS は 1 cell あたり約 2.0–2.1M sectors 書き込み、ext4 は 1.2–1.4M。
-  データパスのカウンタは write_bytes ≈ alloc_bytes（増幅 1.000）で書いた分の無駄はない。
-  差は同じ範囲の書き直しが in-place ではなく追記になることと、mmap の folio 単位書き戻し。
-- **PSI io (some)**: 1G rustfs 1.78 s vs ext4 1.41、2G 0.14 vs 0.40、4G 0.93 vs 0.39。
-  一貫した差ではない。
-- **総時間**: 成功 cell の mount+work+export+destroy は 1G で rustfs 22.3 s、
-  ext4 19.7 s、tmpfs 18.4 s。export は rustfs 753 ms / ext4 761 ms、destroy は
-  114 ms / 30 ms。差の大半は workload。
+**プロファイルで分かったこと（修正前 → 修正後）**
+- 最初の行列では Rust FS は clean/test で 6–12%、incremental で約 3 倍遅かった。
+- incremental build を strace すると、Rust FS は read 16,919 / write 15,757 回で、
+  ext4 の 1,429 / 1,009 回の約 12 倍。execve はどちらも 21 回でコンパイル対象は同じ。
+- 内訳: `copy_file_range` と `sendfile` が 743 回ずつ失敗し、cargo が hard link できない
+  artifact を userspace コピーにフォールバックしていた。ext4/tmpfs は hard link が成功する。
+  Rust FS の namespace には `link()` が既にあり、VFS に接続していなかっただけだった。
+- 副次的に `st_blksize` が 1 だった（nodev superblock の `s_blocksize_bits = 0`）。
+  PAGE_SIZE にしたが、単独では syscall 数が変わらなかった（read 16,919 のまま）ので、
+  計測された差の原因ではない。
+- 修正後の strace: read 1,429 / write 1,010、copy_file_range・sendfile は 0。
+
+**資源（1G–4G、5 rep 中央値）**
+- CPU user 時間は 4 FS で同一（1G 32.8 s、2G 45.5–46.0 s、4G 28.1 s）。system 時間は
+  Rust FS がわずかに多い（1G 4.9 vs ext4 4.5 s、2G 9.3 vs 8.7 s、4G 7.0 vs 6.3 s）。
+- 物理書き込み: Rust FS 1.35–1.39M sectors、ext4 1.19–1.35M。データパスのカウンタは
+  write_bytes ≈ alloc_bytes（増幅 1.000）で、差は追記型配置と folio 単位の mmap 書き戻し。
+- PSI io (some): Rust FS 72 / 159 / 1,676 ms、ext4 197 / 217 / 2,012 ms（1G/2G/4G）。
+  PSI cpu は同程度、PSI memory は小さい。
+- 512M: すべての FS がほぼ失敗する（ext4 1/5、rustfs 1/5、tmpfs 0/5 で OOM 5–8 回、
+  kfs 0/5 は cargo 101）。前回の rustfs 4/5 は再現せず、この上限は不安定。成功 cell の
+  cgroup peak は上限に張り付くので、メモリの優劣の根拠にしない。
+- kfs は全上限で 0/5（C 版は凍結、別件）。
 
 **判断**
-- 1G 以上では Rust FS は ext4/tmpfs にわずかに負け（clean/test）、incremental は明確に負け。
-  512M では成功率で勝つ。
-- 負けは system 時間と物理書き込み量に現れる。候補は 4 KiB ごとの FFI とエンジン mutex、
-  read/write の 2 コピー、folio 単位の mmap 書き戻し、追記型配置。支配的なものは未分離。
-- 方針どおり、ロックフリー化・独自キャッシュ・追加のデータ構造は実装しない。
+- 1G 以上では Rust FS と ext4/tmpfs の差は 5 rep のばらつきと同程度で、確認された性能差は
+  ない（4G incremental の約 40 ms だけ IQR を超えるが、2G では向きが逆）。
+- 見かけの大きな負けは FS のデータパスではなく、`st_blksize` という VFS メタデータと、
+  未実装の hard link が原因だった。
+- 方針どおり、ロックフリー化・独自キャッシュ・追加のデータ構造には着手しない。
 
 ## 11. 結果の解釈ルール
 
