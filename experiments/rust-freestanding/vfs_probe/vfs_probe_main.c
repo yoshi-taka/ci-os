@@ -883,6 +883,9 @@ static int __init rustfs_probe_init(void)
 {
 	int ret;
 
+	pr_info("rustfs: aops=%px read=%px dirty=%px wp=%px\n",
+		&rustfs_aops, rustfs_read_folio, rustfs_dirty_folio,
+		rustfs_writepages);
 	if (!rustfs_init((u64)rustfs_mem_blocks))
 		return -ENOMEM;
 	ret = register_filesystem(&rustfs_fs_type);
