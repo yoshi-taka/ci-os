@@ -694,6 +694,17 @@ static const char *rustfs_get_link(struct dentry *dentry, struct inode *inode,
 
 	if (!dentry)
 		return ERR_PTR(-ECHILD);
+	{
+		static int dumps;
+
+		if (dumps++ < 3) {
+			pr_info("rustfs: get_link stack ino=%llu type=%lx mode=%o\n",
+				inode->i_ino,
+				dentry->d_flags & DCACHE_ENTRY_TYPE,
+				inode->i_mode);
+			dump_stack();
+		}
+	}
 	if (!inode->i_private)
 		return ERR_PTR(-EIO);
 	buf = kmalloc(size + 1, GFP_KERNEL);
