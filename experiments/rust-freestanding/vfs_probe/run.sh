@@ -45,6 +45,7 @@ timeout 600 make -C "$HERE" > "$OUT/build.log" 2>&1 || {
 	find /usr/src /lib/modules/"$(uname -r)" -name 'filemap.c' 2>/dev/null | head
 	grep -rn "mapping_needs_writeback" /usr/src/linux-headers-"$(uname -r)" 2>/dev/null | head
 	ls /usr/src | head
+	cp "$HERE/rustfs_probe.ko" "$OUT/" 2>/dev/null || true
 } > "$OUT/kernel-source.txt" 2>&1 || true
 
 CSV="$OUT/modes.csv"

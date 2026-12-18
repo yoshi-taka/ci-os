@@ -25,20 +25,6 @@ jobs:
           sudo timeout 300 apt-get install -y -qq build-essential || true
           sudo timeout 300 apt-get install -y -qq "linux-headers-$(uname -r)" || true
 
-      - name: debug kernel source
-        run: |
-          apt-cache search '^linux-source' | head || true
-          sudo timeout 420 apt-get install -y -qq linux-source-7.0.0 || sudo timeout 420 apt-get install -y -qq linux-source || true
-          ls /usr/src | head || true
-          SRC=$(ls /usr/src/linux-source-*.tar.* 2>/dev/null | head -1)
-          if [ -n "$SRC" ]; then
-            mkdir -p /tmp/ksrc && tar -xf "$SRC" -C /tmp/ksrc
-            D=$(ls -d /tmp/ksrc/linux-source-* | head -1)
-            grep -n -A12 "static bool mapping_needs_writeback" "$D/mm/filemap.c" || true
-            grep -n -A45 "^int filemap_write_and_wait_range" "$D/mm/filemap.c" || true
-            grep -n -A30 "^int do_writepages" "$D/mm/page-writeback.c" || true
-          fi
-
       - name: build/mount/io/unlink/umount
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" \
