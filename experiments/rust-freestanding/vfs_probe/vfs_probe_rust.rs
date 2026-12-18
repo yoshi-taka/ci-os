@@ -947,6 +947,16 @@ pub extern "C" fn rustfs_read(h: u32, buf: *mut u8, n: usize, pos: u64) -> isize
 }
 
 #[no_mangle]
+pub extern "C" fn rustfs_truncate_file(h: u32, size: u64) {
+    let _g = Guard::new();
+    let Some(files) = files() else { return };
+    let Some(fd) = files.get_mut(h as usize) else {
+        return;
+    };
+    fd.map.truncate(size);
+}
+
+#[no_mangle]
 pub extern "C" fn rustfs_write(h: u32, buf: *const u8, n: usize, pos: u64) -> isize {
     let _g = Guard::new();
     if buf.is_null() {

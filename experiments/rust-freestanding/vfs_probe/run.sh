@@ -104,12 +104,56 @@ run_mode() {
 		        after = bytes(m[:])
 		assert after == b"coh\nappended", after
 	PY
+	# Writable MAP_SHARED: page cache writes must reach read() and the data
+	# path writes must reach mmap, in both directions, with and without an
+	# explicit msync, across a ftruncate gap.
+	stamp "== $label: writable mmap =="
+	python3 - "$MNT/wm" <<-'PY' || fail "$label writable mmap"
+		import mmap, os, sys
+		path = sys.argv[1]
+		with open(path, "wb") as f:
+		    f.write(b"0123456789" * 100)          # 1000 bytes
+		fd = os.open(path, os.O_RDWR)
+		m = mmap.mmap(fd, 0, prot=mmap.PROT_READ | mmap.PROT_WRITE)
+		m[100:110] = b"ABCDEFGHIJ"
+		# no msync: read() must flush the dirty page first
+		with open(path, "rb") as f:
+		    data = f.read()
+		assert data[90:120] == b"0123456789ABCDEFGHIJ0123456789", data[90:120]
+		# reverse direction: write() then mmap read
+		with open(path, "r+b") as f:
+		    f.seek(500)
+		    f.write(b"w" * 20)
+		assert m[500:520] == b"w" * 20, m[500:520]
+		# explicit msync
+		m[0:5] = b"sync!"
+		m.flush()
+		with open(path, "rb") as f:
+		    assert f.read(5) == b"sync!"
+		m.close()
+		os.close(fd)
+		# ftruncate grows the file, mmap writes into the hole and the tail
+		with open(path, "r+b") as f:
+		    f.truncate(8192 + 3)
+		    with mmap.mmap(f.fileno(), 0,
+				   prot=mmap.PROT_READ | mmap.PROT_WRITE) as m2:
+		        m2[8000:8010] = b"tail-page!"
+		        m2[8192:8195] = b"end"
+		got = open(path, "rb").read()
+		assert len(got) == 8192 + 3, len(got)
+		assert got[8000:8010] == b"tail-page!", got[8000:8010]
+		assert got[1000:8000] == b"\0" * 7000, "hole not zero"
+		assert got[8192:8195] == b"end"
+		open("/tmp/wm-expected", "wb").write(got)
+	PY
 	# Drop dentries and inodes: names and inode metadata must come back from
 	# the Rust namespace, not from the VFS cache.
 	stamp "== $label: drop caches =="
 	echo 3 > /proc/sys/vm/drop_caches || fail "$label drop caches"
 	[ "$(cat "$MNT/a")" = "keep-a" ] || fail "$label a after drop"
 	[ "$(cat "$MNT/sub/g")" = nested ] || fail "$label nested after drop"
+	cmp /tmp/wm-expected "$MNT/wm" || fail "$label mmap file after drop"
+	rm -f /tmp/wm-expected
 	stamp "== $label: big file =="
 	dd if=/dev/urandom of=/tmp/rustfs-big bs=4096 count=256 status=none
 	t0=$(date +%s%N)

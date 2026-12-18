@@ -12,12 +12,15 @@
 #include <linux/init.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
+#include <linux/pagevec.h>
 #include <linux/pagemap.h>
+#include <linux/sched.h>
 #include <linux/slab.h>
 #include <linux/statfs.h>
 #include <linux/types.h>
 #include <linux/uaccess.h>
 #include <linux/uio.h>
+#include <linux/writeback.h>
 
 extern bool rustfs_init(u64 mem_blocks);
 extern void rustfs_exit(void);
@@ -27,6 +30,7 @@ extern void rustfs_drop_file(u32 h, u64 size);
 extern void rustfs_record_file(u32 h, u64 size);
 extern ssize_t rustfs_read(u32 h, u8 *buf, size_t n, u64 pos);
 extern ssize_t rustfs_write(u32 h, const u8 *buf, size_t n, u64 pos);
+extern void rustfs_truncate_file(u32 h, u64 size);
 
 extern u64 rustfs_ns_root(void);
 extern u64 rustfs_ns_lookup(u64 parent, const u8 *name, size_t len);
@@ -69,14 +73,17 @@ static struct file *rustfs_backing;
 
 /* Serializes the Rust engine/store; see the Guard in vfs_probe_rust.rs. */
 static DEFINE_MUTEX(rustfs_engine_lock);
+static struct task_struct *rustfs_engine_owner;
 
 void kfs_lock(void)
 {
 	mutex_lock(&rustfs_engine_lock);
+	WRITE_ONCE(rustfs_engine_owner, current);
 }
 
 void kfs_unlock(void)
 {
+	WRITE_ONCE(rustfs_engine_owner, NULL);
 	mutex_unlock(&rustfs_engine_lock);
 }
 
@@ -181,6 +188,37 @@ void kfs_report_extents(u64 files, u64 extents, u64 spilled, u64 arena_used,
 
 /* ---------------- file data path ---------------- */
 
+/*
+ * MAP_SHARED writes live in the page cache until writeback. The direct data
+ * path is the source of truth for read()/write(), so flush dirty mmap pages
+ * for a range before either direction touches the data path. Only the tags
+ * are inspected here; the range scan itself happens in the flush.
+ */
+static bool rustfs_range_needs_writeback(struct inode *inode, loff_t start,
+					 loff_t end)
+{
+	struct address_space *mapping = inode->i_mapping;
+
+	(void)start;
+	(void)end;
+	if (mapping_empty(mapping))
+		return false;
+	return mapping_tagged(mapping, PAGECACHE_TAG_DIRTY) ||
+	       mapping_tagged(mapping, PAGECACHE_TAG_WRITEBACK);
+}
+
+static int rustfs_flush_range(struct inode *inode, loff_t start, loff_t end)
+{
+	int err;
+
+	if (!rustfs_range_needs_writeback(inode, start, end))
+		return 0;
+	err = filemap_write_and_wait_range(inode->i_mapping, start, end);
+	/* A writeback error can arrive as a positive errno; callers return
+	 * this value from read()/write(), where positive means "bytes". */
+	return err > 0 ? -err : err;
+}
+
 static ssize_t rustfs_read_iter(struct kiocb *iocb, struct iov_iter *to)
 {
 	struct inode *inode = file_inode(iocb->ki_filp);
@@ -194,6 +232,12 @@ static ssize_t rustfs_read_iter(struct kiocb *iocb, struct iov_iter *to)
 		return 0;
 	if (left > (size_t)(size - pos))
 		left = size - pos;
+	if (left) {
+		int err = rustfs_flush_range(inode, pos, pos + left - 1);
+
+		if (err)
+			return err;
+	}
 	while (left) {
 		size_t chunk = min_t(size_t, left, sizeof(kbuf));
 		ssize_t n = rustfs_read((u32)(unsigned long)inode->i_private,
@@ -226,6 +270,14 @@ static ssize_t rustfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	if (ret <= 0)
 		return ret;
 	left = iov_iter_count(from);
+	/* Dirty mmap pages must reach the data path before this write can
+	 * overwrite or invalidate them. */
+	if (left) {
+		int err = rustfs_flush_range(inode, start, start + left - 1);
+
+		if (err)
+			return err;
+	}
 	while (left) {
 		size_t chunk = min_t(size_t, left, sizeof(kbuf));
 		size_t got = copy_from_iter(kbuf, chunk, from);
@@ -255,6 +307,14 @@ static ssize_t rustfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 			inode->i_mapping, start >> PAGE_SHIFT,
 			(pos - 1) >> PAGE_SHIFT);
 
+		if (r == -EBUSY) {
+			/* A concurrent mmap write redirtied the range. */
+			filemap_write_and_wait_range(inode->i_mapping, start,
+						     pos - 1);
+			r = invalidate_inode_pages2_range(
+				inode->i_mapping, start >> PAGE_SHIFT,
+				(pos - 1) >> PAGE_SHIFT);
+		}
 		if (r < 0)
 			t_inval_busy++;
 		else
@@ -266,10 +326,13 @@ static ssize_t rustfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 
 static int rustfs_fsync(struct file *file, loff_t start, loff_t end, int datasync)
 {
-	(void)file;
-	(void)start;
-	(void)end;
+	int err;
+
 	(void)datasync;
+	/* msync/fsync must first push dirty mmap pages into the data path. */
+	err = filemap_write_and_wait_range(file->f_mapping, start, end);
+	if (err)
+		return err;
 	return rustfs_backing ? vfs_fsync(rustfs_backing, 0) : 0;
 }
 
@@ -283,9 +346,18 @@ static const struct file_operations rustfs_file_operations = {
 
 /* ---------------- page cache (mmap) ---------------- */
 
-/* Read-only page cache path for mmap: git maps config, index and pack files.
- * Writes still go through the direct data path, so a page cached here can be
- * stale after a write; the probe does not mix both on one file. */
+/*
+ * Page cache path for mmap.
+ *
+ * Read-only mappings (git maps config, index and pack files) only need
+ * read_folio. Writable MAP_SHARED mappings additionally need dirty_folio on
+ * the write fault and writepages to push the dirty folio back into the data
+ * path; without them folio_mark_dirty() oopses on a NULL a_ops->dirty_folio.
+ *
+ * write_begin/write_end are deliberately absent: buffered writes go through
+ * rustfs_write_iter, not generic_perform_write, so nothing calls them. The
+ * mmap fault path calls read_folio, dirty_folio and writepages only.
+ */
 static int rustfs_read_folio(struct file *file, struct folio *folio)
 {
 	struct inode *inode = folio->mapping->host;
@@ -315,8 +387,94 @@ static int rustfs_read_folio(struct file *file, struct folio *folio)
 	return 0;
 }
 
+static int rustfs_writepages(struct address_space *mapping,
+			     struct writeback_control *wbc)
+{
+	struct inode *inode = mapping->host;
+	u32 h = (u32)(unsigned long)inode->i_private;
+	struct folio_batch fbatch;
+	pgoff_t index = 0;
+	pgoff_t end = (pgoff_t)-1;
+	bool cyclic = wbc->range_cyclic;
+	int err = 0;
+	unsigned i;
+
+	if (!inode->i_private)
+		return -EIO;
+	/*
+	 * Direct reclaim can call writepages while this task already holds the
+	 * engine lock (rustfs_write allocates under it). Locking it again
+	 * would deadlock, so leave the folios dirty for the next attempt.
+	 */
+	if (wbc->for_reclaim && READ_ONCE(rustfs_engine_owner) == current)
+		return 0;
+	if (cyclic) {
+		index = mapping->writeback_index;
+	} else {
+		index = wbc->range_start >> PAGE_SHIFT;
+		end = wbc->range_end >> PAGE_SHIFT;
+	}
+
+	folio_batch_init(&fbatch);
+	while (filemap_get_folios_tag(mapping, &index, end,
+				     PAGECACHE_TAG_DIRTY, &fbatch)) {
+		for (i = 0; i < folio_batch_count(&fbatch); i++) {
+			struct folio *folio = fbatch.folios[i];
+			loff_t pos, isize;
+			size_t len;
+			u8 *kaddr;
+			ssize_t n;
+
+			if (wbc->nr_to_write <= 0)
+				goto out;
+			folio_lock(folio);
+			if (!folio_test_dirty(folio) ||
+			    !folio_test_uptodate(folio)) {
+				folio_unlock(folio);
+				continue;
+			}
+			pos = folio_pos(folio);
+			isize = i_size_read(inode);
+			if (pos >= isize) {
+				/* Whole folio past EOF: never file data. */
+				folio_clear_dirty_for_io(folio);
+				folio_unlock(folio);
+				continue;
+			}
+			len = folio_size(folio);
+			if ((u64)len > (u64)(isize - pos))
+				len = isize - pos;
+			folio_clear_dirty_for_io(folio);
+			folio_start_writeback(folio);
+			kaddr = kmap_local_folio(folio, 0);
+			n = rustfs_write(h, kaddr, len, (u64)pos);
+			kunmap_local(kaddr);
+			folio_end_writeback(folio);
+			if (n != (ssize_t)len) {
+				/* filemap_dirty_folio refuses while writeback is
+				 * set, so redirty after end_writeback. */
+				folio_redirty_for_writepage(wbc, folio);
+				folio_unlock(folio);
+				err = n < 0 ? (int)n : -EIO;
+				goto out;
+			}
+			folio_unlock(folio);
+			wbc->nr_to_write--;
+		}
+		folio_batch_release(&fbatch);
+		cond_resched();
+	}
+out:
+	folio_batch_release(&fbatch);
+	if (cyclic)
+		mapping->writeback_index = index;
+	return err;
+}
+
 static const struct address_space_operations rustfs_aops = {
 	.read_folio = rustfs_read_folio,
+	.dirty_folio = filemap_dirty_folio,
+	.writepages = rustfs_writepages,
 };
 
 /* ---------------- inode bridge ---------------- */
@@ -605,6 +763,38 @@ static const struct file_operations rustfs_dir_operations = {
 	.llseek = generic_file_llseek,
 };
 
+/*
+ * simple_setattr truncates the page cache but would leave the Rust extent map
+ * and the namespace size behind, so an eviction or a later extend could
+ * resurrect old data. ftruncate is part of the writable-mmap workflow
+ * (linkers size the output before mapping it).
+ */
+static int rustfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
+			  struct iattr *iattr)
+{
+	struct inode *inode = d_inode(dentry);
+	int err;
+
+	err = setattr_prepare(idmap, dentry, iattr);
+	if (err)
+		return err;
+	if (iattr->ia_valid & ATTR_SIZE) {
+		loff_t size = iattr->ia_size;
+
+		truncate_setsize(inode, size);
+		if (S_ISREG(inode->i_mode)) {
+			if (inode->i_private)
+				rustfs_truncate_file(
+					(u32)(unsigned long)inode->i_private,
+					(u64)size);
+			rustfs_ns_set_size(inode->i_ino, (u64)size);
+		}
+	}
+	setattr_copy(idmap, inode, iattr);
+	mark_inode_dirty(inode);
+	return 0;
+}
+
 static const struct inode_operations rustfs_dir_inode_operations = {
 	.lookup = rustfs_lookup,
 	.create = rustfs_create,
@@ -616,7 +806,7 @@ static const struct inode_operations rustfs_dir_inode_operations = {
 };
 
 static const struct inode_operations rustfs_file_inode_operations = {
-	.setattr = simple_setattr,
+	.setattr = rustfs_setattr,
 };
 
 /* ---------------- mount ---------------- */
