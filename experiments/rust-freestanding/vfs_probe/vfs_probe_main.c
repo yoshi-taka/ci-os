@@ -379,6 +379,8 @@ static int rustfs_read_folio(struct file *file, struct folio *folio)
 			return (int)n;
 		}
 	}
+	pr_info_ratelimited("rustfs: read_folio ino=%lu idx=%lu pos=%lld want=%zu n=%zd\n",
+			    inode->i_ino, folio->index, pos, want, n);
 	flush_dcache_folio(folio);
 	kunmap_local(dst);
 	folio_mark_uptodate(folio);
@@ -404,6 +406,10 @@ static int rustfs_writepages(struct address_space *mapping,
 	 */
 	if (current->flags & PF_MEMALLOC)
 		return 0;
+	pr_info_ratelimited("rustfs: wp enter ino=%lu h=%u nr=%ld sync=%d start=%lld end=%lld cyclic=%d\n",
+			    inode->i_ino, h, wbc->nr_to_write,
+			    wbc->sync_mode, wbc->range_start, wbc->range_end,
+			    wbc->range_cyclic);
 	while ((folio = writeback_iter(mapping, wbc, folio, &err))) {
 		loff_t pos = folio_pos(folio);
 		loff_t isize = i_size_read(inode);
@@ -411,6 +417,10 @@ static int rustfs_writepages(struct address_space *mapping,
 		u8 *kaddr;
 		ssize_t n;
 
+		pr_info_ratelimited("rustfs: wp folio ino=%lu idx=%lu pos=%lld size=%lld uptodate=%d dirty=%d\n",
+				    inode->i_ino, folio->index, pos, isize,
+				    folio_test_uptodate(folio),
+				    folio_test_dirty(folio));
 		if (!folio_test_uptodate(folio) || pos >= isize) {
 			/* Whole folio past EOF: never file data. */
 			folio_unlock(folio);
@@ -433,6 +443,7 @@ static int rustfs_writepages(struct address_space *mapping,
 		}
 		folio_unlock(folio);
 	}
+	pr_info_ratelimited("rustfs: wp exit ino=%lu err=%d\n", inode->i_ino, err);
 	return err;
 }
 
