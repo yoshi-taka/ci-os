@@ -190,7 +190,22 @@ tar_workload() {
 # ---------------------------------------------------------------- agent
 agent_workload() {
 	local w="$WORK/git-checkout"
-	[ -d "$w" ] || { log "no workspace for agent, skip"; return; }
+	if [ ! -d "$w" ]; then
+		log "prepare synthetic agent workspace"
+		mkdir -p "$w"
+		python3 - "$w" <<'PY'
+import os, random, sys
+root = sys.argv[1]
+rnd = random.Random(7)
+for d in range(120):
+    dp = os.path.join(root, f"pkg/mod{d:03d}")
+    os.makedirs(dp, exist_ok=True)
+    for i in range(60):
+        size = rnd.choice([0, 64, 512, 2048, 8192, 32768])
+        with open(os.path.join(dp, f"f{i:03d}.txt"), "wb") as f:
+            f.write((f"agent {d} {i} " * 16).encode()[:size].ljust(size, b"x"))
+PY
+	fi
 	have rg || { log "rg missing, skip agent"; return; }
 	timeit agent-list sh -c "rg --files '$w' | wc -l"
 	timeit agent-grep sh -c "rg -l 'file' '$w' >/dev/null"

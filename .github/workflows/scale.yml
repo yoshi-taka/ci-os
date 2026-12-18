@@ -148,11 +148,16 @@ jobs:
         with:
           targets: x86_64-unknown-none
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
       - name: install headers and tools
         run: |
           sudo timeout 300 apt-get update -qq || true
-          sudo timeout 300 apt-get install -y -qq build-essential time git python3 || true
+          sudo timeout 300 apt-get install -y -qq build-essential time git python3 ripgrep || true
           sudo timeout 300 apt-get install -y -qq "linux-headers-$(uname -r)" || true
+          corepack enable || true
 
       - name: build
         run: |
