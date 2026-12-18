@@ -1,0 +1,76 @@
+name: fs-matrix
+
+# FS x memory limit x repetition matrix for the ripgrep CI workload.
+# One runner, randomized order, per-cell cgroup limit.
+on:
+  workflow_dispatch:
+    inputs:
+      fs_list:
+        description: "filesystems (space separated)"
+        default: "ext4 tmpfs rustfs kfs"
+      mem_list:
+        description: "memory limits (space separated)"
+        default: "512M 1G 2G 4G"
+      reps:
+        description: "repetitions per cell"
+        default: "5"
+      img_mb:
+        description: "backing image size in MiB"
+        default: "4096"
+      oss_commit:
+        description: "ripgrep commit (empty = current HEAD, pinned for the run)"
+        default: ""
+      seed:
+        description: "shuffle seed"
+        default: "1"
+
+permissions:
+  contents: read
+
+jobs:
+  matrix:
+    name: fs-matrix-x86_64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+
+      - name: install headers and tools
+        run: |
+          sudo timeout 300 apt-get update -qq || true
+          sudo timeout 300 apt-get install -y -qq build-essential time git python3 || true
+          sudo timeout 300 apt-get install -y -qq "linux-headers-$(uname -r)" || true
+
+      - name: build
+        run: |
+          make -C experiments/kfs
+          make -C experiments/rust-freestanding/vfs_probe
+
+      - name: run matrix
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            FS_LIST="${{ github.event.inputs.fs_list || 'ext4 tmpfs rustfs kfs' }}" \
+            MEM_LIST="${{ github.event.inputs.mem_list || '512M 1G 2G 4G' }}" \
+            REPS="${{ github.event.inputs.reps || '5' }}" \
+            IMG_MB="${{ github.event.inputs.img_mb || '4096' }}" \
+            OSS_COMMIT="${{ github.event.inputs.oss_commit || '' }}" \
+            SEED="${{ github.event.inputs.seed || '1' }}" \
+            bash experiments/bench/fs_matrix.sh "fs-matrix"
+          sudo chown -R "$(id -u):$(id -g)" "fs-matrix" || true
+
+      - name: kernel log
+        if: always()
+        run: sudo sh -c 'dmesg > fs-matrix/dmesg-runner.txt' || true
+
+      - name: upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fs-matrix
+          path: fs-matrix/
+          retention-days: 30
+          if-no-files-found: warn

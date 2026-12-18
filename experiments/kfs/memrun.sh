@@ -25,8 +25,10 @@ if ! echo $$ > "$CG/cgroup.procs" 2>/dev/null; then
 fi
 
 snapshot() {
-	echo "# $1 pressure"
-	cat /proc/pressure/memory /proc/pressure/io /proc/pressure/cpu 2>/dev/null
+	for r in memory io cpu; do
+		echo "# $1 pressure $r"
+		cat /proc/pressure/$r 2>/dev/null
+	done
 	echo "# $1 vmstat"
 	cat /proc/vmstat 2>/dev/null
 	echo "# $1 diskstats"
