@@ -82,6 +82,8 @@ void kfs_unlock(void)
 
 /* Remove-path attribution (one run at 1M showed 158 s of kernel CPU). */
 static u64 t_unlink_ns, t_vfs_unlink_ns, t_trunc_ns, t_drop_ns, t_close_ns;
+/* mmap invalidation after writes: pages dropped, ranges that stayed busy. */
+static u64 t_inval_pages, t_inval_busy;
 
 static int rustfs_mem_blocks = 64;
 module_param(rustfs_mem_blocks, int, 0444);
@@ -248,9 +250,16 @@ static ssize_t rustfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 		rustfs_ns_set_size(inode->i_ino, (u64)pos);
 	}
 	/* mmap readers must not see a page cached before this write. */
-	if (done && !mapping_empty(inode->i_mapping))
-		invalidate_mapping_pages(inode->i_mapping, start >> PAGE_SHIFT,
-					 (pos - 1) >> PAGE_SHIFT);
+	if (done && !mapping_empty(inode->i_mapping)) {
+		long r = invalidate_inode_pages2_range(
+			inode->i_mapping, start >> PAGE_SHIFT,
+			(pos - 1) >> PAGE_SHIFT);
+
+		if (r < 0)
+			t_inval_busy++;
+		else
+			t_inval_pages++;
+	}
 	iocb->ki_pos = pos;
 	return done ? done : ret;
 }
@@ -619,8 +628,9 @@ static void rustfs_put_super(struct super_block *sb)
 		filp_close(rustfs_backing, NULL);
 		rustfs_backing = NULL;
 	}
-	pr_info("rustfs: remove times ns_unlink=%llu vfs_unlink=%llu trunc=%llu drop=%llu close=%llu\n",
-		t_unlink_ns, t_vfs_unlink_ns, t_trunc_ns, t_drop_ns, t_close_ns);
+	pr_info("rustfs: remove times ns_unlink=%llu vfs_unlink=%llu trunc=%llu drop=%llu close=%llu invalidated=%llu busy=%llu\n",
+		t_unlink_ns, t_vfs_unlink_ns, t_trunc_ns, t_drop_ns, t_close_ns,
+		t_inval_pages, t_inval_busy);
 }
 
 static const struct super_operations rustfs_super_operations = {

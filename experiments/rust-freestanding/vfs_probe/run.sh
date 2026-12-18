@@ -97,6 +97,9 @@ run_mode() {
 		with open(path, "ab") as f:
 		    f.write(b"appended")
 		with open(path, "rb") as f:
+		    plain = f.read()
+		assert plain == b"coh\nappended", plain
+		with open(path, "rb") as f:
 		    with mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ) as m:
 		        after = bytes(m[:])
 		assert after == b"coh\nappended", after
