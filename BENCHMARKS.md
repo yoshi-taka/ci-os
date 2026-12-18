@@ -1144,6 +1144,31 @@ close 0.02 s。
 - これは journal / fsync を持たない probe の上限値で、ext4 と同じ耐久性の比較ではない。
 - C kfs は回帰確認用として同じ表に残した。
 
+### 10.39 可変長 payload 配置（Rust FS、x86_64 CI、2026-12-18 `[M]`）
+
+direct データパスを byte 粒度にした: 書き込み範囲をそのまま 8-byte 整列で backing file に
+追記し、4 KiB ブロック単位の前提を撤廃（cached/LRU 経路は比較用にブロック単位のまま）。
+書き込みは VFS 呼び出しごとに 4 KiB バッファで集約し、backing write は 1 回。
+
+100k ファイル × 64 B、create 直後の割当:
+
+| fs | KB | 増幅 |
+|---|---:|---:|
+| **rustfs** | **6,252** | **1.0×** |
+| kfs (C) | 18,736 | 2.8× |
+| ext4 | 403,968 | 61× |
+| tmpfs | 400,000 | 61× |
+
+- データパスのカウンタ（100k ファイル）: `write_calls=100,000 write_bytes=6,400,000`、
+  `read_calls=100,000 read_bytes=6,400,000`、`alloc_bytes=6,400,000`、extent 数 99,999。
+  書き込み・読み出し増幅とも 1.0、割当の無駄なし。C 版の 2.8× を下回る。
+- コピー回数: write は user→kbuf と kbuf→page cache の 2 回、read はその逆の 2 回。
+- メモリ（100k、create 後）: cached 6 MB、slab 31 MB、SReclaimable 15.8 MB。
+  cgroup peak は sampling のため 0 と出るので、メモリは slab/cached で読む。
+- 空ファイルはデータ管理領域なし、1 extent のファイルは inline。全ファイル 1 extent なので
+  共有 arena は未使用（断片化した更新パターン用の保険）。
+- 注意: journal のない probe の数値で、耐久性の比較ではない。
+
 ## 11. 結果の解釈ルール
 
 - 差が IQR より小さいものは「差なし」と判定する。
