@@ -75,8 +75,6 @@ run_mode() {
 	mkdir "$MNT/sub" || fail "$label mkdir"
 	echo nested > "$MNT/sub/f" || fail "$label write nested"
 	mv "$MNT/sub/f" "$MNT/sub/g" || fail "$label rename"
-	ls -la "$MNT/sub" >&2 || true
-	stat "$MNT/sub/g" >&2 || true
 	[ "$(cat "$MNT/sub/g")" = nested ] || fail "$label read renamed"
 	ls "$MNT" > /dev/null || fail "$label readdir"
 	python3 - "$MNT/a" "$MNT/sub/g" <<-'PY' || fail "$label mmap"

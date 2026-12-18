@@ -498,15 +498,15 @@ static struct inode *rustfs_iget(struct super_block *sb, u64 ino)
 		inode->i_op = &rustfs_dir_inode_operations;
 		inode->i_fop = &rustfs_dir_operations;
 	} else {
-		inode->i_op = &rustfs_file_inode_operations;
+		inode->i_op = kind == RUSTFS_KIND_LNK ?
+			&rustfs_symlink_inode_operations :
+			&rustfs_file_inode_operations;
 		inode->i_fop = &rustfs_file_operations;
 		inode->i_mapping->a_ops = &rustfs_aops;
 		if (kind == RUSTFS_KIND_REG || kind == RUSTFS_KIND_LNK) {
 			u64 aux = rustfs_ns_aux(ino);
 
 			if (!aux) {
-				pr_info("rustfs: iget no aux ino=%llu kind=%u mode=%o\n",
-					ino, kind, mode);
 				rustfs_ns_close(ino);
 				iget_failed(inode);
 				return ERR_PTR(-EIO);
@@ -567,8 +567,6 @@ static struct dentry *rustfs_lookup(struct inode *dir, struct dentry *dentry,
 		return ERR_PTR(-ENAMETOOLONG);
 	ino = rustfs_ns_lookup(dir->i_ino, (const u8 *)dentry->d_name.name,
 			       dentry->d_name.len);
-	pr_info_ratelimited("rustfs: lookup dir=%llu name=%s ino=%llu\n",
-			    dir->i_ino, dentry->d_name.name, ino);
 	if (ino) {
 		inode = rustfs_iget(dir->i_sb, ino);
 		if (IS_ERR(inode))
@@ -694,17 +692,6 @@ static const char *rustfs_get_link(struct dentry *dentry, struct inode *inode,
 
 	if (!dentry)
 		return ERR_PTR(-ECHILD);
-	{
-		static int dumps;
-
-		if (dumps++ < 3) {
-			pr_info("rustfs: get_link stack ino=%llu type=%lx mode=%o\n",
-				inode->i_ino,
-				dentry->d_flags & DCACHE_ENTRY_TYPE,
-				inode->i_mode);
-			dump_stack();
-		}
-	}
 	if (!inode->i_private)
 		return ERR_PTR(-EIO);
 	buf = kmalloc(size + 1, GFP_KERNEL);
@@ -712,8 +699,6 @@ static const char *rustfs_get_link(struct dentry *dentry, struct inode *inode,
 		return ERR_PTR(-ENOMEM);
 	n = rustfs_read((u32)(unsigned long)inode->i_private, (u8 *)buf, size,
 			0);
-	pr_info_ratelimited("rustfs: get_link ino=%llu mode=%o size=%zu n=%zd\n",
-			    inode->i_ino, inode->i_mode, size, n);
 	if (n != (ssize_t)size) {
 		kfree(buf);
 		return ERR_PTR(-EIO);
@@ -774,9 +759,6 @@ static int rustfs_rename(struct mnt_idmap *idmap, struct inode *old_dir,
 	s64 err;
 
 	(void)idmap;
-	pr_info_ratelimited("rustfs: rename moved=%llu mode=%o target=%d flags=%x\n",
-			    moved->i_ino, moved->i_mode,
-			    target ? (int)target->i_ino : 0, flags);
 	if (flags & ~(unsigned int)RENAME_NOREPLACE)
 		return -EINVAL;
 	if (target && (flags & RENAME_NOREPLACE))
@@ -904,6 +886,9 @@ static const struct inode_operations rustfs_dir_inode_operations = {
 
 static const struct inode_operations rustfs_file_inode_operations = {
 	.setattr = rustfs_setattr,
+};
+
+static const struct inode_operations rustfs_symlink_inode_operations = {
 	.get_link = rustfs_get_link,
 };
 
