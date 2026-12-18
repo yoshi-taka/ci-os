@@ -144,8 +144,9 @@ fn memblocks_slots_over_chunks() {
 
 // ---------------- checkpoint image ----------------
 
-static mut IMG_ARENA: [MaybeUninit<Extent>; SLOTS * 8] =
-    [const { MaybeUninit::uninit() }; SLOTS * 8];
+// Raw 4096-byte chunks: an index chunk uses the full CHUNK_BYTES, which
+// is more than SLOTS * size_of::<Extent>().
+static mut IMG_ARENA: [u64; (CHUNK_BYTES * 8) / 8] = [0; (CHUNK_BYTES * 8) / 8];
 static mut IMG_CHUNKS: usize = 0;
 static mut IMG_IMAGE: [u64; (CHUNK_BYTES * 4) / 8] = [0; (CHUNK_BYTES * 4) / 8];
 
@@ -159,7 +160,8 @@ impl ChunkSource for ImgSource {
             if IMG_CHUNKS >= 8 {
                 return None;
             }
-            let p = core::ptr::addr_of_mut!(IMG_ARENA[IMG_CHUNKS * SLOTS]) as *mut u8;
+            let p = (core::ptr::addr_of_mut!(IMG_ARENA) as *mut u8)
+                .add(IMG_CHUNKS * CHUNK_BYTES);
             IMG_CHUNKS += 1;
             NonNull::new(p)
         }

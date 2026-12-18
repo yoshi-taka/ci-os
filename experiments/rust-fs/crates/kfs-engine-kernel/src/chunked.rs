@@ -134,6 +134,16 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
     }
 
     /// Insert at `i` (requires `i <= len` and spare capacity).
+    /// Divide without a panic path: callers have already excluded slots == 0,
+    /// and the kernel build has no core panic handlers to link against.
+    #[inline]
+    fn split(i: usize, slots: usize) -> (usize, usize) {
+        (
+            i.checked_div(slots).unwrap_or(0),
+            i.checked_rem(slots).unwrap_or(0),
+        )
+    }
+
     pub fn insert_at(&mut self, i: usize, value: T) {
         if i > self.len || self.len == self.capacity() || self.slots == 0 {
             return;
@@ -141,8 +151,8 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
         let slots = self.slots;
         let mut j = self.len;
         while j > i {
-            let (sci, ssi) = ((j - 1) / slots, (j - 1) % slots);
-            let (dci, dsi) = (j / slots, j % slots);
+            let (sci, ssi) = Self::split(j - 1, slots);
+            let (dci, dsi) = Self::split(j, slots);
 
             if sci == dci {
                 let Some(base) = self.data_mut(dci).map(|c| c.as_mut_ptr()) else {
@@ -162,14 +172,15 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
             }
             j -= 1;
         }
-        let Some(chunk) = self.data_mut(i / slots) else {
+        let (ci, si) = Self::split(i, slots);
+        let Some(chunk) = self.data_mut(ci) else {
             return;
         };
         // Safety: slot i is inside the chunk.
         unsafe {
             chunk
                 .as_mut_ptr()
-                .add(i % slots)
+                .add(si)
                 .write(MaybeUninit::new(value))
         };
         self.len += 1;
@@ -181,15 +192,16 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
             return None;
         }
         let out = {
-            let chunk = self.data_mut(i / self.slots)?;
+            let (ci, si) = Self::split(i, self.slots);
+            let chunk = self.data_mut(ci)?;
             // Safety: slot i is initialized.
-            unsafe { chunk.as_mut_ptr().add(i % self.slots).read().assume_init() }
+            unsafe { chunk.as_mut_ptr().add(si).read().assume_init() }
         };
         let slots = self.slots;
         let mut j = i;
         while j + 1 < self.len {
-            let (sci, ssi) = ((j + 1) / slots, (j + 1) % slots);
-            let (dci, dsi) = (j / slots, j % slots);
+            let (sci, ssi) = Self::split(j + 1, slots);
+            let (dci, dsi) = Self::split(j, slots);
 
             if sci == dci {
                 let base = self.data_mut(dci)?.as_mut_ptr();
