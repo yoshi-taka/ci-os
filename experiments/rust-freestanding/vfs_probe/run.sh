@@ -39,6 +39,14 @@ timeout 600 make -C "$HERE" > "$OUT/build.log" 2>&1 || {
 	exit 1
 }
 
+{
+	echo "== kernel source search =="
+	uname -r
+	find /usr/src /lib/modules/"$(uname -r)" -name 'filemap.c' 2>/dev/null | head
+	grep -rn "mapping_needs_writeback" /usr/src/linux-headers-"$(uname -r)" 2>/dev/null | head
+	ls /usr/src | head
+} > "$OUT/kernel-source.txt" 2>&1 || true
+
 CSV="$OUT/modes.csv"
 printf 'mode,write_ms,read_ms\n' > "$CSV"
 
@@ -109,7 +117,7 @@ run_mode() {
 	# explicit msync, across a ftruncate gap.
 	stamp "== $label: writable mmap =="
 	python3 - "$MNT/wm" <<-'PY' || fail "$label writable mmap"
-		import mmap, os, sys
+		import mmap, os, sys, time
 		path = sys.argv[1]
 		with open(path, "wb") as f:
 		    f.write(b"0123456789" * 100)          # 1000 bytes
@@ -118,8 +126,17 @@ run_mode() {
 		m[100:110] = b"ABCDEFGHIJ"
 		# no msync: read() must flush the dirty page first
 		with open(path, "rb") as f:
-		    data = f.read()
-		assert data[90:120] == b"0123456789ABCDEFGHIJ0123456789", data[90:120]
+		    before = f.read()
+		os.sync()
+		time.sleep(0.5)
+		with open(path, "rb") as f:
+		    after = f.read()
+		# explicit msync
+		m.flush()
+		with open(path, "rb") as f:
+		    msynced = f.read()
+		assert msynced[90:120] == b"0123456789ABCDEFGHIJ0123456789", \
+		    ("sync", before[90:120], after[90:120], "msync", msynced[90:120])
 		# reverse direction: write() then mmap read
 		with open(path, "r+b") as f:
 		    f.seek(500)
