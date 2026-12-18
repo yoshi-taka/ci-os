@@ -83,6 +83,27 @@ PY
 	analyze git-checkout "$w"
 }
 
+# ---------------------------------------------------------------- real OSS repo
+# A real repository's CI-shaped steps: clone, status, checkout, build.
+# OSS_REPO selects the repository; the default is small enough for CI.
+git_oss_workload() {
+	local repo="${OSS_REPO:-https://github.com/BurntSushi/ripgrep}"
+	local w="$WORK/oss"
+
+	log "real OSS repo: $repo"
+	rm -rf "$w"
+	timeit oss-clone git clone -q --depth 1 "$repo" "$w"
+	timeit oss-status sh -c "cd '$w' && git status --porcelain >/dev/null"
+	timeit oss-checkout sh -c "cd '$w' && git checkout -q -- ."
+	if command -v cargo >/dev/null 2>&1; then
+		timeit oss-build sh -c "cd '$w' && cargo build --quiet"
+		timeit oss-test sh -c "cd '$w' && cargo test --quiet --no-run"
+	else
+		log "cargo missing, skip build"
+	fi
+	analyze oss "$w"
+}
+
 # ---------------------------------------------------------------- npm
 npm_workload() {
 	have npm || { log "npm missing, skip"; return; }
@@ -239,6 +260,7 @@ case "$MODE" in
 		churn_workload
 		;;
 	git) git_workload ;;
+	git-oss) git_oss_workload ;;
 	npm) npm_workload ;;
 	pnpm) pnpm_workload ;;
 	cargo) cargo_workload ;;

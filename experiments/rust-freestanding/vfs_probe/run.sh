@@ -76,11 +76,29 @@ run_mode() {
 	mv "$MNT/sub/f" "$MNT/sub/g" || fail "$label rename"
 	[ "$(cat "$MNT/sub/g")" = nested ] || fail "$label read renamed"
 	ls "$MNT" > /dev/null || fail "$label readdir"
-	python3 - "$MNT/a" <<-'PY' || fail "$label mmap"
+	python3 - "$MNT/a" "$MNT/sub/g" <<-'PY' || fail "$label mmap"
 		import mmap, sys
-		f = open(sys.argv[1], "rb")
-		m = mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ)
-		assert m[:] == b"keep-a\n", m[:]
+		def mapped(path):
+			with open(path, "rb") as f:
+				with mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ) as m:
+					return bytes(m[:])
+		assert mapped(sys.argv[1]) == b"keep-a\n", mapped(sys.argv[1])
+		assert mapped(sys.argv[2]) == b"nested\n", mapped(sys.argv[2])
+	PY
+	# mmap coherence: a page cached before a write must not survive it.
+	python3 - "$MNT/a" <<-'PY' || fail "$label mmap coherence"
+		import mmap, sys
+		path = sys.argv[1]
+		with open(path, "rb") as f:
+			with mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ) as m:
+				before = bytes(m[:])
+		assert before == b"keep-a\n", before
+		with open(path, "ab") as f:
+			f.write(b"appended")
+		with open(path, "rb") as f:
+			with mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ) as m:
+				after = bytes(m[:])
+		assert after == b"keep-a\nappended", after
 	PY
 	# Drop dentries and inodes: names and inode metadata must come back from
 	# the Rust namespace, not from the VFS cache.
@@ -104,6 +122,17 @@ run_mode() {
 	printf '%s,%d,%d\n' "$label" "$w" "$r" >> "$CSV"
 	rm -f /tmp/rustfs-big
 	stamp "== $label: unlink =="
+	# Concurrent creates/writes/unlinks in a shared directory.
+	for c in 1 2 3 4 5 6 7 8; do
+		(
+			for i in $(seq 1 50); do
+				printf 'c%s-%s\n' "$c" "$i" > "$MNT/par-$c-$i" || exit 1
+				[ "$(cat "$MNT/par-$c-$i")" = "c$c-$i" ] || exit 1
+				rm "$MNT/par-$c-$i" || exit 1
+			done
+		) &
+	done
+	wait || fail "$label concurrent"
 	rm "$MNT/a" "$MNT/huge" "$MNT/sub/g" || fail "$label unlink"
 	rmdir "$MNT/sub" || fail "$label rmdir"
 	stamp "== $label: umount =="

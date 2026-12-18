@@ -371,7 +371,7 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
         check_name(new_name)?;
         let ino = self.child(old_dir, old_name)?;
         let kind = self.node(ino)?.kind;
-        if old_dir == new_dir && old_name == new_name {
+        if old_dir == new_dir && same_bytes(old_name, new_name) {
             return Ok(());
         }
         if kind == Kind::Dir {
@@ -950,6 +950,12 @@ impl TableStore for VecTables {
             self.free.push(i);
         }
     }
+}
+
+/// Slice equality without pulling in `memcmp` (the kernel module build
+/// avoids libcalls it does not link).
+fn same_bytes(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x == y)
 }
 
 fn check_name(name: &[u8]) -> Result<()> {

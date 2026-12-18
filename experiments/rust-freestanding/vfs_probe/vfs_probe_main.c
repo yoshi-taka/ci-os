@@ -110,6 +110,14 @@ ssize_t kfs_backing_read(u64 off, void *buf, size_t len)
 	return kernel_read(rustfs_backing, buf, len, &pos);
 }
 
+void kfs_report_data(u64 write_calls, u64 write_bytes, u64 read_calls,
+		     u64 read_bytes, u64 data_alloc, u64 extents)
+{
+	pr_info("rustfs: data write_calls=%llu write_bytes=%llu read_calls=%llu read_bytes=%llu alloc_bytes=%llu extents=%llu\n",
+		write_calls, write_bytes, read_calls, read_bytes, data_alloc,
+		extents);
+}
+
 void kfs_report(u64 reloads, u64 evictions, u64 writeback, u64 written, u64 read)
 {
 	pr_info("rustfs: cache reloads=%llu evictions=%llu writeback=%llu written=%llu read=%llu\n",
@@ -174,7 +182,7 @@ void kfs_report_extents(u64 files, u64 extents, u64 spilled, u64 arena_used,
 static ssize_t rustfs_read_iter(struct kiocb *iocb, struct iov_iter *to)
 {
 	struct inode *inode = file_inode(iocb->ki_filp);
-	u8 kbuf[512];
+	u8 kbuf[4096];
 	ssize_t done = 0;
 	size_t left = iov_iter_count(to);
 	loff_t pos = iocb->ki_pos;
@@ -206,8 +214,9 @@ static ssize_t rustfs_read_iter(struct kiocb *iocb, struct iov_iter *to)
 static ssize_t rustfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 {
 	struct inode *inode = file_inode(iocb->ki_filp);
-	u8 kbuf[512];
+	u8 kbuf[4096];
 	ssize_t ret = generic_write_checks(iocb, from);
+	loff_t start = iocb->ki_pos;
 	loff_t pos = iocb->ki_pos;
 	ssize_t done = 0;
 	size_t left;
@@ -238,6 +247,9 @@ static ssize_t rustfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 		i_size_write(inode, pos);
 		rustfs_ns_set_size(inode->i_ino, (u64)pos);
 	}
+	/* mmap readers must not see a page cached before this write. */
+	if (done && !mapping_empty(inode->i_mapping))
+		truncate_inode_pages_range(inode->i_mapping, start, pos - 1);
 	iocb->ki_pos = pos;
 	return done ? done : ret;
 }

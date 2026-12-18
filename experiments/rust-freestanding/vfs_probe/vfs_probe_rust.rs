@@ -72,6 +72,14 @@ extern "C" {
     fn kfs_backing_write(off: u64, buf: *const u8, len: usize) -> isize;
     fn kfs_backing_read(off: u64, buf: *mut u8, len: usize) -> isize;
     fn kfs_report(reloads: u64, evictions: u64, writeback: u64, written: u64, read: u64);
+    fn kfs_report_data(
+        write_calls: u64,
+        write_bytes: u64,
+        read_calls: u64,
+        read_bytes: u64,
+        data_alloc: u64,
+        extents: u64,
+    );
     fn kfs_lock();
     fn kfs_unlock();
     fn kfs_report_extents(
@@ -431,6 +439,27 @@ static mut FILE_FREE: Option<FileFree> = None;
 static mut STORE: Option<DataStore> = None;
 static mut NEXT_BLOCK: u64 = 1;
 
+// Dense payload placement for the direct path: bytes are handed out
+// sequentially, 8-byte aligned, instead of one 4 KiB block per file block.
+static mut DATA_NEXT: u64 = 0;
+static mut DATA_ALLOC: u64 = 0;
+static mut WRITE_CALLS: u64 = 0;
+static mut WRITE_BYTES: u64 = 0;
+static mut READ_CALLS: u64 = 0;
+static mut READ_BYTES: u64 = 0;
+
+/// Reserve `len` bytes of backing space. Sequential writes make consecutive
+/// reservations adjacent, so the extent map merges them.
+fn dense_alloc(len: u64) -> u64 {
+    let len = (len + 7) & !7;
+    unsafe {
+        let off = DATA_NEXT;
+        DATA_NEXT += len;
+        DATA_ALLOC += len;
+        off
+    }
+}
+
 // Extent distribution, collected when a file is dropped.
 static mut EXT_FILES: u64 = 0;
 static mut EXT_TOTAL: u64 = 0;
@@ -751,6 +780,14 @@ pub extern "C" fn rustfs_exit() {
             core::ptr::addr_of!(SIZE_HIST) as *const u64,
             SIZE_HIST_N as u32,
         );
+        kfs_report_data(
+            WRITE_CALLS,
+            WRITE_BYTES,
+            READ_CALLS,
+            READ_BYTES,
+            DATA_ALLOC,
+            EXT_TOTAL,
+        );
         STORE = None;
         FILES = None;
         FILE_FREE = None;
@@ -866,6 +903,12 @@ pub extern "C" fn rustfs_read(h: u32, buf: *mut u8, n: usize, pos: u64) -> isize
         match seg.doff {
             Some(d) if !cached => {
                 let r = unsafe { kfs_backing_read(d, buf.add(at), l) };
+                unsafe {
+                    READ_CALLS += 1;
+                    if r > 0 {
+                        READ_BYTES += r as u64;
+                    }
+                }
                 if r < 0 {
                     return if done > 0 { done as isize } else { -5 };
                 }
@@ -917,6 +960,31 @@ pub extern "C" fn rustfs_write(h: u32, buf: *const u8, n: usize, pos: u64) -> is
     };
     let mut done = 0;
 
+    if store().is_none() {
+        // Dense path: map exactly the written bytes and write them in one
+        // call. A fully covered range reuses its mapping; otherwise the new
+        // mapping wins over the overlapped part.
+        let want = n as u64;
+        let doff = match fd.map.lookup(pos) {
+            Some((d, avail)) if avail >= want => d,
+            _ => {
+                let d = dense_alloc(want);
+                if fd.map.insert(pos, d, want).is_err() {
+                    return -12;
+                }
+                d
+            }
+        };
+        let r = unsafe { kfs_backing_write(doff, buf, n) };
+        unsafe {
+            WRITE_CALLS += 1;
+            if r > 0 {
+                WRITE_BYTES += r as u64;
+            }
+        }
+        return if r == n as isize { n as isize } else { -5 };
+    }
+
     while done < n {
         let cur = pos + done as u64;
         let bstart = cur - cur % block::BLOCK as u64;
@@ -943,14 +1011,7 @@ pub extern "C" fn rustfs_write(h: u32, buf: *const u8, n: usize, pos: u64) -> is
         };
 
         match store() {
-            None => {
-                let r = unsafe {
-                    kfs_backing_write(id * block::BLOCK as u64 + boff as u64, buf.add(done), take)
-                };
-                if r != take as isize {
-                    return if done > 0 { done as isize } else { -5 };
-                }
-            }
+            None => {}
             Some(st) => {
                 let mut tmp = [0u8; block::BLOCK];
 
