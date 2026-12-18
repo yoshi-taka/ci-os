@@ -441,7 +441,7 @@ static bool rustfs_dirty_folio(struct address_space *mapping,
 {
 	pr_info_ratelimited("rustfs: dirty ino=%lu idx=%lu\n",
 			    mapping->host ? mapping->host->i_ino : 0,
-			    folio_index(folio));
+			    folio->index);
 	return filemap_dirty_folio(mapping, folio);
 }
 
