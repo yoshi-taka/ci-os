@@ -267,6 +267,11 @@ static ssize_t rustfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 
 	if (ret <= 0)
 		return ret;
+	/* mtime/ctime must move on write: cargo and make use them to decide
+	 * whether an incremental rebuild is needed. */
+	ret = file_modified(iocb->ki_filp);
+	if (ret)
+		return ret;
 	left = iov_iter_count(from);
 	/* Dirty mmap pages must reach the data path before this write can
 	 * overwrite or invalidate them. */
