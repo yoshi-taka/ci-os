@@ -26,6 +26,9 @@ CELL_TIMEOUT=${CELL_TIMEOUT:-600}
 
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
 mkdir -p "$OUT/runs" "$MNT"
+# Absolute: oss_ci.sh runs with the mounted FS as cwd, so relative
+# output paths would land inside the filesystem under test.
+OUT=$(cd "$OUT" && pwd)
 
 # One pinned commit for the whole matrix: every cell clones the same bytes.
 if [ ! -d "$OSS_REF" ]; then
