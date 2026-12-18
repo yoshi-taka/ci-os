@@ -38,6 +38,9 @@ on:
       workload_mode:
         description: "workloads.sh mode (git, npm, cargo, tar, churn, ...)"
         default: "git"
+      workload_fs:
+        description: "filesystems for the real workload (space separated)"
+        default: "ext4 tmpfs rustfs kfs"
 
 permissions:
   contents: read
@@ -162,7 +165,7 @@ jobs:
             MEM_LIMIT="${{ github.event.inputs.mem_limit || '1G' }}" \
             IMG_MB="${{ github.event.inputs.img_mb || '4096' }}" \
             MODE="${{ github.event.inputs.workload_mode || 'git' }}" \
-            FS_LIST="ext4 tmpfs rustfs kfs" \
+            FS_LIST="${{ github.event.inputs.workload_fs || 'ext4 tmpfs rustfs kfs' }}" \
             KFS_KO="$PWD/experiments/kfs/kfs.ko" \
             RUSTFS_KO="$PWD/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" \
             bash experiments/bench/fs_workloads.sh "fs-workloads"
