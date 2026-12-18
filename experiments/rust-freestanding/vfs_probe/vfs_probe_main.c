@@ -210,6 +210,8 @@ static int rustfs_flush_range(struct inode *inode, loff_t start, loff_t end)
 
 	if (!rustfs_range_needs_writeback(inode, start, end))
 		return 0;
+	pr_info_ratelimited("rustfs: flush ino=%lu %lld-%lld nrpages=%lu\n",
+			    inode->i_ino, start, end, inode->i_mapping->nrpages);
 	err = filemap_write_and_wait_range(inode->i_mapping, start, end);
 	/* A writeback error can arrive as a positive errno; callers return
 	 * this value from read()/write(), where positive means "bytes". */
@@ -420,6 +422,8 @@ static int rustfs_writepages(struct address_space *mapping,
 		kaddr = kmap_local_folio(folio, 0);
 		n = rustfs_write(h, kaddr, len, (u64)pos);
 		kunmap_local(kaddr);
+		pr_info_ratelimited("rustfs: wp ino=%lu pos=%lld len=%zu n=%zd\n",
+				    inode->i_ino, pos, len, n);
 		folio_end_writeback(folio);
 		if (n != (ssize_t)len) {
 			/* filemap_dirty_folio refuses while writeback is set,
@@ -432,9 +436,18 @@ static int rustfs_writepages(struct address_space *mapping,
 	return err;
 }
 
+static bool rustfs_dirty_folio(struct address_space *mapping,
+			       struct folio *folio)
+{
+	pr_info_ratelimited("rustfs: dirty ino=%lu idx=%lu\n",
+			    mapping->host ? mapping->host->i_ino : 0,
+			    folio_index(folio));
+	return filemap_dirty_folio(mapping, folio);
+}
+
 static const struct address_space_operations rustfs_aops = {
 	.read_folio = rustfs_read_folio,
-	.dirty_folio = filemap_dirty_folio,
+	.dirty_folio = rustfs_dirty_folio,
 	.writepages = rustfs_writepages,
 };
 
