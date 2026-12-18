@@ -71,6 +71,7 @@ run_mode() {
 
 	stamp "== $label: create/write =="
 	echo "keep-a" > "$MNT/a" || fail "$label write a"
+	[ "$(stat -c %o "$MNT/a")" = 4096 ] || fail "$label st_blksize"
 	mkdir "$MNT/sub" || fail "$label mkdir"
 	echo nested > "$MNT/sub/f" || fail "$label write nested"
 	mv "$MNT/sub/f" "$MNT/sub/g" || fail "$label rename"

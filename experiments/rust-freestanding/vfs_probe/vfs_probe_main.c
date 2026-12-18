@@ -817,6 +817,13 @@ static int rustfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	if (!fc->source)
 		return -EINVAL;
 	/*
+	 * A nodev superblock starts with s_blocksize_bits = 0, so
+	 * i_blkbits (and thus st_blksize from generic_fillattr) would be 1.
+	 * Callers that size their I/O by st_blksize then issue tiny reads.
+	 */
+	sb->s_blocksize = PAGE_SIZE;
+	sb->s_blocksize_bits = PAGE_SHIFT;
+	/*
 	 * A nodev superblock otherwise gets noop_backing_dev_info, whose
 	 * capabilities lack BDI_CAP_WRITEBACK. mapping_can_writeback() would
 	 * then be false and the kernel would never call a_ops->writepages:
