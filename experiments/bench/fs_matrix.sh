@@ -82,7 +82,7 @@ while read -r rep mem fs; do
 	label="r${rep}-${mem}-${fs}"
 	rd="$OUT/runs/$label"
 	echo "[$(date -u +%H:%M:%S)] $label"
-	bash "$ROOT/experiments/kfs/memrun.sh" "$mem" "$label" "$rd" -- \
+	timeout -k 10 900 bash "$ROOT/experiments/kfs/memrun.sh" "$mem" "$label" "$rd" -- \
 		bash "$HERE/matrix_run_one.sh" "$fs" "$label" "$rd" \
 		"$MNT" "$IMG" "$EXT4_IMG" "$IMG_MB" || true
 done < "$OUT/order.txt"

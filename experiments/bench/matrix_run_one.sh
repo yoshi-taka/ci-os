@@ -16,7 +16,7 @@ ROOT=$(cd "$HERE/../.." && pwd)
 KFS_KO=${KFS_KO:-$ROOT/experiments/kfs/kfs.ko}
 RUSTFS_KO=${RUSTFS_KO:-$ROOT/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko}
 RUSTFS_PARAMS=${RUSTFS_PARAMS:-rustfs_mem_blocks=0}
-WORK_TIMEOUT=${WORK_TIMEOUT:-900}
+WORK_TIMEOUT=${WORK_TIMEOUT:-300}
 
 now() { date +%s%N; }
 ms() { echo $(( ($2 - $1) / 1000000 )); }
@@ -30,23 +30,23 @@ case $fs in
 ext4)
 	rm -f "$EXT4_IMG"
 	truncate -s "${IMG_MB}M" "$EXT4_IMG"
-	mkfs.ext4 -q -F "$EXT4_IMG" || exit 1
-	mount -o loop "$EXT4_IMG" "$MNT" || exit 1
+	timeout 120 mkfs.ext4 -q -F "$EXT4_IMG" || exit 1
+	timeout 120 mount -o loop "$EXT4_IMG" "$MNT" || exit 1
 	;;
 tmpfs)
-	mount -t tmpfs -o size=8G tmpfs "$MNT" || exit 1
+	timeout 120 mount -t tmpfs -o size=8G tmpfs "$MNT" || exit 1
 	;;
 kfs)
-	insmod "$KFS_KO" || exit 1
+	timeout 120 insmod "$KFS_KO" || exit 1
 	rm -f "$IMG"
 	truncate -s "${IMG_MB}M" "$IMG"
-	mount -t kfs "$IMG" "$MNT" || { rmmod kfs; exit 1; }
+	timeout 120 mount -t kfs "$IMG" "$MNT" || { timeout 60 rmmod kfs; exit 1; }
 	;;
 rustfs)
-	insmod "$RUSTFS_KO" $RUSTFS_PARAMS || exit 1
+	timeout 120 insmod "$RUSTFS_KO" $RUSTFS_PARAMS || exit 1
 	rm -f "$IMG"
 	truncate -s "${IMG_MB}M" "$IMG"
-	mount -t rustfs "$IMG" "$MNT" || { rmmod rustfs_probe; exit 1; }
+	timeout 120 mount -t rustfs "$IMG" "$MNT" || { timeout 60 rmmod rustfs_probe; exit 1; }
 	;;
 *)
 	echo "unknown fs: $fs" >&2
@@ -64,16 +64,16 @@ work_ms=$(ms "$start" "$(now)")
 
 # Export: push everything out of the FS and detach it.
 start=$(now)
-sync
-umount "$MNT"
+timeout 120 sync
+timeout 180 umount "$MNT"
 export_rc=$?
 export_ms=$(ms "$start" "$(now)")
 
 # Destroy: module teardown and backing-image removal.
 start=$(now)
 case $fs in
-kfs) rmmod kfs ;;
-rustfs) rmmod rustfs_probe ;;
+kfs) timeout 120 rmmod kfs ;;
+rustfs) timeout 120 rmmod rustfs_probe ;;
 ext4) rm -f "$EXT4_IMG" ;;
 tmpfs) : ;;
 esac
