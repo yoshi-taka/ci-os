@@ -210,12 +210,11 @@ static int rustfs_flush_range(struct inode *inode, loff_t start, loff_t end)
 
 	if (!rustfs_range_needs_writeback(inode, start, end))
 		return 0;
-	pr_info_ratelimited("rustfs: flush ino=%lu %lld-%lld nrpages=%lu flags=%x aops=%px wp=%px ours=%px dirty_tag=%d wb_tag=%d\n",
+	pr_info_ratelimited("rustfs: flush ino=%lu %lld-%lld nrpages=%lu flags=%x aops=%px wp=%px dirty_tag=%d wb_tag=%d\n",
 			    inode->i_ino, start, end, inode->i_mapping->nrpages,
 			    current->flags, inode->i_mapping->a_ops,
 			    inode->i_mapping->a_ops ?
 				inode->i_mapping->a_ops->writepages : NULL,
-			    rustfs_writepages,
 			    mapping_tagged(inode->i_mapping, PAGECACHE_TAG_DIRTY),
 			    mapping_tagged(inode->i_mapping, PAGECACHE_TAG_WRITEBACK));
 	err = filemap_write_and_wait_range(inode->i_mapping, start, end);
