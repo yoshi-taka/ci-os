@@ -494,28 +494,42 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::vec::Vec;
 
-    const CHUNKS: usize = 1024;
+    /// One isolated bump arena per test: sharing one counter makes tests
+    /// order-dependent (and cargo may run them serially).
+    macro_rules! arena_src {
+        ($name:ident, $chunks:expr) => {
+            mod $name {
+                use super::*;
 
-    static USED: AtomicUsize = AtomicUsize::new(0);
-    static mut ARENA: [core::mem::MaybeUninit<u64>; CHUNKS * 512] =
-        [const { core::mem::MaybeUninit::uninit() }; CHUNKS * 512];
+                const CHUNKS: usize = $chunks;
+                static USED: AtomicUsize = AtomicUsize::new(0);
+                static mut ARENA: [core::mem::MaybeUninit<u64>; $chunks * 512] =
+                    [const { core::mem::MaybeUninit::uninit() }; $chunks * 512];
 
-    /// Bump source over one static arena; chunks are never reused.
-    #[derive(Clone)]
-    struct StaticSource;
+                #[derive(Clone)]
+                pub struct Src;
 
-    impl ChunkSource for StaticSource {
-        fn chunk(&mut self, bytes: usize) -> Option<core::ptr::NonNull<u8>> {
-            assert_eq!(bytes, crate::chunked::CHUNK_BYTES);
-            let i = USED.fetch_add(1, Ordering::Relaxed);
-            if i >= CHUNKS {
-                return None;
+                impl ChunkSource for Src {
+                    fn chunk(&mut self, bytes: usize) -> Option<core::ptr::NonNull<u8>> {
+                        assert_eq!(bytes, crate::chunked::CHUNK_BYTES);
+                        let i = USED.fetch_add(1, Ordering::Relaxed);
+                        if i >= CHUNKS {
+                            return None;
+                        }
+                        let base = unsafe { core::ptr::addr_of_mut!(ARENA[0]) } as *mut u8;
+                        // Safety: each index is handed out once, single-threaded.
+                        core::ptr::NonNull::new(unsafe {
+                            base.add(i * crate::chunked::CHUNK_BYTES)
+                        })
+                    }
+                }
             }
-            let base = unsafe { core::ptr::addr_of_mut!(ARENA[0]) } as *mut u8;
-            // Safety: each index is handed out once, single-threaded test.
-            core::ptr::NonNull::new(unsafe { base.add(i * crate::chunked::CHUNK_BYTES) })
-        }
+        };
     }
+
+    arena_src!(buddy_fixed, 64);
+    arena_src!(buddy_random, 1024);
+    arena_src!(churn, 128);
 
     fn overlaps(a: (u8, usize), b: (u8, usize)) -> bool {
         let (a0, a1) = (a.1, a.1 + (1usize << a.0));
@@ -525,7 +539,7 @@ mod tests {
 
     #[test]
     fn buddy_blocks_never_overlap_across_split_merge_and_reuse() {
-        let mut mem = ChunkedVec::<StaticSource, Child, 64, 0>::new(StaticSource);
+        let mut mem = ChunkedVec::<buddy_fixed::Src, Child, 64, 0>::new(buddy_fixed::Src);
         let mut b = Buddy::new();
         let mut live: Vec<(u8, usize)> = Vec::new();
         let mut tokens: Vec<u64> = Vec::new();
@@ -561,7 +575,7 @@ mod tests {
     #[test]
     fn reuse_bounds_memory_under_churn_where_monotonic_grows() {
         fn churn(reuse: bool) -> usize {
-            let mut nodes = ChunkedNodes::<StaticSource, 8, 32>::new(StaticSource);
+            let mut nodes = ChunkedNodes::<churn::Src, 8, 32>::new(churn::Src);
             nodes.set_reuse(reuse);
             for _ in 0..2000 {
                 let h = nodes.alloc(Node::new(1, kfs_engine::namespace::Kind::File)).unwrap();
@@ -579,7 +593,7 @@ mod tests {
 
     #[test]
     fn random_alloc_free_never_overlaps() {
-        let mut mem = ChunkedVec::<StaticSource, Child, 4096, 0>::new(StaticSource);
+        let mut mem = ChunkedVec::<buddy_random::Src, Child, 4096, 0>::new(buddy_random::Src);
         let mut b = Buddy::new();
         let mut owner = vec![false; 1 << 21];
         let mut live: Vec<u64> = Vec::new();
