@@ -52,7 +52,7 @@ timeout 600 make -C "$HERE" > "$OUT/build.log" 2>&1 || {
 cat > /tmp/kcore_extract.py <<-'PY'
 	import struct, sys
 	addr = int(sys.argv[1], 16)
-	n = int(sys.argv[2])
+	n = int(sys.argv[2], 0)
 	out = sys.argv[3]
 	with open('/proc/kcore', 'rb') as f:
 	    hdr = f.read(64)
