@@ -21,7 +21,8 @@ IMG_MB=${IMG_MB:-4096}
 SEED=${SEED:-1}
 OSS_REPO=${OSS_REPO:-https://github.com/BurntSushi/ripgrep}
 OSS_REF=${OSS_REF:-/tmp/oss-ref}
-WORK_TIMEOUT=${WORK_TIMEOUT:-900}
+WORK_TIMEOUT=${WORK_TIMEOUT:-300}
+CELL_TIMEOUT=${CELL_TIMEOUT:-600}
 
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
 mkdir -p "$OUT/runs" "$MNT"
@@ -82,7 +83,7 @@ while read -r rep mem fs; do
 	label="r${rep}-${mem}-${fs}"
 	rd="$OUT/runs/$label"
 	echo "[$(date -u +%H:%M:%S)] $label"
-	timeout -k 10 900 bash "$ROOT/experiments/kfs/memrun.sh" "$mem" "$label" "$rd" -- \
+	timeout -k 10 "$CELL_TIMEOUT" bash "$ROOT/experiments/kfs/memrun.sh" "$mem" "$label" "$rd" -- \
 		bash "$HERE/matrix_run_one.sh" "$fs" "$label" "$rd" \
 		"$MNT" "$IMG" "$EXT4_IMG" "$IMG_MB" || true
 done < "$OUT/order.txt"
