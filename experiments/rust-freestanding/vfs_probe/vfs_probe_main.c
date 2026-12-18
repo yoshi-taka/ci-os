@@ -73,17 +73,14 @@ static struct file *rustfs_backing;
 
 /* Serializes the Rust engine/store; see the Guard in vfs_probe_rust.rs. */
 static DEFINE_MUTEX(rustfs_engine_lock);
-static struct task_struct *rustfs_engine_owner;
 
 void kfs_lock(void)
 {
 	mutex_lock(&rustfs_engine_lock);
-	WRITE_ONCE(rustfs_engine_owner, current);
 }
 
 void kfs_unlock(void)
 {
-	WRITE_ONCE(rustfs_engine_owner, NULL);
 	mutex_unlock(&rustfs_engine_lock);
 }
 
@@ -392,82 +389,46 @@ static int rustfs_writepages(struct address_space *mapping,
 {
 	struct inode *inode = mapping->host;
 	u32 h = (u32)(unsigned long)inode->i_private;
-	struct folio_batch fbatch;
-	pgoff_t index = 0;
-	pgoff_t end = (pgoff_t)-1;
-	bool cyclic = wbc->range_cyclic;
+	struct folio *folio = NULL;
 	int err = 0;
-	unsigned i;
 
 	if (!inode->i_private)
 		return -EIO;
 	/*
-	 * Direct reclaim can call writepages while this task already holds the
-	 * engine lock (rustfs_write allocates under it). Locking it again
-	 * would deadlock, so leave the folios dirty for the next attempt.
+	 * Reclaim can call writepages while this task already holds the
+	 * engine lock (rustfs_write allocates under it), which would
+	 * deadlock. iomap treats reclaim writeback as a VM bug and refuses
+	 * it; leave the folios dirty for normal writeback instead.
 	 */
-	if (wbc->for_reclaim && READ_ONCE(rustfs_engine_owner) == current)
+	if (current->flags & PF_MEMALLOC)
 		return 0;
-	if (cyclic) {
-		index = mapping->writeback_index;
-	} else {
-		index = wbc->range_start >> PAGE_SHIFT;
-		end = wbc->range_end >> PAGE_SHIFT;
-	}
+	while ((folio = writeback_iter(mapping, wbc, folio, &err))) {
+		loff_t pos = folio_pos(folio);
+		loff_t isize = i_size_read(inode);
+		size_t len = folio_size(folio);
+		u8 *kaddr;
+		ssize_t n;
 
-	folio_batch_init(&fbatch);
-	while (filemap_get_folios_tag(mapping, &index, end,
-				     PAGECACHE_TAG_DIRTY, &fbatch)) {
-		for (i = 0; i < folio_batch_count(&fbatch); i++) {
-			struct folio *folio = fbatch.folios[i];
-			loff_t pos, isize;
-			size_t len;
-			u8 *kaddr;
-			ssize_t n;
-
-			if (wbc->nr_to_write <= 0)
-				goto out;
-			folio_lock(folio);
-			if (!folio_test_dirty(folio) ||
-			    !folio_test_uptodate(folio)) {
-				folio_unlock(folio);
-				continue;
-			}
-			pos = folio_pos(folio);
-			isize = i_size_read(inode);
-			if (pos >= isize) {
-				/* Whole folio past EOF: never file data. */
-				folio_clear_dirty_for_io(folio);
-				folio_unlock(folio);
-				continue;
-			}
-			len = folio_size(folio);
-			if ((u64)len > (u64)(isize - pos))
-				len = isize - pos;
-			folio_clear_dirty_for_io(folio);
-			folio_start_writeback(folio);
-			kaddr = kmap_local_folio(folio, 0);
-			n = rustfs_write(h, kaddr, len, (u64)pos);
-			kunmap_local(kaddr);
-			folio_end_writeback(folio);
-			if (n != (ssize_t)len) {
-				/* filemap_dirty_folio refuses while writeback is
-				 * set, so redirty after end_writeback. */
-				folio_redirty_for_writepage(wbc, folio);
-				folio_unlock(folio);
-				err = n < 0 ? (int)n : -EIO;
-				goto out;
-			}
+		if (!folio_test_uptodate(folio) || pos >= isize) {
+			/* Whole folio past EOF: never file data. */
 			folio_unlock(folio);
-			wbc->nr_to_write--;
+			continue;
 		}
-		folio_batch_release(&fbatch);
-		cond_resched();
+		if ((u64)len > (u64)(isize - pos))
+			len = isize - pos;
+		folio_start_writeback(folio);
+		kaddr = kmap_local_folio(folio, 0);
+		n = rustfs_write(h, kaddr, len, (u64)pos);
+		kunmap_local(kaddr);
+		folio_end_writeback(folio);
+		if (n != (ssize_t)len) {
+			/* filemap_dirty_folio refuses while writeback is set,
+			 * so redirty after end_writeback. */
+			err = n < 0 ? (int)n : -EIO;
+			folio_redirty_for_writepage(wbc, folio);
+		}
+		folio_unlock(folio);
 	}
-out:
-	folio_batch_release(&fbatch);
-	if (cyclic)
-		mapping->writeback_index = index;
 	return err;
 }
 
