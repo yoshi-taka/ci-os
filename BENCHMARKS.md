@@ -1169,6 +1169,29 @@ direct データパスを byte 粒度にした: 書き込み範囲をそのま�
   共有 arena は未使用（断片化した更新パターン用の保険）。
 - 注意: journal のない probe の数値で、耐久性の比較ではない。
 
+### 10.40 実 OSS リポジトリの CI: ripgrep（x86_64 CI、2026-12-18 `[M]`）
+
+`fs_workloads.sh` + `workloads.sh git-oss`。https://github.com/BurntSushi/ripgrep を depth 1 で
+cloneし、status / checkout / `cargo build` / `cargo test --no-run` を各 FS 上で実行。
+MEM_LIMIT=1G、IMG 2 GiB、1 run。単位秒。
+
+| fs | clone | status | checkout | build | test --no-run |
+|---|---:|---:|---:|---:|---:|
+| ext4 | 0.49 | 0.01 | 0.02 | 13.86 | 6.67 |
+| tmpfs | 0.41 | 0.01 | 0.02 | 12.01 | 6.42 |
+| kfs (C) | 0.42 | 0.01 | 0.02 | **exit 101** (2.19) | **exit 101** (2.93) |
+| rustfs | 0.43 | 0.01 | 0.00 | **30 分で未完了** | 未実行 |
+
+**rustfs の原因（dmesg）**: `rust-lld` が出力ファイルを MAP_SHARED の書き込み可能 mmap で開き、
+write fault が `filemap_page_mkwrite` → `folio_mark_dirty` → `mapping->a_ops->dirty_folio`（NULL）
+を呼んで RIP 0 の oops を繰り返す。読み取り専用 mmap は動くが、linker のような writable mmap には
+page cache の書き込み経路（dirty_folio と writepages）が要る。rustfs の build が終わらないのは
+このためで、FS の I/O 速度の問題ではない。
+
+- C kfs の cargo 失敗は別件（回帰確認用で、C 版は凍結）。
+- これは journal のない probe の測定で、耐久性の比較ではない。
+- 証拠 artifact: run 50210002549 の `fs-workloads`（dmesg-runner.txt に rust-lld の oops）。
+
 ## 11. 結果の解釈ルール
 
 - 差が IQR より小さいものは「差なし」と判定する。
