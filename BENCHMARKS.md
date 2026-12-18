@@ -1240,8 +1240,10 @@ IMG 4 GiB、1 run。runner は 7.0.0-1018-aws。§10.40 で 30 分未完了だ�
 
 - build の未完了は 2 つの別々の原因だった: writable mmap（§10.41）と、create 時に VFS の
   mode を無視して全 regular file を 0644 にしていたこと。後者で cargo が直前に作った
-  build script の exec が EACCES（exit 101）になっていた。mode は in-memory のみで、
-  namespace にはまだ保存しない（eviction 後の re-iget は 0644）。
+  build script の exec が EACCES（exit 101）になっていた。mode は namespace の node に
+  保存するようにした（u16、既存の padding に収まり node は 48 bytes のまま）。
+  drop_caches 後に chmod 済み script を再 exec する回帰テストも vfs-probe に追加し、
+  run 50248176873 が 3 modes すべて成功。
 - 参考（§10.40、別 run）: ext4 13.86 / 6.67 s、tmpfs 12.01 / 6.42 s。
   runner が違うため順位は断定しない。
 - データパス（mount 全体、dmesg）: write_calls=219,356、write_bytes=880,357,473、
