@@ -42,5 +42,9 @@ timeit oss-clean-build sh -c "cd '$W' && cargo build --quiet"
 # Deterministic single-file change: rebuild one crate and its dependents.
 f=$(cd "$W" && find crates -name '*.rs' | LC_ALL=C sort | head -1)
 printf '\n// ci-os incremental marker\n' >> "$W/$f"
-timeit oss-incremental-build sh -c "cd '$W' && cargo build --quiet"
+if [ "${PROFILE_STRACE:-0}" = 1 ]; then
+	timeit oss-incremental-build sh -c "cd '$W' && strace -c -f -o '$OUT/strace-incremental.txt' cargo build --quiet"
+else
+	timeit oss-incremental-build sh -c "cd '$W' && cargo build --quiet"
+fi
 timeit oss-test sh -c "cd '$W' && cargo test --quiet --no-run"

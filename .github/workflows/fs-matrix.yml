@@ -26,6 +26,9 @@ on:
       cell_timeout:
         description: "hard timeout per cell in seconds"
         default: "600"
+      profile_strace:
+        description: "run the incremental build under strace -c (0/1)"
+        default: "0"
 
 permissions:
   contents: read
@@ -45,7 +48,7 @@ jobs:
       - name: install headers and tools
         run: |
           sudo timeout 300 apt-get update -qq || true
-          sudo timeout 300 apt-get install -y -qq build-essential time git python3 || true
+          sudo timeout 300 apt-get install -y -qq build-essential time git python3 strace || true
           sudo timeout 300 apt-get install -y -qq "linux-headers-$(uname -r)" || true
 
       - name: build
@@ -63,6 +66,7 @@ jobs:
             OSS_COMMIT="${{ github.event.inputs.oss_commit || '' }}" \
             SEED="${{ github.event.inputs.seed || '1' }}" \
             CELL_TIMEOUT="${{ github.event.inputs.cell_timeout || '600' }}" \
+            PROFILE_STRACE="${{ github.event.inputs.profile_strace || '0' }}" \
             bash experiments/bench/fs_matrix.sh "fs-matrix"
           sudo chown -R "$(id -u):$(id -g)" "fs-matrix" || true
 
