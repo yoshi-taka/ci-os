@@ -1225,6 +1225,31 @@ page cache の書き込み経路（dirty_folio と writepages）が要る。rust
   4 KiB をデータパスに書く。1 MiB の cp/cmp は direct 9/1 ms、lru4 9/2 ms、lru16 9/2 ms
   （1 run で、性能の結論ではない）。
 
+### 10.42 実 OSS CI 再実行: ripgrep（Rust FS、x86_64 CI、2026-12-18 `[M]`）
+
+run 50222987836 の `fs-workloads` artifact。`FS_LIST=rustfs MODE=git-oss`、MEM_LIMIT=1G、
+IMG 4 GiB、1 run。runner は 7.0.0-1018-aws。§10.40 で 30 分未完了だった同じ workload。
+
+| step | elapsed | exit |
+|---|---:|---:|
+| clone | 0.52 s | 0 |
+| status | 0.01 s | 0 |
+| checkout | 0.01 s | 0 |
+| cargo build | **12.81 s** | 0 |
+| cargo test --no-run | **4.85 s** | 0 |
+
+- build の未完了は 2 つの別々の原因だった: writable mmap（§10.41）と、create 時に VFS の
+  mode を無視して全 regular file を 0644 にしていたこと。後者で cargo が直前に作った
+  build script の exec が EACCES（exit 101）になっていた。mode は in-memory のみで、
+  namespace にはまだ保存しない（eviction 後の re-iget は 0644）。
+- 参考（§10.40、別 run）: ext4 13.86 / 6.67 s、tmpfs 12.01 / 6.42 s。
+  runner が違うため順位は断定しない。
+- データパス（mount 全体、dmesg）: write_calls=219,356、write_bytes=880,357,473、
+  alloc_bytes=880,365,624（書き込み増幅 **1.0**）、read_calls=309,338、
+  read_bytes=1,192,237,098、extents=25,523（3,756 files、spilled 362）。
+  write 後の page cache 無効化は busy=0。
+- journal のない probe の値で、耐久性の比較ではない。
+
 ## 11. 結果の解釈ルール
 
 - 差が IQR より小さいものは「差なし」と判定する。
