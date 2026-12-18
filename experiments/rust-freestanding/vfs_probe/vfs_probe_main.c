@@ -505,6 +505,8 @@ static struct inode *rustfs_iget(struct super_block *sb, u64 ino)
 			u64 aux = rustfs_ns_aux(ino);
 
 			if (!aux) {
+				pr_info("rustfs: iget no aux ino=%llu kind=%u mode=%o\n",
+					ino, kind, mode);
 				rustfs_ns_close(ino);
 				iget_failed(inode);
 				return ERR_PTR(-EIO);
@@ -565,6 +567,8 @@ static struct dentry *rustfs_lookup(struct inode *dir, struct dentry *dentry,
 		return ERR_PTR(-ENAMETOOLONG);
 	ino = rustfs_ns_lookup(dir->i_ino, (const u8 *)dentry->d_name.name,
 			       dentry->d_name.len);
+	pr_info_ratelimited("rustfs: lookup dir=%llu name=%s ino=%llu\n",
+			    dir->i_ino, dentry->d_name.name, ino);
 	if (ino) {
 		inode = rustfs_iget(dir->i_sb, ino);
 		if (IS_ERR(inode))
@@ -697,6 +701,8 @@ static const char *rustfs_get_link(struct dentry *dentry, struct inode *inode,
 		return ERR_PTR(-ENOMEM);
 	n = rustfs_read((u32)(unsigned long)inode->i_private, (u8 *)buf, size,
 			0);
+	pr_info_ratelimited("rustfs: get_link ino=%llu size=%zu n=%zd\n",
+			    inode->i_ino, size, n);
 	if (n != (ssize_t)size) {
 		kfree(buf);
 		return ERR_PTR(-EIO);
