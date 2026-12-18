@@ -139,6 +139,15 @@ symlink 未対応で、`Kind::Symlink` はあったが作成 API がなかった
 clone/reset/share は P2–P5 が必要なので、この文書の設計に留め、実装は
 restore の実測結果を見てから判断する。
 
+進捗（2026-12-19）: P1 の核を `kfs-engine-kernel/src/chunked.rs` に実装した。
+`export_chunks` で chunk 列を image に書き、`import_image` は image の範囲を直接
+参照して chunk ポインタを張り（ファイル数に比例するコピーなし）、最初の変更で
+chunk 単位に COW する。metadata は (chunks, slots, len) だけで、ポインタ・index
+chunk・source state は image に含めない。境界・整合・alignment を検証し、
+cargo test で読み出し・更新・成長・不正 image を確認済み。次は NamespaceOver の
+各 store と allocator state をこの形式に載せ、mount 時に backing file の image を
+読み込む C ブリッジを接続する。
+
 ## 6. 計測計画
 
 - workload: cache restore（大量ファイル）、pnpm、git workspace 初期化、

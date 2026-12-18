@@ -3,7 +3,7 @@
 use core::mem::MaybeUninit;
 use core::ptr::NonNull;
 
-use kfs_engine::extent::{Extent, ExtentMap};
+use kfs_engine::extent::{Extent, ExtentMap, ExtentStore};
 use kfs_engine::Error;
 use kfs_engine_kernel::{ChunkSource, ChunkedExtents, CHUNK_BYTES};
 
@@ -140,4 +140,89 @@ fn memblocks_slots_over_chunks() {
     let j = v.push_zeroed().unwrap();
     assert_eq!(j, 1);
     assert_eq!(MemBlocks::get(&v, j).unwrap()[3], 0);
+}
+
+// ---------------- checkpoint image ----------------
+
+static mut IMG_ARENA: [MaybeUninit<Extent>; SLOTS * 8] =
+    [const { MaybeUninit::uninit() }; SLOTS * 8];
+static mut IMG_CHUNKS: usize = 0;
+static mut IMG_IMAGE: [u64; (CHUNK_BYTES * 4) / 8] = [0; (CHUNK_BYTES * 4) / 8];
+
+/// Separate arena so this test can run beside `chunked_store`.
+struct ImgSource;
+
+impl ChunkSource for ImgSource {
+    fn chunk(&mut self, bytes: usize) -> Option<NonNull<u8>> {
+        assert_eq!(bytes, CHUNK_BYTES);
+        unsafe {
+            if IMG_CHUNKS >= 8 {
+                return None;
+            }
+            let p = core::ptr::addr_of_mut!(IMG_ARENA[IMG_CHUNKS * SLOTS]) as *mut u8;
+            IMG_CHUNKS += 1;
+            NonNull::new(p)
+        }
+    }
+}
+
+fn image_bytes() -> &'static mut [u8] {
+    unsafe {
+        core::slice::from_raw_parts_mut(
+            core::ptr::addr_of_mut!(IMG_IMAGE) as *mut u8,
+            CHUNK_BYTES * 4,
+        )
+    }
+}
+
+#[test]
+fn image_import_is_copy_on_write() {
+    type Store = ChunkedExtents<ImgSource, 1, 1>;
+    let mut a = Store::new(ImgSource);
+    for i in 0..(SLOTS + 10) {
+        a.push(Extent {
+            foff: i as u64,
+            doff: i as u64,
+            len: 1,
+        })
+        .unwrap();
+    }
+    let (n, slots, len) = a.image_meta();
+    assert_eq!(n, 2);
+    assert_eq!(len, SLOTS + 10);
+
+    let per = a.chunk_data_bytes();
+    assert_eq!(a.export_chunks(image_bytes()), n * per);
+
+    // Import points into the image: no element copy, only allocator state.
+    let mut b = Store::import_image(ImgSource, image_bytes(), n, slots, len).unwrap();
+    for i in 0..len {
+        assert_eq!(b.get(i).unwrap().foff, i as u64);
+    }
+    // A mutation copies its chunk; the image stays untouched.
+    b.set(0, Extent {
+        foff: 999,
+        doff: 0,
+        len: 0,
+    });
+    assert_eq!(b.get(0).unwrap().foff, 999);
+    let first = unsafe {
+        core::ptr::read_unaligned(core::ptr::addr_of!(IMG_IMAGE) as *const u64)
+    };
+    assert_eq!(first, 0);
+    // The rest of the chunk came along with the copy.
+    assert_eq!(b.get(1).unwrap().foff, 1);
+    // Growth after import still works.
+    b.push(Extent {
+        foff: 7,
+        doff: 7,
+        len: 7,
+    })
+    .unwrap();
+    assert_eq!(b.get(len).unwrap().foff, 7);
+
+    // Validation: bad slots, len past capacity, short image.
+    assert!(Store::import_image(ImgSource, image_bytes(), n, slots + 1, len).is_err());
+    assert!(Store::import_image(ImgSource, image_bytes(), n, slots, n * slots + 1).is_err());
+    assert!(Store::import_image(ImgSource, image_bytes(), n + 3, slots, len).is_err());
 }

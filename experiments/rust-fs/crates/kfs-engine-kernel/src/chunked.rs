@@ -53,6 +53,10 @@ pub struct ChunkedVec<
     n_chunks: usize,
     slots: usize,
     len: usize,
+    /// Virtual range of a shared image this store points into (0 = none).
+    /// Chunks inside it are copy-on-write.
+    image_base: usize,
+    image_len: usize,
     src: S,
 }
 
@@ -66,6 +70,8 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
             n_chunks: 0,
             slots: 0,
             len: 0,
+            image_base: 0,
+            image_len: 0,
             src,
         }
     }
@@ -230,6 +236,138 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
         self.data_mut(c)
     }
 
+    // ---------------- checkpoint images ----------------
+
+    /// Metadata to rebuild this store from an image: (chunks, slots, len).
+    /// Pointers, index chunks and source state are not part of it.
+    pub fn image_meta(&self) -> (usize, usize, usize) {
+        (self.n_chunks, self.slots, self.len)
+    }
+
+    /// Element bytes in one full chunk.
+    pub fn chunk_data_bytes(&self) -> usize {
+        self.slots * core::mem::size_of::<T>()
+    }
+
+    /// Copy every chunk's initialized slots into `dst`, in chunk order,
+    /// zero-filling the uninitialized tail. Returns bytes written, or 0 if
+    /// `dst` is too small.
+    pub fn export_chunks(&self, dst: &mut [u8]) -> usize {
+        let elem = core::mem::size_of::<T>();
+        let per = self.chunk_data_bytes();
+        let total = self.n_chunks * per;
+
+        if per == 0 || dst.len() < total {
+            return 0;
+        }
+        for c in 0..self.n_chunks {
+            let Some(chunk) = self.data(c) else {
+                return 0;
+            };
+            let live = self.len.saturating_sub(c * self.slots).min(self.slots);
+            // Safety: live slots are initialized; the tail is written as
+            // zeros instead of being read.
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    chunk.as_ptr() as *const u8,
+                    dst.as_mut_ptr().add(c * per),
+                    live * elem,
+                );
+                core::ptr::write_bytes(
+                    dst.as_mut_ptr().add(c * per + live * elem),
+                    0,
+                    (self.slots - live) * elem,
+                );
+            }
+        }
+        total
+    }
+
+    /// Rebuild a store whose chunks point directly into `image` instead of
+    /// copied memory. `image` must be page aligned, outlive the store and
+    /// hold `n_chunks * CHUNK_BYTES` bytes. Chunks become private on the
+    /// first mutation (copy-on-write).
+    pub fn import_image(
+        src: S,
+        image: &'static mut [u8],
+        n_chunks: usize,
+        slots: usize,
+        len: usize,
+    ) -> Result<Self, Error> {
+        let elem = core::mem::size_of::<T>();
+        let per = slots.checked_mul(elem).ok_or(Error::Overflow)?;
+
+        if per == 0 || per > CHUNK_BYTES {
+            return Err(Error::Invalid);
+        }
+        if slots != CHUNK_BYTES / elem
+            || n_chunks > Self::chunk_limit()
+            || len > n_chunks * slots
+        {
+            return Err(Error::Invalid);
+        }
+        if image.len() < n_chunks * per
+            || !(image.as_mut_ptr() as usize).is_multiple_of(core::mem::align_of::<T>())
+        {
+            return Err(Error::Invalid);
+        }
+        let base = image.as_ptr() as usize;
+        let span = image.len();
+        let mut v = Self::new(src);
+
+        v.slots = slots;
+        v.len = len;
+        v.image_base = base;
+        v.image_len = span;
+        for c in 0..n_chunks {
+            v.ensure_index(c)?;
+            // Safety: the image is unique for this store and outlives it;
+            // chunk c is CHUNK_BYTES, aligned, and addressed once.
+            let chunk = unsafe {
+                let p = (base as *mut u8).add(c * per) as *mut MaybeUninit<T>;
+                core::slice::from_raw_parts_mut(p, slots)
+            };
+            v.store(c, chunk)?;
+            v.n_chunks += 1;
+        }
+        Ok(v)
+    }
+
+    /// Whether `p` points into the shared image.
+    fn shared(&self, p: usize) -> bool {
+        self.image_len != 0 && p >= self.image_base && p < self.image_base + self.image_len
+    }
+
+    /// Make chunk `c` private if it is shared. Returns false if a copy is
+    /// needed but no chunk is available.
+    fn unshare(&mut self, c: usize) -> bool {
+        let Some(chunk) = self.data(c) else {
+            return false;
+        };
+        let src = chunk.as_ptr();
+
+        if !self.shared(src as usize) {
+            return true;
+        }
+        let Some(raw) = self.src.chunk(CHUNK_BYTES) else {
+            return false;
+        };
+        let dst = raw.as_ptr() as *mut MaybeUninit<T>;
+
+        // Safety: src and dst are full aligned chunks of `slots` elements
+        // in disjoint storage; dst comes uniquely from the source.
+        unsafe {
+            core::ptr::copy_nonoverlapping(src, dst, self.slots);
+            let slice = core::slice::from_raw_parts_mut(dst, self.slots);
+
+            if self.store(c, slice).is_err() {
+                self.src.free(raw, CHUNK_BYTES);
+                return false;
+            }
+        }
+        true
+    }
+
     /// Grow by one chunk from the source.
     pub fn grow(&mut self) -> Result<(), Error> {
         if self.n_chunks >= Self::chunk_limit() {
@@ -328,6 +466,9 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
     }
 
     fn data_mut(&mut self, c: usize) -> Option<&mut [MaybeUninit<T>]> {
+        if !self.unshare(c) {
+            return None;
+        }
         if c < INLINE {
             return self.inline.get_mut(c)?.as_deref_mut();
         }
@@ -389,6 +530,9 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize> Drop
             let Some(chunk) = self.data(c) else {
                 continue;
             };
+            if self.shared(chunk.as_ptr() as usize) {
+                continue; // owned by the image, not by this store
+            }
             let bytes = chunk.len() * core::mem::size_of::<T>();
             let p = chunk.as_ptr() as *mut T;
             if let Some(p) = NonNull::new(p.cast()) {
