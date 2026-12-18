@@ -39,6 +39,7 @@ extern s64 rustfs_ns_unlink(u64 parent, const u8 *name, size_t len, bool dir);
 extern s64 rustfs_ns_rename(u64 op, const u8 *on, size_t ol, u64 np, const u8 *nn, size_t nl);
 extern s64 rustfs_ns_stat(u64 ino, u32 *kind, u32 *nlink, u64 *size, u32 *mode);
 extern s64 rustfs_ns_set_mode(u64 ino, u32 mode);
+extern s64 rustfs_ns_link(u64 parent, const u8 *name, size_t len, u64 ino);
 extern s64 rustfs_ns_set_size(u64 ino, u64 size);
 extern s64 rustfs_ns_open(u64 ino);
 extern s64 rustfs_ns_close(u64 ino);
@@ -652,6 +653,22 @@ static int rustfs_unlink(struct inode *dir, struct dentry *dentry)
 	return 0;
 }
 
+static int rustfs_link(struct dentry *old_dentry, struct inode *dir,
+		       struct dentry *dentry)
+{
+	struct inode *inode = d_inode(old_dentry);
+	s64 err;
+
+	err = rustfs_ns_link(dir->i_ino, (const u8 *)dentry->d_name.name,
+			     dentry->d_name.len, inode->i_ino);
+	if (err)
+		return (int)err;
+	inc_nlink(inode);
+	ihold(inode);
+	d_instantiate(dentry, inode);
+	return 0;
+}
+
 static int rustfs_rename(struct mnt_idmap *idmap, struct inode *old_dir,
 			 struct dentry *old_dentry, struct inode *new_dir,
 			 struct dentry *new_dentry, unsigned int flags)
@@ -779,6 +796,7 @@ static const struct inode_operations rustfs_dir_inode_operations = {
 	.lookup = rustfs_lookup,
 	.create = rustfs_create,
 	.mkdir = rustfs_mkdir,
+	.link = rustfs_link,
 	.unlink = rustfs_unlink,
 	.rmdir = rustfs_rmdir,
 	.rename = rustfs_rename,

@@ -168,6 +168,14 @@ run_mode() {
 		os.close(fd)
 	PY
 	[ "$("$MNT/y")" = create-ok ] || fail "$label exec y"
+	# Hard links: cargo hard-links build artifacts and falls back to
+	# copying files when link() is unsupported.
+	stamp "== $label: hard link =="
+	printf 'linked\n' > "$MNT/l1" || fail "$label write l1"
+	ln "$MNT/l1" "$MNT/l2" || fail "$label ln"
+	[ "$(stat -c %h "$MNT/l1")" = 2 ] || fail "$label link count"
+	[ "$(cat "$MNT/l2")" = linked ] || fail "$label link read"
+	rm "$MNT/l1" || fail "$label unlink l1"
 	# Drop dentries and inodes: names and inode metadata must come back from
 	# the Rust namespace, not from the VFS cache.
 	stamp "== $label: drop caches =="
@@ -175,6 +183,9 @@ run_mode() {
 	[ "$(cat "$MNT/a")" = "keep-a" ] || fail "$label a after drop"
 	[ "$(cat "$MNT/sub/g")" = nested ] || fail "$label nested after drop"
 	[ "$("$MNT/x")" = exec-ok ] || fail "$label exec mode after drop"
+	[ "$(stat -c %h "$MNT/l2")" = 1 ] || fail "$label link count after drop"
+	[ "$(cat "$MNT/l2")" = linked ] || fail "$label link after drop"
+	rm "$MNT/l2" || fail "$label unlink l2"
 	cmp /tmp/wm-expected "$MNT/wm" || fail "$label mmap file after drop"
 	rm -f /tmp/wm-expected
 	stamp "== $label: big file =="

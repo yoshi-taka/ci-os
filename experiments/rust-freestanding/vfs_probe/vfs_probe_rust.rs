@@ -673,6 +673,16 @@ pub extern "C" fn rustfs_ns_set_mode(ino: u64, mode: u32) -> i64 {
 }
 
 #[no_mangle]
+pub extern "C" fn rustfs_ns_link(parent: u64, name: *const u8, len: usize, ino: u64) -> i64 {
+    let _g = Guard::new();
+    let Some(ns) = ns() else { return -5 };
+    match ns.link(ino, parent, unsafe { name_at(name, len) }) {
+        Ok(()) => 0,
+        Err(e) => errno(e),
+    }
+}
+
+#[no_mangle]
 pub extern "C" fn rustfs_ns_set_size(ino: u64, size: u64) -> i64 {
     let _g = Guard::new();
     let Some(ns) = ns() else { return -5 };
