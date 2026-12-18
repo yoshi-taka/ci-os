@@ -249,7 +249,8 @@ static ssize_t rustfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	}
 	/* mmap readers must not see a page cached before this write. */
 	if (done && !mapping_empty(inode->i_mapping))
-		truncate_inode_pages_range(inode->i_mapping, start, pos - 1);
+		invalidate_mapping_pages(inode->i_mapping, start >> PAGE_SHIFT,
+					 (pos - 1) >> PAGE_SHIFT);
 	iocb->ki_pos = pos;
 	return done ? done : ret;
 }
