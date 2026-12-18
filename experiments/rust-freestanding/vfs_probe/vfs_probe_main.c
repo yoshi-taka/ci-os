@@ -61,6 +61,7 @@ extern s64 rustfs_ns_readdir(u64 ino, void *ctx, rustfs_emit_fn emit);
 
 static const struct inode_operations rustfs_dir_inode_operations;
 static const struct inode_operations rustfs_file_inode_operations;
+static const struct inode_operations rustfs_symlink_inode_operations;
 static const struct file_operations rustfs_file_operations;
 static const struct file_operations rustfs_dir_operations;
 static const struct super_operations rustfs_super_operations;
