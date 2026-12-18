@@ -210,10 +210,19 @@ static int rustfs_flush_range(struct inode *inode, loff_t start, loff_t end)
 
 	if (!rustfs_range_needs_writeback(inode, start, end))
 		return 0;
-	pr_info_ratelimited("rustfs: flush ino=%lu %lld-%lld nrpages=%lu flags=%x\n",
+	pr_info_ratelimited("rustfs: flush ino=%lu %lld-%lld nrpages=%lu flags=%x aops=%px wp=%px ours=%px dirty_tag=%d wb_tag=%d\n",
 			    inode->i_ino, start, end, inode->i_mapping->nrpages,
-			    current->flags);
+			    current->flags, inode->i_mapping->a_ops,
+			    inode->i_mapping->a_ops ?
+				inode->i_mapping->a_ops->writepages : NULL,
+			    rustfs_writepages,
+			    mapping_tagged(inode->i_mapping, PAGECACHE_TAG_DIRTY),
+			    mapping_tagged(inode->i_mapping, PAGECACHE_TAG_WRITEBACK));
 	err = filemap_write_and_wait_range(inode->i_mapping, start, end);
+	pr_info_ratelimited("rustfs: flush done ino=%lu err=%d dirty_tag=%d wb_tag=%d\n",
+			    inode->i_ino, err,
+			    mapping_tagged(inode->i_mapping, PAGECACHE_TAG_DIRTY),
+			    mapping_tagged(inode->i_mapping, PAGECACHE_TAG_WRITEBACK));
 	/* A writeback error can arrive as a positive errno; callers return
 	 * this value from read()/write(), where positive means "bytes". */
 	return err > 0 ? -err : err;
@@ -453,10 +462,15 @@ static int rustfs_writepages(struct address_space *mapping,
 static bool rustfs_dirty_folio(struct address_space *mapping,
 			       struct folio *folio)
 {
-	pr_info_ratelimited("rustfs: dirty ino=%lu idx=%lu\n",
+	bool was_dirty = folio_test_dirty(folio);
+	bool ret = filemap_dirty_folio(mapping, folio);
+
+	pr_info_ratelimited("rustfs: dirty ino=%lu idx=%lu was=%d ret=%d now=%d tag=%d\n",
 			    mapping->host ? mapping->host->i_ino : 0,
-			    folio->index);
-	return filemap_dirty_folio(mapping, folio);
+			    folio->index, was_dirty, ret,
+			    folio_test_dirty(folio),
+			    mapping_tagged(mapping, PAGECACHE_TAG_DIRTY));
+	return ret;
 }
 
 static const struct address_space_operations rustfs_aops = {
