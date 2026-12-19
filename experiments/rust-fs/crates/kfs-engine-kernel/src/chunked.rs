@@ -535,6 +535,9 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
         let c = self.n_chunks;
         self.ensure_index(c)?;
         let raw = self.src.chunk(CHUNK_BYTES).ok_or(Error::NoMem)?;
+        // Zero once: struct padding then stays initialized, so raw image
+        // copies never read uninitialized bytes.
+        unsafe { core::ptr::write_bytes(raw.as_ptr(), 0, CHUNK_BYTES) };
         if !(raw.as_ptr() as usize).is_multiple_of(core::mem::align_of::<T>()) {
             return Err(Error::Invalid);
         }
