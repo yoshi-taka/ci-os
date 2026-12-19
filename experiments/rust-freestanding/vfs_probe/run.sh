@@ -289,25 +289,9 @@ with open(sys.argv[2], "wb") as f:
     f.write(b"mm-base\n" + b"m" * (65536 - 8))
 PY
 tar -cf "$BTAR" -C "$BSRC" . || fail "checkpoint tar"
-tar -tvf "$BTAR" > /tmp/rustfs-build-tar.txt 2>&1 || true
+BIGSUM=$(sha256sum "$BSRC/big" | cut -d' ' -f1)
+MMSUM=$(sha256sum "$BSRC/mm" | cut -d' ' -f1)
 mount -t rustfs -o build="$BTAR" "$CKBACK" "$MNT" || fail "checkpoint mount1"
-if stop_here cp1mount; then
-	exit 0
-fi
-BIGSUM=$(sha256sum "$MNT/big" | cut -d" " -f1)
-if stop_here cp1big; then exit 0; fi
-MMSUM=$(sha256sum "$MNT/mm" | cut -d' ' -f1)
-if stop_here cp1mm; then exit 0; fi
-[ "$(cat "$MNT/s")" = "hello checkpoint" ] || {
-	echo "debug s=[$(readlink "$MNT/s" 2>&1)] f=[$(cat "$MNT/d/e/f" 2>&1)]"
-	python3 -c 'import os,sys; print("repr", repr(os.readlink(sys.argv[1])))' "$MNT/s" 2>&1 || true
-	cat /tmp/rustfs-build-tar.txt
-	stat -c '%F %s %a %n' "$MNT/s" "$MNT/d/e/f" 2>&1
-	fail "checkpoint pre-read"
-}
-if stop_here cp1read; then
-	exit 0
-fi
 umount "$MNT" || fail "checkpoint umount1"
 rm -rf "$BSRC" "$BTAR"
 if stop_here cp1; then
@@ -319,6 +303,8 @@ fi
 stamp "== checkpoint: mount 2 (clone, private changes) =="
 CKHASH=$(sha256sum "$CIMG" | cut -d' ' -f1)
 mount -t rustfs "$CKBACK" "$MNT" || fail "checkpoint mount2"
+[ "$(sha256sum "$MNT/big" | cut -d' ' -f1)" = "$BIGSUM" ] || fail "checkpoint restored big"
+[ "$(sha256sum "$MNT/mm" | cut -d' ' -f1)" = "$MMSUM" ] || fail "checkpoint restored mm"
 [ "$(cat "$MNT/d/e/f")" = "hello checkpoint" ] || fail "checkpoint restored content"
 [ "$(cat "$MNT/s")" = "hello checkpoint" ] || fail "checkpoint restored symlink"
 [ "$(stat -c %a "$MNT/g")" = 640 ] || fail "checkpoint restored mode"
@@ -492,11 +478,11 @@ import sys
 with open(sys.argv[1], "wb") as f:
     f.write(bytes(range(256)) * 256)	# 64 KiB
 PY
+KEEPSUM=$(sha256sum "$DSRC/keep" | cut -d' ' -f1)
 mount -t rustfs -o build_dir="$DSRC" "$SMBACK" "$MNT" || fail "small mount1"
-KEEPSUM=$(sha256sum "$MNT/keep" | cut -d' ' -f1)
-[ -n "$KEEPSUM" ] || fail "small keep missing"
 umount "$MNT" || fail "small umount1"
 mount -t rustfs "$SMBACK" "$MNT" || fail "small clone mount"
+[ "$(sha256sum "$MNT/keep" | cut -d' ' -f1)" = "$KEEPSUM" ] || fail "small restored keep"
 # Fill the private backing (how far it gets is not the point).
 dd if=/dev/zero of="$MNT/fill" bs=64k count=64 status=none 2> /dev/null || true
 if python3 - "$MNT/keep" <<'PY'
