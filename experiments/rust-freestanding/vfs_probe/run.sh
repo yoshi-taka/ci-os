@@ -304,6 +304,14 @@ for i in $(seq 0 $((CLONES - 1))); do
 	mkdir -p "$CMNT/$i"
 	mount -t rustfs "$CKBACK" "$CMNT/$i" || fail "clone mount $i"
 done
+# The context table is fixed: one past it must fail the mount, not crash.
+if [ "$CLONES" -ge 64 ]; then
+	mkdir -p "$CMNT/overflow"
+	if mount -t rustfs "$CKBACK" "$CMNT/overflow" 2> /dev/null; then
+		umount "$CMNT/overflow"
+		fail "ctx overflow mount succeeded"
+	fi
+fi
 priv_bytes() { stat -c %s "$CKBACK".priv.* 2>/dev/null | awk '{s += $1} END {print s + 0}'; }
 [ "$(priv_bytes)" = 0 ] || fail "clone mount wrote private data"
 
