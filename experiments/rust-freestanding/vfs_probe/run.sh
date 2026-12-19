@@ -273,7 +273,11 @@ tar -cf "$BTAR" -C "$BSRC" . || fail "checkpoint tar"
 mount -t rustfs -o build="$BTAR" "$CKBACK" "$MNT" || fail "checkpoint mount1"
 BIGSUM=$(sha256sum "$MNT/big" | cut -d' ' -f1)
 MMSUM=$(sha256sum "$MNT/mm" | cut -d' ' -f1)
-[ "$(cat "$MNT/s")" = "hello checkpoint" ] || fail "checkpoint pre-read"
+[ "$(cat "$MNT/s")" = "hello checkpoint" ] || {
+	echo "debug s=[$(readlink "$MNT/s" 2>&1)] f=[$(cat "$MNT/d/e/f" 2>&1)]"
+	stat -c '%F %s %a %n' "$MNT/s" "$MNT/d/e/f" 2>&1
+	fail "checkpoint pre-read"
+}
 umount "$MNT" || fail "checkpoint umount1"
 rm -rf "$BSRC" "$BTAR"
 [ -s "$CIMG" ] || fail "checkpoint file not written"
