@@ -35,7 +35,7 @@ $(obj)/vfs_probe_rust.o: $(src)/vfs_probe_rust.rs FORCE
 quiet_cmd_panic_stubs = GEN     $@
       cmd_panic_stubs = { \
 	echo "/* generated from vfs_probe_rust.o: core panic stubs */"; \
-	echo "#include <linux/bug.h>"; \
+	echo "\#include <linux/bug.h>"; \
 	$(NM) $(obj)/vfs_probe_rust.o | awk '/ U _RN/ && /4core/ {print "void " $$2 "(void) { BUG(); }"}'; \
 } > $@
 
