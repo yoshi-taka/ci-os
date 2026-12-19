@@ -32,6 +32,12 @@ on:
       seed:
         description: "seed for random order"
         default: "1"
+      oss_repo:
+        description: "clone this OSS repo instead of generating a tree"
+        default: ""
+      agent_mode:
+        description: "agent workload: rewrite or build"
+        default: "rewrite"
 
 permissions:
   contents: read
@@ -69,6 +75,8 @@ jobs:
             ORDER="${{ github.event.inputs.order || 'fixed' }}" \
             REPEAT="${{ github.event.inputs.repeat || '1' }}" \
             SEED="${{ github.event.inputs.seed || '1' }}" \
+            OSS_REPO="${{ github.event.inputs.oss_repo || '' }}" \
+            AGENT_MODE="${{ github.event.inputs.agent_mode || 'rewrite' }}" \
             RUSTFS_KO="$PWD/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" \
             bash experiments/bench/clone_matrix.sh "clone-matrix"
           sudo chown -R "$(id -u):$(id -g)" "clone-matrix" || true

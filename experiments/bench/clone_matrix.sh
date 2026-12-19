@@ -34,6 +34,21 @@ tree_bytes() { du -sb "$1" | cut -f1; }
 prepare_src() {
 	local n=$1
 
+	if [ -n "${OSS_REPO:-}" ]; then
+		# Real OSS repository instead of a generated tree.
+		SRC=$WORK/oss-src
+		if [ -f "$WORK/oss-src.done" ]; then
+			return 0
+		fi
+		echo "preparing OSS repo $OSS_REPO" >&2
+		rm -rf "$SRC"
+		git clone --depth 1 "$OSS_REPO" "$SRC" || return 1
+		git -C "$SRC" rev-parse HEAD > "$WORK/oss-src.commit"
+		# Fetch dependencies once into the shared CARGO_HOME.
+		( cd "$SRC" && cargo fetch -q ) || true
+		touch "$WORK/oss-src.done"
+		return 0
+	fi
 	SRC=$WORK/src-$n
 	if [ -f "$WORK/src-$n.done" ]; then
 		return 0
@@ -132,7 +147,23 @@ reflink_ok() {
 	return 1
 }
 
+agent_build() { # root seed
+	local d=$1 seed=$2 f
+	cd "$d" || return 1
+	# explore
+	rg -q "fn " crates > /dev/null 2>&1 || true
+	# edit one source file
+	f=$(find crates -name '*.rs' | LC_ALL=C sort | head -1)
+	[ -n "$f" ] && printf '\n// agent %s\n' "$seed" >> "$f"
+	# build
+	CARGO_NET_OFFLINE=true cargo build --quiet
+}
+
 agent() { # root pct pattern seed
+	if [ "${AGENT_MODE:-rewrite}" = build ]; then
+		agent_build "$1" "$4"
+		return
+	fi
 	python3 - "$1" "$2" "$3" "$4" <<'PY'
 import os, random, sys
 root, pct, pattern, seed = sys.argv[1], int(sys.argv[2]), sys.argv[3], int(sys.argv[4])

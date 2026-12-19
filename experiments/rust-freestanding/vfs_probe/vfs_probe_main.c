@@ -10,6 +10,7 @@
 // data path). A checkpoint image is shared by every clone mount through a
 // module-wide refcount; clone writes go to a per-mount private backing file.
 #include <linux/cred.h>
+#include <linux/atomic.h>
 #include <linux/dcache.h>
 #include <linux/fs.h>
 #include <linux/fs_context.h>
@@ -135,17 +136,35 @@ void kfs_trace(u32 step, u64 a, u64 b)
 
 /* Serializes the Rust engine/store; see the Guard in vfs_probe_rust.rs. */
 static DEFINE_MUTEX(rustfs_engine_lock);
+/* Time spent waiting for that lock, recorded only on the contended path so
+ * the uncontended fast path stays a single trylock. */
+static atomic64_t rustfs_lock_wait_ns = ATOMIC64_INIT(0);
+static atomic_t rustfs_lock_contended = ATOMIC_INIT(0);
 /* Protects the shared image refcount and the ctx -> mount table. */
 static DEFINE_MUTEX(rustfs_global_lock);
 
 void kfs_lock(void)
 {
+	u64 t0;
+
+	if (likely(mutex_trylock(&rustfs_engine_lock)))
+		return;
+	atomic_inc(&rustfs_lock_contended);
+	t0 = ktime_get_ns();
 	mutex_lock(&rustfs_engine_lock);
+	atomic64_add(ktime_get_ns() - t0, &rustfs_lock_wait_ns);
 }
 
 void kfs_unlock(void)
 {
 	mutex_unlock(&rustfs_engine_lock);
+}
+
+static void rustfs_report_lock(void)
+{
+	pr_info("rustfs: lock contended=%d wait_ns=%lld\n",
+		atomic_read(&rustfs_lock_contended),
+		(long long)atomic64_read(&rustfs_lock_wait_ns));
 }
 
 /* Remove-path attribution (one run at 1M showed 158 s of kernel CPU). */
@@ -1227,6 +1246,7 @@ static void rustfs_put_super(struct super_block *sb)
 	mutex_lock(&rustfs_global_lock);
 	rustfs_mounts[m->ctx] = NULL;
 	mutex_unlock(&rustfs_global_lock);
+	rustfs_report_lock();
 	rustfs_remove_private(m);
 	if (m->base) {
 		filp_close(m->base, NULL);
@@ -1424,6 +1444,7 @@ static void __exit rustfs_probe_exit(void)
 	unregister_filesystem(&rustfs_fs_type);
 	rustfs_stats();
 	rustfs_exit();
+	rustfs_report_lock();
 	mutex_lock(&rustfs_global_lock);
 	if (rustfs_image) {
 		vfree(rustfs_image);
