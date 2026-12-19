@@ -21,6 +21,7 @@ PCTS=${PCTS:-"0 10"}
 PATTERNS=${PATTERNS:-"concentrated random"}
 METHODS=${METHODS:-"rustfs ext4-copy erofs-overlay reflink"}
 RUSTFS_KO=${RUSTFS_KO:-$ROOT/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko}
+EXT4_SIZE=${EXT4_SIZE:-32G}
 
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
 mkdir -p "$OUT" "$WORK"
@@ -106,7 +107,7 @@ prepare_ext4() {
 	fi
 	echo "preparing ext4 image for $n files" >&2
 	rm -f "$EXT4IMG"
-	truncate -s 8G "$EXT4IMG"
+	truncate -s "$EXT4_SIZE" "$EXT4IMG"
 	mkfs.ext4 -q -F "$EXT4IMG" || return 1
 }
 
@@ -223,6 +224,12 @@ if [ "${1:-}" = "--one" ]; then
 
 	rm -rf "$VICTIM"
 	mkdir -p "$VICTIM"
+	# A previous failed configuration may have left mounts behind.
+	umount "$MNT" 2> /dev/null || true
+	for d in "$VICTIM"/ovl/*; do
+		[ -d "$d" ] && umount "$d" 2> /dev/null || true
+	done
+	rmmod rustfs_probe 2> /dev/null || true
 	io0=$(io_snapshot)
 	setup0=$(now)
 	setup1=$(now)
