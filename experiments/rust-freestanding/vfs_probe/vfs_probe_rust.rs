@@ -1006,15 +1006,33 @@ fn put64(dst: &mut [u8], off: usize, v: u64) {
     let b = v.to_le_bytes();
     let mut i = 0;
     while i < 8 {
-        dst[off + i] = b[i];
+        match dst.get_mut(off + i) {
+            Some(s) => *s = b[i],
+            None => return,
+        }
         i += 1;
     }
 }
 
 fn get64(src: &[u8], off: usize) -> u64 {
     let mut b = [0u8; 8];
-    b.copy_from_slice(&src[off..off + 8]);
+    let mut i = 0;
+    while i < 8 {
+        b[i] = match src.get(off + i) {
+            Some(v) => *v,
+            None => return 0,
+        };
+        i += 1;
+    }
     u64::from_le_bytes(b)
+}
+
+/// Remaining bytes from off, or an empty slice (no panic path).
+fn tail(dst: &mut [u8], off: usize) -> &mut [u8] {
+    match dst.get_mut(off..) {
+        Some(s) => s,
+        None => &mut [],
+    }
 }
 
 fn arena_image_len(a: &SharedExtents) -> usize {
@@ -1050,19 +1068,19 @@ pub extern "C" fn rustfs_checkpoint(dst: *mut u8, cap: usize) -> isize {
     let scalars = off;
     off += 16;
 
-    if files.image_write(&mut out[off..]) != flen {
+    if files.image_write(tail(out, off)) != flen {
         return -5;
     }
     let foff = off;
     off += flen;
 
-    if ff.image_write(&mut out[off..]) != qlen {
+    if ff.image_write(tail(out, off)) != qlen {
         return -5;
     }
     let qoff = off;
     off += qlen;
 
-    if a.mem.image_write(&mut out[off..]) != a.mem.image_len() {
+    if a.mem.image_write(tail(out, off)) != a.mem.image_len() {
         return -5;
     }
     let mut p = off + a.mem.image_len();

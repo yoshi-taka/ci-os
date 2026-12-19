@@ -393,7 +393,14 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
     pub fn image_span(raw: &[u8]) -> Result<usize, Error> {
         fn word(raw: &[u8], i: usize) -> u64 {
             let mut b = [0u8; 8];
-            b.copy_from_slice(&raw[i * 8..i * 8 + 8]);
+            let mut j = 0;
+            while j < 8 {
+                b[j] = match raw.get(i * 8 + j) {
+                    Some(v) => *v,
+                    None => return 0,
+                };
+                j += 1;
+            }
             u64::from_le_bytes(b)
         }
         if raw.len() < 24 {
@@ -424,7 +431,14 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
     {
         fn word(raw: &[u8], i: usize) -> u64 {
             let mut b = [0u8; 8];
-            b.copy_from_slice(&raw[i * 8..i * 8 + 8]);
+            let mut j = 0;
+            while j < 8 {
+                b[j] = match raw.get(i * 8 + j) {
+                    Some(v) => *v,
+                    None => return 0,
+                };
+                j += 1;
+            }
             u64::from_le_bytes(b)
         }
         if raw.len() < off + 24 {
