@@ -1,0 +1,63 @@
+name: cache-restore
+
+# Restore a prepared cache tree with each candidate method and compare the
+# lifecycle costs (mount, first access, scan, update, memory, I/O).
+on:
+  workflow_dispatch:
+    inputs:
+      n_files:
+        description: "files in the prepared tree"
+        default: "10000"
+      mem_limit:
+        description: "cgroup memory limit per method"
+        default: "4G"
+      methods:
+        description: "methods (space separated)"
+        default: "ext4-tar ext4-zstd erofs erofs-overlay rustfs-checkpoint"
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    name: cache-restore-x86_64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+
+      - name: install headers and tools
+        run: |
+          sudo timeout 300 apt-get update -qq || true
+          sudo timeout 300 apt-get install -y -qq build-essential time git python3 zstd erofs-utils || true
+          sudo timeout 300 apt-get install -y -qq "linux-headers-$(uname -r)" || true
+
+      - name: build
+        run: make -C experiments/rust-freestanding/vfs_probe
+
+      - name: run cache restore comparison
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            N_FILES="${{ github.event.inputs.n_files || '10000' }}" \
+            MEM_LIMIT="${{ github.event.inputs.mem_limit || '4G' }}" \
+            METHODS="${{ github.event.inputs.methods || 'ext4-tar ext4-zstd erofs erofs-overlay rustfs-checkpoint' }}" \
+            RUSTFS_KO="$PWD/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" \
+            bash experiments/bench/cache_restore.sh "cache-restore"
+          sudo chown -R "$(id -u):$(id -g)" "cache-restore" || true
+
+      - name: kernel log
+        if: always()
+        run: sudo sh -c 'dmesg > cache-restore/dmesg-runner.txt' || true
+
+      - name: upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cache-restore
+          path: cache-restore/
+          retention-days: 30
+          if-no-files-found: warn

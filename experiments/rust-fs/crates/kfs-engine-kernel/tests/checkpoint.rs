@@ -35,12 +35,15 @@ fn ns() -> Ns {
     Ns::new(Src).unwrap()
 }
 
-/// Leaked, page-friendly image buffer (8-byte aligned is enough for every T).
-fn image(len: usize) -> &'static mut [u8] {
-    let words = len.div_ceil(8);
-    let boxed = vec![0u64; words].into_boxed_slice();
-    let p = Box::leak(boxed).as_mut_ptr();
-    unsafe { core::slice::from_raw_parts_mut(p as *mut u8, words * 8) }
+const IMG_MAX: usize = 1 << 16;
+static mut IMG_A: [u64; IMG_MAX / 8] = [0; IMG_MAX / 8];
+static mut IMG_B: [u64; IMG_MAX / 8] = [0; IMG_MAX / 8];
+
+/// Image buffer (8-byte aligned is enough for every T). Each static is
+/// handed out once so the mutable slices never alias.
+fn image(which: *mut u64, len: usize) -> &'static mut [u8] {
+    assert!(len <= IMG_MAX);
+    unsafe { core::slice::from_raw_parts_mut(which as *mut u8, len) }
 }
 
 #[test]
@@ -58,7 +61,7 @@ fn namespace_image_round_trip() {
 
     let len = a.image_len();
     assert!(len > 0);
-    let img = image(len);
+    let img = image(core::ptr::addr_of_mut!(IMG_A) as *mut u64, len);
     assert_eq!(a.image_write(img), len);
     drop(a);
 
@@ -92,7 +95,7 @@ fn namespace_image_round_trip() {
 
     // A truncated image is rejected, not partially applied.
     let mut c = ns();
-    let mut short: &'static mut [u8] = image(len - 8);
+    let mut short: &'static mut [u8] = image(core::ptr::addr_of_mut!(IMG_B) as *mut u64, len - 8);
     short[..len - 8].copy_from_slice(&saved[..len - 8]);
     assert!(c.image_read(&mut short).is_err());
 }

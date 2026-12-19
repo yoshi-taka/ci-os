@@ -160,13 +160,13 @@ static void rustfs_save_checkpoint(void)
 {
 	struct file *f;
 	loff_t pos = 0;
-	isize need;
+	ssize_t need;
 	u8 *buf;
 
 	if (!rustfs_ckpt)
 		return;
 	need = rustfs_checkpoint(NULL, 0);
-	if (need <= 0 || need > (isize)RUSTFS_CHECKPOINT_MAX)
+	if (need <= 0 || need > (ssize_t)RUSTFS_CHECKPOINT_MAX)
 		return;
 	buf = vmalloc(need);
 	if (!buf)
