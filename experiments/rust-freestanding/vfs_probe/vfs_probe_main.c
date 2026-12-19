@@ -498,7 +498,7 @@ static inline bool rustfs_has_handle(struct inode *inode)
 /* i_private holds aux = handle + 1, so handle 0 is a valid file. */
 static inline u32 rustfs_handle(struct inode *inode)
 {
-	return rustfs_handle(inode) - 1;
+	return (u32)(unsigned long)inode->i_private - 1;
 }
 
 /* ---------------- file data path ---------------- */
