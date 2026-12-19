@@ -7,8 +7,17 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 OUT="${1:-$HERE/vfs-probe-results}"
 MNT="${MNT:-/tmp/rustfs-mnt}"
 RIMG=/tmp/rustfs-backing.img
+SECTIONS=${SECTIONS:-all}
 
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
+
+section() {
+	[ "$SECTIONS" = all ] && return 0
+	case " $SECTIONS " in
+	*" $1 "*) return 0 ;;
+	esac
+	return 1
+}
 dmesg -c > /dev/null 2>&1 || true
 mkdir -p "$OUT" "$MNT"
 
@@ -234,6 +243,7 @@ run_mode() {
 	rm -f "$RIMG"
 }
 
+if section modes; then
 for mode in ${MODES:-direct lru4 lru16}; do
 	case $mode in
 	direct) run_mode direct rustfs_mem_blocks=0 ;;
@@ -242,9 +252,11 @@ for mode in ${MODES:-direct lru4 lru16}; do
 	*) fail "unknown mode $mode" ;;
 	esac
 done
+fi
 
 # Checkpoint: mount 1 creates and saves. Later mounts are clones: they see the
 # saved state, may change it privately, and never write the base back.
+if section checkpoint || section clone; then
 stamp "== checkpoint: mount 1 (create) =="
 CIMG=/tmp/rustfs-ckpt.img
 CKBACK=/tmp/rustfs-ckpt-backing.img
@@ -307,6 +319,7 @@ mount -t rustfs "$CKBACK" "$MNT" || fail "checkpoint mount3"
 umount "$MNT" || fail "checkpoint umount3"
 
 # ---- simultaneous clone mounts on one base image ----
+if section clone; then
 CLONES=${CLONES:-4}
 [ "$CLONES" -ge 4 ] || fail "CLONES must be >= 4"
 CKBACKSUM=$(sha256sum "$CKBACK" | cut -d' ' -f1)
@@ -424,11 +437,14 @@ fi
 [ "$(sha256sum "$CIMG" | cut -d' ' -f1)" = "$CKHASH" ] || fail "base image changed"
 [ "$(sha256sum "$CKBACK" | cut -d' ' -f1)" = "$CKBACKSUM" ] || fail "base backing changed"
 rm -rf "$CMNT"
+fi # clone
 rmmod rustfs_probe || fail "checkpoint rmmod"
 rm -f "$CIMG" "$CKBACK"
+fi # checkpoint
 
 # COW allocation failure: with the private backing full, one overwrite must
 # fail and the old base data must still read back unchanged.
+if section cow; then
 stamp "== COW failure: private backing full =="
 SMALL=/tmp/rustfs-small
 umount "$SMALL" 2>/dev/null || true
@@ -466,9 +482,12 @@ fi
 umount "$MNT" || fail "small umount2"
 rmmod rustfs_probe || fail "small rmmod"
 umount "$SMALL" || fail "small tmpfs umount"
+fi # cow
 
+if section modes; then
 ev=$(dmesg | grep -o 'evictions=[0-9]*' | tail -1 | cut -d= -f2)
 [ "${ev:-0}" -gt 0 ] || fail "no cache evictions in LRU mode"
+fi
 cat "$CSV"
 
 dmesg | grep -E "rustfs" | tee "$OUT/dmesg.txt"

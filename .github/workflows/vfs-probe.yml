@@ -7,6 +7,9 @@ on:
       clones:
         description: "simultaneous clone mounts in the isolation test"
         default: "4"
+      sections:
+        description: "modes/checkpoint/clone/cow or all"
+        default: "all"
 
 permissions:
   contents: read
@@ -15,7 +18,7 @@ jobs:
   vfs-probe:
     name: vfs-probe-x86_64
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -33,7 +36,8 @@ jobs:
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" \
             CLONES="${{ github.event.inputs.clones || '4' }}" \
-            timeout -k 10 420 bash experiments/rust-freestanding/vfs_probe/run.sh "vfs-probe-x86_64"
+            SECTIONS="${{ github.event.inputs.sections || 'all' }}" \
+            timeout -k 10 240 bash experiments/rust-freestanding/vfs_probe/run.sh "vfs-probe-x86_64"
           sudo chown -R "$(id -u):$(id -g)" "vfs-probe-x86_64"
 
       - name: kernel log
