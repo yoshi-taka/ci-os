@@ -142,13 +142,15 @@ PY
 			}
 		fi
 		metric image_bytes "$(stat -c %s "$WORK/cache.erofs")"
-		rm -rf "$WORK/upper" "$WORK/ovl" "$WORK/lower"
-		mkdir -p "$WORK/upper/work" "$WORK/ovl" "$WORK/lower"
+		# overlay upper/work need a real filesystem (tmpfs lacks trusted xattrs)
+		UP=${OVL_UPPER:-/var/tmp/cache-upper}
+		rm -rf "$UP" "$WORK/ovl" "$WORK/lower"
+		mkdir -p "$UP/upper" "$UP/work" "$WORK/ovl" "$WORK/lower"
 		modprobe erofs 2> /dev/null || true
 		mount -t erofs -o loop "$WORK/cache.erofs" "$WORK/lower" || exit 1
 		t0=$(now)
 		mount -t overlay overlay \
-			-o "lowerdir=$WORK/lower,upperdir=$WORK/upper,workdir=$WORK/upper/work" \
+			-o "lowerdir=$WORK/lower,upperdir=$UP/upper,workdir=$UP/work" \
 			"$WORK/ovl" || exit 1
 		t1=$(now)
 		metric mount_ready_ms "$(ms "$t0" "$t1")"
