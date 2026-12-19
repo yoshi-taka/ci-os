@@ -1027,7 +1027,7 @@ fn tail(dst: &mut [u8], off: usize) -> &mut [u8] {
 }
 
 fn arena_image_len(a: &SharedExtents) -> usize {
-    a.mem.image_len() + 4 * (MAX_EXTENT_ORDER as usize + 1) + 16
+    a.mem.image_len() + 8 * (MAX_EXTENT_ORDER as usize + 1) + 16
 }
 
 /// Serialize the engine state. With `dst == NULL` returns the required size;
@@ -1157,7 +1157,7 @@ pub extern "C" fn rustfs_restore(src: *const u8, len: usize) -> bool {
     let Ok(amem) = ExtentVec::image_span(slots) else {
         return false;
     };
-    let tail = 4 * (MAX_EXTENT_ORDER as usize + 1) + 16;
+    let tail = 8 * (MAX_EXTENT_ORDER as usize + 1) + 16;
     if amem + tail > al {
         return false;
     }
@@ -1165,8 +1165,8 @@ pub extern "C" fn rustfs_restore(src: *const u8, len: usize) -> bool {
     for (i, v) in free.iter_mut().enumerate() {
         *v = get64(raw, ao + amem + i * 8) as u32;
     }
-    let bump = get64(raw, ao + amem + 4 * free.len()) as usize;
-    let live = get64(raw, ao + amem + 4 * free.len() + 8) as usize;
+    let bump = get64(raw, ao + amem + 8 * free.len()) as usize;
+    let live = get64(raw, ao + amem + 8 * free.len() + 8) as usize;
 
     // Everything below writes through `base`; `raw` is not used again.
     let Some(files) = files() else { return false };
