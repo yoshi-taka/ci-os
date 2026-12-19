@@ -104,6 +104,7 @@ PY
 		rm -f "$WORK/ext4-tar.img"
 		;;
 	ext4-zstd)
+		[ -f "$WORK/cache.tar" ] || tar -cf "$WORK/cache.tar" -C "$SRC" .
 		[ -f "$WORK/cache.tar.zst" ] || zstd -q -T0 -3 "$WORK/cache.tar" -o "$WORK/cache.tar.zst"
 		echo "image_bytes,$(stat -c %s "$WORK/cache.tar.zst")" >> "$rd/result.csv"
 		mount_img "$WORK/ext4-zstd.img" loop || exit 1
@@ -116,8 +117,9 @@ PY
 		command -v mkfs.erofs > /dev/null || { echo "unavailable" > "$rd/result.csv"; exit 2; }
 		[ -f "$WORK/cache.erofs" ] || mkfs.erofs -q "$WORK/cache.erofs" "$SRC"
 		echo "image_bytes,$(stat -c %s "$WORK/cache.erofs")" >> "$rd/result.csv"
-			rm -f "$WORK/erofs.img"
+		rm -f "$WORK/erofs.img"
 		cp "$WORK/cache.erofs" "$WORK/erofs.img"
+		modprobe erofs 2> /dev/null || true
 		t0=$(now)
 		mount -t erofs -o loop "$WORK/erofs.img" "$MNT" || exit 1
 		t1=$(now)
@@ -138,7 +140,8 @@ PY
 		[ -f "$WORK/cache.erofs" ] || mkfs.erofs -q "$WORK/cache.erofs" "$SRC"
 		echo "image_bytes,$(stat -c %s "$WORK/cache.erofs")" >> "$rd/result.csv"
 		rm -rf "$WORK/upper" "$WORK/ovl"
-		mkdir -p "$WORK/upper" "$WORK/ovl" "$WORK/erofs-lower"
+		mkdir -p "$WORK/upper/work" "$WORK/ovl" "$WORK/erofs-lower"
+		modprobe erofs 2> /dev/null || true
 		mount -t erofs -o loop "$WORK/cache.erofs" "$WORK/erofs-lower" || exit 1
 			t0=$(now)
 		mount -t overlay overlay -o "lowerdir=$WORK/erofs-lower,upperdir=$WORK/upper,workdir=$WORK/upper/work" "$WORK/ovl" || exit 1
