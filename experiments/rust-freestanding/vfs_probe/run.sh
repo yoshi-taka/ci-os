@@ -8,8 +8,15 @@ OUT="${1:-$HERE/vfs-probe-results}"
 MNT="${MNT:-/tmp/rustfs-mnt}"
 RIMG=/tmp/rustfs-backing.img
 SECTIONS=${SECTIONS:-all}
+STOP_AFTER=${STOP_AFTER:-}
 
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
+
+stop_here() {
+	[ "$STOP_AFTER" = "$1" ] || return 1
+	echo "STOP_AFTER=$1"
+	return 0
+}
 
 section() {
 	[ "$SECTIONS" = all ] && return 0
@@ -295,6 +302,11 @@ MMSUM=$(sha256sum "$MNT/mm" | cut -d' ' -f1)
 }
 umount "$MNT" || fail "checkpoint umount1"
 rm -rf "$BSRC" "$BTAR"
+if stop_here cp1; then
+	rmmod rustfs_probe
+	rm -f "$CIMG" "$CKBACK"
+	exit 0
+fi
 [ -s "$CIMG" ] || fail "checkpoint file not written"
 stamp "== checkpoint: mount 2 (clone, private changes) =="
 CKHASH=$(sha256sum "$CIMG" | cut -d' ' -f1)
@@ -310,6 +322,11 @@ printf 'new\n' > "$MNT/new" || fail "checkpoint create"
 [ ! -e "$MNT/g2" ] || fail "checkpoint private unlink visible"
 umount "$MNT" || fail "checkpoint umount2"
 [ "$(sha256sum "$CIMG" | cut -d' ' -f1)" = "$CKHASH" ] || fail "checkpoint image changed by clone"
+if stop_here cp2; then
+	rmmod rustfs_probe
+	rm -f "$CIMG" "$CKBACK"
+	exit 0
+fi
 stamp "== checkpoint: mount 3 (verify isolation) =="
 mount -t rustfs "$CKBACK" "$MNT" || fail "checkpoint mount3"
 [ "$(cat "$MNT/d/e/f")" = "hello checkpoint" ] || fail "checkpoint base content changed"
@@ -317,6 +334,11 @@ mount -t rustfs "$CKBACK" "$MNT" || fail "checkpoint mount3"
 [ ! -e "$MNT/new" ] || fail "checkpoint clone entry leaked"
 [ "$(stat -c %h "$MNT/g")" = 2 ] || fail "checkpoint nlink changed"
 umount "$MNT" || fail "checkpoint umount3"
+if stop_here cp3; then
+	rmmod rustfs_probe
+	rm -f "$CIMG" "$CKBACK"
+	exit 0
+fi
 
 # ---- simultaneous clone mounts on one base image ----
 if section clone; then
