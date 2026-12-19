@@ -31,6 +31,7 @@
 
 #define RUSTFS_MAX_CTX 64
 #define RUSTFS_CHUNKS_MAX 131072
+#define RUSTFS_NO_HANDLE ((u32)~0U)
 
 extern bool rustfs_ctx_create(u32 id, u64 mem_blocks, bool clone);
 extern void rustfs_ctx_destroy(u32 id);
@@ -118,6 +119,13 @@ u64 kfs_priv_len(u32 ctx);
 ssize_t kfs_priv_read(u32 ctx, u64 off, void *buf, size_t len);
 ssize_t kfs_priv_write(u32 ctx, u64 off, const void *buf, size_t len);
 void kfs_report(u64 reloads, u64 evictions, u64 writeback, u64 written, u64 read);
+void kfs_lock(void);
+void kfs_unlock(void);
+void kfs_report_data(u64 write_calls, u64 write_bytes, u64 read_calls,
+		     u64 read_bytes, u64 data_alloc, u64 extents);
+void kfs_report_extents(u64 files, u64 extents, u64 spilled, u64 arena_used,
+			u64 arena_live, const u64 *hist, u32 n,
+			const u64 *size_hist, u32 sn);
 
 /* Serializes the Rust engine/store; see the Guard in vfs_probe_rust.rs. */
 static DEFINE_MUTEX(rustfs_engine_lock);
