@@ -313,3 +313,49 @@ registry 用 mutex、共有 image 用 mutex に分かれる。
 
 分離前は W=4 build の agent 時間の約 18% が lock 待ちだった。残る共有状態は
 chunk registry と image の寿命だけになる。
+
+## 9. Cache image 生成の高速化（2026-12-19/20）
+
+VFS の file 単位 create/write を避け、既存 checkpoint 形式と engine のまま
+image を作る経路を追加した。
+
+- `mount -o build=<tar>`: tar stream を C が解析し、Rust の namespace /
+  file / data API へ直接流す。ディレクトリ入力は `tar -cf` で渡せる。
+- `mount -o build_dir=<dir>`: 既存ディレクトリを `iterate_dir` で走査し、
+  同じ API へ流す。regular file と directory のみ（symlink/hardlink は tar 経路）。
+- 既存 Rust FS workspace は、従来の checkpoint が namespace と extent を
+  直接直列化する。
+
+10k files の image 生成（各 1 run、cold cache、ms）:
+
+| 経路 | 生成 | checkpoint save | 合計 |
+|---|---|---|---|
+| VFS copy | 1402 | 253 | 1655 |
+| tar ingest | tar 1455 + ingest 68 | 46 | 1569 |
+| dir ingest | 未測定 | | |
+
+ingest 自体は 68 ms で、tar stream の生成が支配的。directory 直読はその
+コストも除けるが、下記の hang のため測定を保留した。EROFS の mkfs は warm
+cache で 221 ms（10k files、43 MB image）で、cold cache では同じ source 読みが
+加わる。
+
+### 未解決: ingest image の clone read hang
+
+`build=`/`build_dir=` で作った checkpoint を clone mount し、ファイルデータを
+読むと、vfs-probe の手順で task が D state のまま戻らない。`stat` は通り、
+`head -c 1` でも再現する。同じ engine 呼び出し列（create → checkpoint →
+restore → read）は userspace harness では正常に読めるため、Rust の
+extent/arena 経路ではなく VFS ブリッジ側に残っている。vfs-probe の
+checkpoint 試験は既知の good な VFS 作成経路へ戻した。clone matrix の
+clone mount は exit=0 だが、agent は read error を握りつぶすため内容の
+正しさは保証しない。再現は `build=` で mount → unmount → clone mount →
+`sha256sum <file>`。
+
+### build 主体 workload のメモリ
+
+ripgrep を clone → 検索 → 編集 → cargo build → 破棄（W=4）の sampled peak
+内訳（MiB）: RustFS anon 512 / file 2819 / kernel 71 / slab 64、OverlayFS
+anon 1343 / file 869 / kernel 56 / slab 39。共有 image はこの repo で
+57 KiB しかなく、差は page cache（private backing の dirty pages）にある。
+1M files の共有 image 164 MiB は vmalloc で cgroup 外なので、評価では
+cgroup peak に加えて別掲する。
