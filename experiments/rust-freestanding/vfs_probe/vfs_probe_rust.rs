@@ -1197,11 +1197,11 @@ pub extern "C" fn rustfs_restore(src: *const u8, len: usize) -> u32 {
     if a.mem.image_read(base, len, ao).is_err() {
         return 11;
     }
-    match ns.image_read(base, len) {
+    // The namespace section is not at offset 0: shift the base to it.
+    let (no, _nl) = one(4);
+    match ns.image_read(unsafe { base.add(no) }, len.saturating_sub(no)) {
         Ok(_) => {}
-        Err(Error::NoMem) => return 16,
-        Err(Error::Overflow) => return 17,
-        Err(_) => return 18,
+        Err(_) => return 12,
     }
     if bump > a.mem.len() {
         return 13;

@@ -286,15 +286,9 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
     /// Restore from an image written by [\`image_write\`]. Stores point into
     /// \`raw\`, which must outlive the namespace.
     pub fn image_read(&mut self, base: *mut u8, span: usize) -> Result<usize> {
-        let a = self.nodes.image_read(base, span, 0).map_err(|_| Error::NoMem)?;
-        let b = self
-            .tables
-            .image_read(base, span, a)
-            .map_err(|_| Error::Overflow)?;
-        let c = self
-            .names
-            .image_read(base, span, a + b)
-            .map_err(|_| Error::NotFound)?;
+        let a = self.nodes.image_read(base, span, 0)?;
+        let b = self.tables.image_read(base, span, a)?;
+        let c = self.names.image_read(base, span, a + b)?;
         Ok(a + b + c)
     }
 
