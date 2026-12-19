@@ -1114,10 +1114,10 @@ pub extern "C" fn rustfs_checkpoint(dst: *mut u8, cap: usize) -> isize {
 
 /// Restore the engine state from an image that must outlive the mount.
 #[no_mangle]
-pub extern "C" fn rustfs_restore(src: *const u8, len: usize) -> bool {
+pub extern "C" fn rustfs_restore(src: *const u8, len: usize) -> u32 {
     let _g = Guard::new();
     if src.is_null() || len < CK_PAYLOAD {
-        return false;
+        return 1;
     }
     let base = src as *mut u8;
     // Safety: [base, base + len) is the caller-owned image; each view is a
@@ -1128,11 +1128,11 @@ pub extern "C" fn rustfs_restore(src: *const u8, len: usize) -> bool {
 
     let head = meta(0, CK_HDR);
     if get64(head, 0) != CK_MAGIC || get64(head, 8) != CK_VERSION {
-        return false;
+        return 2;
     }
     let total = get64(head, 16) as usize;
     if get64(head, 24) as usize != CK_NSEC || total > len {
-        return false;
+        return 3;
     }
     let tags = [CK_SCALARS, CK_FILES, CK_FILE_FREE, CK_ARENA, CK_NAMESPACE];
     let mut sec = [(0usize, 0usize); CK_NSEC];
@@ -1145,11 +1145,11 @@ pub extern "C" fn rustfs_restore(src: *const u8, len: usize) -> bool {
             || o < CK_PAYLOAD
             || o.checked_add(l).map_or(true, |x| x > total)
         {
-            return false;
+            return 4;
         }
         match sec.get_mut(i) {
             Some(s) => *s = (o, l),
-            None => return false,
+            None => return 14,
         }
         i += 1;
     }
@@ -1157,7 +1157,7 @@ pub extern "C" fn rustfs_restore(src: *const u8, len: usize) -> bool {
 
     let (so, sl) = one(0);
     if sl != 16 {
-        return false;
+        return 5;
     }
     let scal = meta(so, 16);
     let next_block = get64(scal, 0);
@@ -1166,14 +1166,14 @@ pub extern "C" fn rustfs_restore(src: *const u8, len: usize) -> bool {
     // Arena tail: the slot image span comes from its own metadata.
     let (ao, al) = one(3);
     if al < 24 {
-        return false;
+        return 6;
     }
     let Ok(amem) = ExtentVec::image_span_meta(meta(ao, 24)) else {
-        return false;
+        return 7;
     };
     let tail = 8 * (MAX_EXTENT_ORDER as usize + 1) + 16;
     if amem + tail > al {
-        return false;
+        return 8;
     }
     let at = meta(ao + amem, tail);
     let mut free = [0u32; MAX_EXTENT_ORDER as usize + 1];
@@ -1183,25 +1183,25 @@ pub extern "C" fn rustfs_restore(src: *const u8, len: usize) -> bool {
     let bump = get64(at, 8 * free.len()) as usize;
     let live = get64(at, 8 * free.len() + 8) as usize;
 
-    let Some(files) = files() else { return false };
-    let Some(ff) = file_free() else { return false };
-    let Some(a) = arena() else { return false };
-    let Some(ns) = ns() else { return false };
+    let Some(files) = files() else { return 15 };
+    let Some(ff) = file_free() else { return 15 };
+    let Some(a) = arena() else { return 15 };
+    let Some(ns) = ns() else { return 15 };
 
     if files.image_read(base, len, one(1).0).is_err() {
-        return false;
+        return 9;
     }
     if ff.image_read(base, len, one(2).0).is_err() {
-        return false;
+        return 10;
     }
     if a.mem.image_read(base, len, ao).is_err() {
-        return false;
+        return 11;
     }
     if ns.image_read(base, len).is_err() {
-        return false;
+        return 12;
     }
     if bump > a.mem.len() {
-        return false;
+        return 13;
     }
     a.free = free;
     a.bump = bump;
@@ -1210,7 +1210,7 @@ pub extern "C" fn rustfs_restore(src: *const u8, len: usize) -> bool {
         NEXT_BLOCK = next_block;
         DATA_NEXT = data_next;
     }
-    true
+    0
 }
 
 #[no_mangle]

@@ -30,7 +30,7 @@ extern u32 rustfs_new_file(void);
 extern void rustfs_drop_file(u32 h, u64 size);
 extern void rustfs_record_file(u32 h, u64 size);
 extern ssize_t rustfs_checkpoint(u8 *dst, size_t cap);
-extern bool rustfs_restore(const u8 *src, size_t len);
+extern u32 rustfs_restore(const u8 *src, size_t len);
 extern ssize_t rustfs_read(u32 h, u8 *buf, size_t n, u64 pos);
 extern ssize_t rustfs_write(u32 h, const u8 *buf, size_t n, u64 pos);
 extern void rustfs_truncate_file(u32 h, u64 size);
@@ -142,10 +142,14 @@ static int rustfs_load_checkpoint(void)
 		goto fail;
 	}
 	rustfs_image_len = size;
-	if (!rustfs_restore(rustfs_image, rustfs_image_len)) {
-		pr_info("rustfs: checkpoint restore failed\n");
-		err = -EINVAL;
-		goto fail;
+	{
+		u32 code = rustfs_restore(rustfs_image, rustfs_image_len);
+
+		if (code) {
+			pr_info("rustfs: checkpoint restore failed: %u\n", code);
+			err = -EINVAL;
+			goto fail;
+		}
 	}
 out:
 	filp_close(f, NULL);
