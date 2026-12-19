@@ -407,16 +407,31 @@ REPEAT=${REPEAT:-1}
 SEED=${SEED:-1}
 
 configs=()
+: > "$OUT/prepare.csv"
 for n in $FILES; do
+	t0=$(now)
 	prepare_src "$n" || exit 1
+	echo "src,$n,$(( ($(now) - t0) / 1000000 )),$(tree_bytes "$SRC")" >> "$OUT/prepare.csv"
 	case " $METHODS " in
-	*rustfs*) prepare_rustfs "$n" || exit 1 ;;
+	*rustfs*)
+		t0=$(now)
+		prepare_rustfs "$n" || exit 1
+		echo "rustfs-image,$n,$(( ($(now) - t0) / 1000000 )),$(stat -c %s "$WORK/rustfs-$n.ckpt")" >> "$OUT/prepare.csv"
+		;;
 	esac
 	case " $METHODS " in
-	*erofs-overlay*) prepare_erofs "$n" || exit 1 ;;
+	*erofs-overlay*)
+		t0=$(now)
+		prepare_erofs "$n" || exit 1
+		echo "erofs-image,$n,$(( ($(now) - t0) / 1000000 )),$(stat -c %s "$WORK/erofs-$n.img")" >> "$OUT/prepare.csv"
+		;;
 	esac
 	case " $METHODS " in
-	*ext4-copy*) prepare_ext4 "$n" || exit 1 ;;
+	*ext4-copy*)
+		t0=$(now)
+		prepare_ext4 "$n" || exit 1
+		echo "ext4-image,$n,$(( ($(now) - t0) / 1000000 )),$(du -sb "$WORK/ext4-$n.img" | cut -f1)" >> "$OUT/prepare.csv"
+		;;
 	esac
 	for m in $METHODS; do
 		for w in $CLONES; do
