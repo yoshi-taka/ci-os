@@ -243,8 +243,8 @@ for mode in ${MODES:-direct lru4 lru16}; do
 	esac
 done
 
-# Checkpoint: mount 1 creates and saves, mount 2 restores, mount 3 sees the
-# updates made after the restore.
+# Checkpoint: mount 1 creates and saves. Later mounts are clones: they see the
+# saved state, may change it privately, and never write the base back.
 stamp "== checkpoint: mount 1 (create) =="
 CIMG=/tmp/rustfs-ckpt.img
 CKBACK=/tmp/rustfs-ckpt-backing.img
@@ -258,10 +258,20 @@ printf 'second\n' > "$MNT/g" || fail "checkpoint write g"
 ln -s d/e/f "$MNT/s" || fail "checkpoint symlink"
 ln "$MNT/g" "$MNT/g2" || fail "checkpoint link"
 chmod 640 "$MNT/g" || fail "checkpoint chmod"
+python3 - "$MNT/big" "$MNT/mm" <<'PY' || fail "checkpoint big"
+import sys
+with open(sys.argv[1], "wb") as f:
+    f.write(bytes(range(256)) * 4096)          # 1 MiB
+with open(sys.argv[2], "wb") as f:
+    f.write(b"mm-base\n" + b"m" * (65536 - 8))
+PY
+BIGSUM=$(sha256sum "$MNT/big" | cut -d' ' -f1)
+MMSUM=$(sha256sum "$MNT/mm" | cut -d' ' -f1)
 [ "$(cat "$MNT/s")" = "hello checkpoint" ] || fail "checkpoint pre-read"
 umount "$MNT" || fail "checkpoint umount1"
 [ -s "$CIMG" ] || fail "checkpoint file not written"
-stamp "== checkpoint: mount 2 (restore) =="
+stamp "== checkpoint: mount 2 (clone, private changes) =="
+CKHASH=$(sha256sum "$CIMG" | cut -d' ' -f1)
 mount -t rustfs "$CKBACK" "$MNT" || fail "checkpoint mount2"
 [ "$(cat "$MNT/d/e/f")" = "hello checkpoint" ] || fail "checkpoint restored content"
 [ "$(cat "$MNT/s")" = "hello checkpoint" ] || fail "checkpoint restored symlink"
@@ -270,14 +280,128 @@ mount -t rustfs "$CKBACK" "$MNT" || fail "checkpoint mount2"
 printf 'updated\n' >> "$MNT/d/e/f" || fail "checkpoint update"
 rm "$MNT/g2" || fail "checkpoint unlink"
 printf 'new\n' > "$MNT/new" || fail "checkpoint create"
+[ "$(cat "$MNT/d/e/f")" = "$(printf 'hello checkpoint\nupdated')" ] || fail "checkpoint private update visible"
+[ ! -e "$MNT/g2" ] || fail "checkpoint private unlink visible"
 umount "$MNT" || fail "checkpoint umount2"
-stamp "== checkpoint: mount 3 (verify) =="
+[ "$(sha256sum "$CIMG" | cut -d' ' -f1)" = "$CKHASH" ] || fail "checkpoint image changed by clone"
+stamp "== checkpoint: mount 3 (verify isolation) =="
 mount -t rustfs "$CKBACK" "$MNT" || fail "checkpoint mount3"
-[ "$(cat "$MNT/d/e/f")" = "$(printf 'hello checkpoint\nupdated')" ] || fail "checkpoint updated content"
-[ ! -e "$MNT/g2" ] || fail "checkpoint deleted entry"
-[ "$(cat "$MNT/new")" = new ] || fail "checkpoint new file"
-[ "$(stat -c %h "$MNT/g")" = 1 ] || fail "checkpoint nlink after unlink"
+[ "$(cat "$MNT/d/e/f")" = "hello checkpoint" ] || fail "checkpoint base content changed"
+[ -e "$MNT/g2" ] || fail "checkpoint base entry deleted"
+[ ! -e "$MNT/new" ] || fail "checkpoint clone entry leaked"
+[ "$(stat -c %h "$MNT/g")" = 2 ] || fail "checkpoint nlink changed"
 umount "$MNT" || fail "checkpoint umount3"
+
+# ---- simultaneous clone mounts on one base image ----
+CLONES=${CLONES:-4}
+[ "$CLONES" -ge 4 ] || fail "CLONES must be >= 4"
+CKBACKSUM=$(sha256sum "$CKBACK" | cut -d' ' -f1)
+stamp "== clone: $CLONES simultaneous mounts =="
+CMNT=/tmp/rustfs-clones
+rm -rf "$CMNT"
+mkdir -p "$CMNT"
+for i in $(seq 0 $((CLONES - 1))); do
+	mkdir -p "$CMNT/$i"
+	mount -t rustfs "$CKBACK" "$CMNT/$i" || fail "clone mount $i"
+done
+priv_bytes() { stat -c %s "$CKBACK".priv.* 2>/dev/null | awk '{s += $1} END {print s + 0}'; }
+[ "$(priv_bytes)" = 0 ] || fail "clone mount wrote private data"
+
+for i in $(seq 0 $((CLONES - 1))); do
+	[ "$(sha256sum "$CMNT/$i/big" | cut -d' ' -f1)" = "$BIGSUM" ] || fail "clone $i big read"
+	[ "$(sha256sum "$CMNT/$i/mm" | cut -d' ' -f1)" = "$MMSUM" ] || fail "clone $i mm read"
+	[ "$(cat "$CMNT/$i/d/e/f")" = "hello checkpoint" ] || fail "clone $i name read"
+done
+
+# A 4 KiB overwrite in one clone copies 4 KiB, not the 1 MiB file.
+before=$(priv_bytes)
+python3 - "$CMNT/0/big" <<'PY' || fail "clone partial overwrite"
+import sys
+with open(sys.argv[1], "r+b") as f:
+    f.seek(512 * 1024)
+    f.write(b"Z" * 4096)
+PY
+after=$(priv_bytes)
+grow=$((after - before))
+[ "$grow" -gt 0 ] || fail "partial overwrite wrote nothing"
+[ "$grow" -le 8192 ] || fail "partial overwrite copied $grow bytes (file is 1 MiB)"
+for i in $(seq 1 $((CLONES - 1))); do
+	[ "$(sha256sum "$CMNT/$i/big" | cut -d' ' -f1)" = "$BIGSUM" ] || fail "clone $i saw clone 0 write"
+done
+python3 - "$CMNT/0/big" <<'PY' || fail "clone partial read"
+import sys
+with open(sys.argv[1], "rb") as f:
+    data = f.read()
+expect = bytes(range(256)) * 4096
+expect = expect[:512 * 1024] + b"Z" * 4096 + expect[512 * 1024 + 4096:]
+assert data == expect, "partial overwrite corrupted neighbours"
+PY
+
+# Per-clone namespace and data isolation.
+for i in $(seq 0 $((CLONES - 1))); do
+	printf 'own-%d\n' "$i" > "$CMNT/$i/own-$i" || fail "clone $i own file"
+done
+for i in $(seq 0 $((CLONES - 1))); do
+	[ "$(cat "$CMNT/$i/own-$i")" = "own-$i" ] || fail "clone $i own read"
+	for j in $(seq 0 $((CLONES - 1))); do
+		[ "$i" = "$j" ] && continue
+		[ ! -e "$CMNT/$j/own-$i" ] || fail "clone $i file leaked into $j"
+	done
+done
+
+# clone 0: unlink, rename, writable mmap.
+rm "$CMNT/0/g2" || fail "clone 0 unlink"
+mv "$CMNT/0/d/e/f" "$CMNT/0/d/e/renamed" || fail "clone 0 rename"
+python3 - "$CMNT/0/mm" <<'PY' || fail "clone 0 mmap write"
+import mmap, os, sys
+fd = os.open(sys.argv[1], os.O_RDWR)
+m = mmap.mmap(fd, 0)
+m[100:110] = b"MMAP0XXXXX"
+m.flush()
+m.close()
+os.close(fd)
+PY
+[ ! -e "$CMNT/0/g2" ] || fail "clone 0 unlink not visible"
+[ -e "$CMNT/0/d/e/renamed" ] || fail "clone 0 rename not visible"
+[ ! -e "$CMNT/0/d/e/f" ] || fail "clone 0 old name still there"
+
+# clone 1: hardlink and append.
+ln "$CMNT/1/g" "$CMNT/1/g3" || fail "clone 1 hardlink"
+printf 'appended-1\n' >> "$CMNT/1/d/e/f" || fail "clone 1 append"
+
+# clone 2: truncate.
+truncate -s 8 "$CMNT/2/mm" || fail "clone 2 truncate"
+
+# Cross-checks: nothing above is visible in the other clones.
+[ -e "$CMNT/1/g2" ] || fail "clone 0 unlink leaked"
+[ -e "$CMNT/2/d/e/f" ] || fail "clone 0 rename leaked"
+[ "$(cat "$CMNT/1/d/e/f")" = "$(printf 'hello checkpoint\nappended-1')" ] || fail "clone 1 append read"
+[ "$(cat "$CMNT/2/d/e/f")" = "hello checkpoint" ] || fail "clone 1 append leaked"
+[ "$(stat -c %h "$CMNT/1/g")" = 3 ] || fail "clone 1 nlink"
+[ "$(stat -c %h "$CMNT/2/g")" = 2 ] || fail "clone 1 hardlink leaked"
+[ "$(stat -c %s "$CMNT/2/mm")" = 8 ] || fail "clone 2 truncate read"
+[ "$(stat -c %s "$CMNT/3/mm")" = 65536 ] || fail "clone 2 truncate leaked"
+[ "$(sha256sum "$CMNT/3/mm" | cut -d' ' -f1)" = "$MMSUM" ] || fail "clone 3 mm changed"
+[ "$(cat "$CMNT/2/d/e/f")" = "hello checkpoint" ] || fail "clone 2 base changed"
+
+# Unmount in a mixed order; the survivors keep working.
+stamp "== clone: unmount half =="
+for i in $(seq 0 2 $((CLONES - 1))); do
+	umount "$CMNT/$i" || fail "clone umount $i"
+done
+for i in $(seq 1 2 $((CLONES - 1))); do
+	printf 'after-%d\n' "$i" >> "$CMNT/$i/d/e/f" || fail "clone $i after sibling unmount"
+	[ "$(tail -1 "$CMNT/$i/d/e/f")" = "after-$i" ] || fail "clone $i after read"
+done
+for i in $(seq 1 2 $((CLONES - 1))); do
+	umount "$CMNT/$i" || fail "clone umount $i (second)"
+done
+if compgen -G "$CKBACK.priv.*" > /dev/null; then
+	fail "private backing left after unmount"
+fi
+[ "$(sha256sum "$CIMG" | cut -d' ' -f1)" = "$CKHASH" ] || fail "base image changed"
+[ "$(sha256sum "$CKBACK" | cut -d' ' -f1)" = "$CKBACKSUM" ] || fail "base backing changed"
+rm -rf "$CMNT"
 rmmod rustfs_probe || fail "checkpoint rmmod"
 rm -f "$CIMG" "$CKBACK"
 

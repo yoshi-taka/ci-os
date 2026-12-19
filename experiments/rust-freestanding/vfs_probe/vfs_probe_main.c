@@ -5,6 +5,10 @@
 // kernel memory registry; Rust owns the namespace (names, inodes, directory
 // entries), file data extents and blocks. Kernel memory is charged to the
 // job's memory cgroup (GFP_KERNEL_ACCOUNT).
+//
+// Each mount owns one Rust context (namespace, file table, extent arena and
+// data path). A checkpoint image is shared by every clone mount through a
+// module-wide refcount; clone writes go to a per-mount private backing file.
 #include <linux/cred.h>
 #include <linux/dcache.h>
 #include <linux/fs.h>
@@ -12,6 +16,8 @@
 #include <linux/init.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
+#include <linux/mount.h>
+#include <linux/namei.h>
 #include <linux/pagevec.h>
 #include <linux/pagemap.h>
 #include <linux/sched.h>
@@ -23,44 +29,78 @@
 #include <linux/vmalloc.h>
 #include <linux/writeback.h>
 
-extern bool rustfs_init(u64 mem_blocks);
+#define RUSTFS_MAX_CTX 64
+#define RUSTFS_CHUNKS_MAX 131072
+
+extern bool rustfs_ctx_create(u32 id, u64 mem_blocks, bool clone);
+extern void rustfs_ctx_destroy(u32 id);
+extern u32 rustfs_restore(u32 id, const u8 *src, size_t len);
+extern ssize_t rustfs_checkpoint(u32 id, u8 *dst, size_t cap);
+extern u64 rustfs_ctx_size(void);
+extern u64 rustfs_ctx_max(void);
 extern void rustfs_exit(void);
 extern void rustfs_stats(void);
-extern u32 rustfs_new_file(void);
-extern void rustfs_drop_file(u32 h, u64 size);
-extern void rustfs_record_file(u32 h, u64 size);
-extern ssize_t rustfs_checkpoint(u8 *dst, size_t cap);
-extern u32 rustfs_restore(const u8 *src, size_t len);
-extern ssize_t rustfs_read(u32 h, u8 *buf, size_t n, u64 pos);
-extern ssize_t rustfs_write(u32 h, const u8 *buf, size_t n, u64 pos);
-extern void rustfs_truncate_file(u32 h, u64 size);
+extern u32 rustfs_new_file(u32 ctx);
+extern void rustfs_drop_file(u32 ctx, u32 h, u64 size);
+extern void rustfs_record_file(u32 ctx, u32 h, u64 size);
+extern ssize_t rustfs_read(u32 ctx, u32 h, u8 *buf, size_t n, u64 pos);
+extern ssize_t rustfs_write(u32 ctx, u32 h, const u8 *buf, size_t n, u64 pos);
+extern void rustfs_truncate_file(u32 ctx, u32 h, u64 size);
 
-extern u64 rustfs_ns_root(void);
-extern u64 rustfs_ns_lookup(u64 parent, const u8 *name, size_t len);
-extern s64 rustfs_ns_create(u64 parent, const u8 *name, size_t len, bool dir);
-extern s64 rustfs_ns_symlink(u64 parent, const u8 *name, size_t len);
-extern s64 rustfs_ns_unlink(u64 parent, const u8 *name, size_t len, bool dir);
-extern s64 rustfs_ns_rename(u64 op, const u8 *on, size_t ol, u64 np, const u8 *nn, size_t nl);
-extern s64 rustfs_ns_stat(u64 ino, u32 *kind, u32 *nlink, u64 *size, u32 *mode);
-extern s64 rustfs_ns_set_mode(u64 ino, u32 mode);
-extern s64 rustfs_ns_link(u64 parent, const u8 *name, size_t len, u64 ino);
-extern s64 rustfs_ns_set_size(u64 ino, u64 size);
-extern s64 rustfs_ns_open(u64 ino);
-extern s64 rustfs_ns_close(u64 ino);
-extern s64 rustfs_ns_set_aux(u64 ino, u64 aux);
-extern u64 rustfs_ns_aux(u64 ino);
+extern u64 rustfs_ns_root(u32 ctx);
+extern u64 rustfs_ns_lookup(u32 ctx, u64 parent, const u8 *name, size_t len);
+extern s64 rustfs_ns_create(u32 ctx, u64 parent, const u8 *name, size_t len,
+			   bool dir);
+extern s64 rustfs_ns_symlink(u32 ctx, u64 parent, const u8 *name, size_t len);
+extern s64 rustfs_ns_unlink(u32 ctx, u64 parent, const u8 *name, size_t len,
+			   bool dir);
+extern s64 rustfs_ns_rename(u32 ctx, u64 op, const u8 *on, size_t ol, u64 np,
+			   const u8 *nn, size_t nl);
+extern s64 rustfs_ns_stat(u32 ctx, u64 ino, u32 *kind, u32 *nlink, u64 *size,
+			 u32 *mode);
+extern s64 rustfs_ns_set_mode(u32 ctx, u64 ino, u32 mode);
+extern s64 rustfs_ns_link(u32 ctx, u64 parent, const u8 *name, size_t len,
+			 u64 ino);
+extern s64 rustfs_ns_set_size(u32 ctx, u64 ino, u64 size);
+extern s64 rustfs_ns_open(u32 ctx, u64 ino);
+extern s64 rustfs_ns_close(u32 ctx, u64 ino);
+extern s64 rustfs_ns_set_aux(u32 ctx, u64 ino, u64 aux);
+extern u64 rustfs_ns_aux(u32 ctx, u64 ino);
 
 typedef bool (*rustfs_emit_fn)(void *ctx, u64 slot, u64 ino, u32 kind,
 			       const u8 *name, size_t len);
-extern s64 rustfs_ns_readdir(u64 ino, void *ctx, rustfs_emit_fn emit);
-
-#define RUSTFS_NO_HANDLE ((u32)~0U)
-#define RUSTFS_CHUNKS_MAX 131072
+extern s64 rustfs_ns_readdir(u32 ctx, u64 ino, void *emit_ctx,
+			    rustfs_emit_fn emit);
 
 /* namespace kinds, as returned by rustfs_ns_stat */
 #define RUSTFS_KIND_DIR 0
 #define RUSTFS_KIND_REG 1
 #define RUSTFS_KIND_LNK 2
+
+/* Mount-private state. The Rust side only knows the numeric context id. */
+struct rustfs_mount {
+	u32 ctx;
+	bool clone;
+	struct file *base;
+	struct file *priv;
+	char *priv_path;
+};
+
+static struct rustfs_mount *rustfs_mounts[RUSTFS_MAX_CTX];
+
+static struct rustfs_mount *rustfs_mount_of(u32 ctx)
+{
+	if (ctx >= RUSTFS_MAX_CTX)
+		return NULL;
+	return READ_ONCE(rustfs_mounts[ctx]);
+}
+
+static inline u32 rustfs_ctx(struct super_block *sb)
+{
+	struct rustfs_mount *m = sb->s_fs_info;
+
+	return m ? m->ctx : 0;
+}
 
 static const struct inode_operations rustfs_dir_inode_operations;
 static const struct inode_operations rustfs_file_inode_operations;
@@ -71,15 +111,18 @@ static const struct super_operations rustfs_super_operations;
 
 void *kfs_chunk_alloc(size_t bytes);
 void kfs_chunk_free(void *p, size_t bytes);
-u64 kfs_backing_len(void);
-ssize_t kfs_backing_write(u64 off, const void *buf, size_t len);
-ssize_t kfs_backing_read(u64 off, void *buf, size_t len);
+u64 kfs_base_len(u32 ctx);
+ssize_t kfs_base_read(u32 ctx, u64 off, void *buf, size_t len);
+ssize_t kfs_base_write(u32 ctx, u64 off, const void *buf, size_t len);
+u64 kfs_priv_len(u32 ctx);
+ssize_t kfs_priv_read(u32 ctx, u64 off, void *buf, size_t len);
+ssize_t kfs_priv_write(u32 ctx, u64 off, const void *buf, size_t len);
 void kfs_report(u64 reloads, u64 evictions, u64 writeback, u64 written, u64 read);
-
-static struct file *rustfs_backing;
 
 /* Serializes the Rust engine/store; see the Guard in vfs_probe_rust.rs. */
 static DEFINE_MUTEX(rustfs_engine_lock);
+/* Protects the shared image refcount and the ctx -> mount table. */
+static DEFINE_MUTEX(rustfs_global_lock);
 
 void kfs_lock(void)
 {
@@ -106,20 +149,28 @@ static char *rustfs_ckpt;
 module_param_named(rustfs_checkpoint, rustfs_ckpt, charp, 0444);
 MODULE_PARM_DESC(rustfs_checkpoint,
 		 "namespace checkpoint file: restored on mount, saved on unmount");
-/* The restored namespace points into this image until the module exits. */
+
+/*
+ * One immutable image, vmalloc'd once and shared by every clone mount. The
+ * last context to detach frees it. Sections are referenced in place; each
+ * mount's stores copy a chunk on first change.
+ */
 static u8 *rustfs_image;
 static size_t rustfs_image_len;
+static unsigned int rustfs_image_refs;
+/* A mount that may still write the checkpoint is exclusive per module. */
+static int rustfs_writer_mounts;
+static atomic_t rustfs_priv_seq = ATOMIC_INIT(0);
 
-static int rustfs_load_checkpoint(void)
+static int rustfs_load_image(void)
 {
 	struct file *f;
 	loff_t pos = 0;
 	loff_t size;
 	ssize_t n;
+	u8 *img;
 	int err = 0;
 
-	if (!rustfs_ckpt)
-		return 0;
 	f = filp_open(rustfs_ckpt, O_RDONLY, 0);
 	if (IS_ERR(f)) {
 		if (PTR_ERR(f) == -ENOENT)
@@ -131,37 +182,73 @@ static int rustfs_load_checkpoint(void)
 		err = -EINVAL;
 		goto out;
 	}
-	rustfs_image = vmalloc((size_t)size);
-	if (!rustfs_image) {
+	img = vmalloc((size_t)size);
+	if (!img) {
 		err = -ENOMEM;
 		goto out;
 	}
-	n = kernel_read(f, rustfs_image, size, &pos);
+	n = kernel_read(f, img, size, &pos);
 	if (n != size) {
+		vfree(img);
 		err = -EIO;
-		goto fail;
+		goto out;
 	}
+	rustfs_image = img;
 	rustfs_image_len = size;
-	{
-		u32 code = rustfs_restore(rustfs_image, rustfs_image_len);
-
-		if (code) {
-			pr_info("rustfs: checkpoint restore failed: %u\n", code);
-			err = -EINVAL;
-			goto fail;
-		}
-	}
 out:
 	filp_close(f, NULL);
 	return err;
-fail:
-	vfree(rustfs_image);
-	rustfs_image = NULL;
-	rustfs_image_len = 0;
-	goto out;
 }
 
-static void rustfs_save_checkpoint(void)
+/* Attach this mount to the shared image, or reserve the single writer. */
+static int rustfs_attach_image(bool *clone)
+{
+	int err = 0;
+
+	mutex_lock(&rustfs_global_lock);
+	if (!rustfs_ckpt) {
+		*clone = false;
+		goto out;
+	}
+	if (!rustfs_image) {
+		err = rustfs_load_image();
+		if (err)
+			goto out;
+	}
+	if (rustfs_image) {
+		rustfs_image_refs++;
+		*clone = true;
+		goto out;
+	}
+	if (rustfs_writer_mounts) {
+		err = -EBUSY;
+		goto out;
+	}
+	rustfs_writer_mounts++;
+	*clone = false;
+out:
+	mutex_unlock(&rustfs_global_lock);
+	return err;
+}
+
+static void rustfs_detach_image(bool clone)
+{
+	mutex_lock(&rustfs_global_lock);
+	if (clone) {
+		if (rustfs_image_refs)
+			rustfs_image_refs--;
+		if (!rustfs_image_refs && rustfs_image) {
+			vfree(rustfs_image);
+			rustfs_image = NULL;
+			rustfs_image_len = 0;
+		}
+	} else if (rustfs_ckpt && rustfs_writer_mounts) {
+		rustfs_writer_mounts--;
+	}
+	mutex_unlock(&rustfs_global_lock);
+}
+
+static void rustfs_save_checkpoint(u32 ctx)
 {
 	struct file *f;
 	loff_t pos = 0;
@@ -170,7 +257,7 @@ static void rustfs_save_checkpoint(void)
 
 	if (!rustfs_ckpt)
 		return;
-	need = rustfs_checkpoint(NULL, 0);
+	need = rustfs_checkpoint(ctx, NULL, 0);
 	if (need <= 0 || need > (ssize_t)RUSTFS_CHECKPOINT_MAX) {
 		pr_info("rustfs: checkpoint size %zd\n", need);
 		return;
@@ -179,7 +266,7 @@ static void rustfs_save_checkpoint(void)
 	if (!buf)
 		return;
 	{
-		ssize_t got = rustfs_checkpoint(buf, (size_t)need);
+		ssize_t got = rustfs_checkpoint(ctx, buf, (size_t)need);
 
 		if (got != need) {
 			pr_info("rustfs: checkpoint serialize failed: %zd != %zd\n",
@@ -200,28 +287,63 @@ static void rustfs_save_checkpoint(void)
 	vfree(buf);
 }
 
-u64 kfs_backing_len(void)
+/* ---------------- backing files ---------------- */
+
+u64 kfs_base_len(u32 ctx)
 {
-	return rustfs_backing ? (u64)i_size_read(file_inode(rustfs_backing)) : 0;
+	struct rustfs_mount *m = rustfs_mount_of(ctx);
+
+	return m && m->base ? (u64)i_size_read(file_inode(m->base)) : 0;
 }
 
-ssize_t kfs_backing_write(u64 off, const void *buf, size_t len)
+ssize_t kfs_base_read(u32 ctx, u64 off, void *buf, size_t len)
 {
+	struct rustfs_mount *m = rustfs_mount_of(ctx);
 	loff_t pos = off;
 
-	if (!rustfs_backing)
+	if (!m || !m->base)
 		return -EIO;
-	return kernel_write(rustfs_backing, buf, len, &pos);
+	return kernel_read(m->base, buf, len, &pos);
 }
 
-ssize_t kfs_backing_read(u64 off, void *buf, size_t len)
+ssize_t kfs_base_write(u32 ctx, u64 off, const void *buf, size_t len)
 {
+	struct rustfs_mount *m = rustfs_mount_of(ctx);
 	loff_t pos = off;
 
-	if (!rustfs_backing)
+	if (!m || !m->base)
 		return -EIO;
-	return kernel_read(rustfs_backing, buf, len, &pos);
+	return kernel_write(m->base, buf, len, &pos);
 }
+
+u64 kfs_priv_len(u32 ctx)
+{
+	struct rustfs_mount *m = rustfs_mount_of(ctx);
+
+	return m && m->priv ? (u64)i_size_read(file_inode(m->priv)) : 0;
+}
+
+ssize_t kfs_priv_read(u32 ctx, u64 off, void *buf, size_t len)
+{
+	struct rustfs_mount *m = rustfs_mount_of(ctx);
+	loff_t pos = off;
+
+	if (!m || !m->priv)
+		return -EIO;
+	return kernel_read(m->priv, buf, len, &pos);
+}
+
+ssize_t kfs_priv_write(u32 ctx, u64 off, const void *buf, size_t len)
+{
+	struct rustfs_mount *m = rustfs_mount_of(ctx);
+	loff_t pos = off;
+
+	if (!m || !m->priv)
+		return -EIO;
+	return kernel_write(m->priv, buf, len, &pos);
+}
+
+/* ---------------- reports ---------------- */
 
 void kfs_report_data(u64 write_calls, u64 write_bytes, u64 read_calls,
 		     u64 read_bytes, u64 data_alloc, u64 extents)
@@ -237,33 +359,65 @@ void kfs_report(u64 reloads, u64 evictions, u64 writeback, u64 written, u64 read
 		reloads, evictions, writeback, written, read);
 }
 
+/*
+ * Chunk registry. Chunks are allocated from the kernel and registered so a
+ * module unload can release anything still live. Each allocation carries a
+ * small header with its registry index, so a free is O(1): clear the slot and
+ * push the index on a reuse list. Context destruction relies on this to
+ * release its private COW chunks while other mounts keep running.
+ */
+struct rustfs_chunk_hdr {
+	u32 magic;
+	u32 index;
+};
+
+#define RUSTFS_CHUNK_MAGIC 0x4b465343u /* "KFS C" */
+
 static void *rustfs_chunks[RUSTFS_CHUNKS_MAX];
-static int rustfs_nchunks;
+static u32 rustfs_chunk_reuse[RUSTFS_CHUNKS_MAX];
+static u32 rustfs_nchunks;
+static u32 rustfs_nreuse;
 
 void *kfs_chunk_alloc(size_t bytes)
 {
-	void *p = kmalloc(bytes, GFP_KERNEL_ACCOUNT);
+	struct rustfs_chunk_hdr *h;
+	u32 i;
 
-	if (!p)
+	h = kmalloc(bytes + sizeof(*h), GFP_KERNEL_ACCOUNT);
+	if (!h)
 		return NULL;
-	if (WARN_ON_ONCE(rustfs_nchunks >= RUSTFS_CHUNKS_MAX)) {
-		kfree(p);
-		return NULL;
+	if (rustfs_nreuse) {
+		i = rustfs_chunk_reuse[--rustfs_nreuse];
+	} else {
+		if (rustfs_nchunks >= RUSTFS_CHUNKS_MAX) {
+			kfree(h);
+			return NULL;
+		}
+		i = rustfs_nchunks++;
 	}
-	rustfs_chunks[rustfs_nchunks++] = p;
-	return p;
+	h->magic = RUSTFS_CHUNK_MAGIC;
+	h->index = i;
+	rustfs_chunks[i] = h;
+	return h + 1;
 }
 
-/*
- * Chunks are job-scoped: individual frees are no-ops and the whole registry
- * is released at module exit. A linear lookup per free would be quadratic at
- * 1M files, and returning memory mid-run buys little when the namespace and
- * extent arena keep their high-water mark anyway.
- */
 void kfs_chunk_free(void *p, size_t bytes)
 {
-	(void)p;
+	struct rustfs_chunk_hdr *h;
+	u32 i;
+
 	(void)bytes;
+	if (!p)
+		return;
+	h = (struct rustfs_chunk_hdr *)p - 1;
+	if (h->magic != RUSTFS_CHUNK_MAGIC)
+		return;
+	i = h->index;
+	h->magic = 0;
+	rustfs_chunks[i] = NULL;
+	if (rustfs_nreuse < RUSTFS_CHUNKS_MAX)
+		rustfs_chunk_reuse[rustfs_nreuse++] = i;
+	kfree(h);
 }
 
 void kfs_report_extents(u64 files, u64 extents, u64 spilled, u64 arena_used,
@@ -326,6 +480,7 @@ static int rustfs_flush_range(struct inode *inode, loff_t start, loff_t end)
 static ssize_t rustfs_read_iter(struct kiocb *iocb, struct iov_iter *to)
 {
 	struct inode *inode = file_inode(iocb->ki_filp);
+	u32 ctx = rustfs_ctx(inode->i_sb);
 	u8 kbuf[4096];
 	ssize_t done = 0;
 	size_t left = iov_iter_count(to);
@@ -344,8 +499,9 @@ static ssize_t rustfs_read_iter(struct kiocb *iocb, struct iov_iter *to)
 	}
 	while (left) {
 		size_t chunk = min_t(size_t, left, sizeof(kbuf));
-		ssize_t n = rustfs_read((u32)(unsigned long)inode->i_private,
-					kbuf, chunk, (u64)pos);
+		ssize_t n = rustfs_read(ctx,
+				       (u32)(unsigned long)inode->i_private,
+				       kbuf, chunk, (u64)pos);
 		size_t copied;
 
 		if (n <= 0)
@@ -364,6 +520,7 @@ static ssize_t rustfs_read_iter(struct kiocb *iocb, struct iov_iter *to)
 static ssize_t rustfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 {
 	struct inode *inode = file_inode(iocb->ki_filp);
+	u32 ctx = rustfs_ctx(inode->i_sb);
 	u8 kbuf[4096];
 	ssize_t ret = generic_write_checks(iocb, from);
 	loff_t start = iocb->ki_pos;
@@ -394,8 +551,8 @@ static ssize_t rustfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 
 		if (!got)
 			break;
-		n = rustfs_write((u32)(unsigned long)inode->i_private, kbuf, got,
-				 (u64)pos);
+		n = rustfs_write(ctx, (u32)(unsigned long)inode->i_private,
+				 kbuf, got, (u64)pos);
 		if (n <= 0) {
 			ret = n;
 			break;
@@ -408,7 +565,7 @@ static ssize_t rustfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	}
 	if (pos > i_size_read(inode)) {
 		i_size_write(inode, pos);
-		rustfs_ns_set_size(inode->i_ino, (u64)pos);
+		rustfs_ns_set_size(ctx, inode->i_ino, (u64)pos);
 	}
 	/* mmap readers must not see a page cached before this write. */
 	if (done && !mapping_empty(inode->i_mapping)) {
@@ -435,6 +592,8 @@ static ssize_t rustfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 
 static int rustfs_fsync(struct file *file, loff_t start, loff_t end, int datasync)
 {
+	struct super_block *sb = file_inode(file)->i_sb;
+	struct rustfs_mount *m = sb->s_fs_info;
 	int err;
 
 	(void)datasync;
@@ -442,7 +601,11 @@ static int rustfs_fsync(struct file *file, loff_t start, loff_t end, int datasyn
 	err = filemap_write_and_wait_range(file->f_mapping, start, end);
 	if (err)
 		return err;
-	return rustfs_backing ? vfs_fsync(rustfs_backing, 0) : 0;
+	if (!m)
+		return 0;
+	if (m->priv)
+		return vfs_fsync(m->priv, 0);
+	return m->base ? vfs_fsync(m->base, 0) : 0;
 }
 
 static const struct file_operations rustfs_file_operations = {
@@ -470,6 +633,7 @@ static const struct file_operations rustfs_file_operations = {
 static int rustfs_read_folio(struct file *file, struct folio *folio)
 {
 	struct inode *inode = folio->mapping->host;
+	u32 ctx = rustfs_ctx(inode->i_sb);
 	loff_t pos = folio_pos(folio);
 	size_t len = folio_size(folio);
 	size_t want;
@@ -481,8 +645,8 @@ static int rustfs_read_folio(struct file *file, struct folio *folio)
 	want = (size_t)min_t(loff_t, len,
 			     max_t(loff_t, i_size_read(inode) - pos, 0));
 	if (want) {
-		n = rustfs_read((u32)(unsigned long)inode->i_private, dst, want,
-				(u64)pos);
+		n = rustfs_read(ctx, (u32)(unsigned long)inode->i_private, dst,
+				want, (u64)pos);
 		if (n < 0) {
 			kunmap_local(dst);
 			folio_unlock(folio);
@@ -500,6 +664,7 @@ static int rustfs_writepages(struct address_space *mapping,
 			     struct writeback_control *wbc)
 {
 	struct inode *inode = mapping->host;
+	u32 ctx = rustfs_ctx(inode->i_sb);
 	u32 h = (u32)(unsigned long)inode->i_private;
 	struct folio *folio = NULL;
 	int err = 0;
@@ -530,7 +695,7 @@ static int rustfs_writepages(struct address_space *mapping,
 			len = isize - pos;
 		folio_start_writeback(folio);
 		kaddr = kmap_local_folio(folio, 0);
-		n = rustfs_write(h, kaddr, len, (u64)pos);
+		n = rustfs_write(ctx, h, kaddr, len, (u64)pos);
 		kunmap_local(kaddr);
 		folio_end_writeback(folio);
 		if (n != (ssize_t)len) {
@@ -570,6 +735,7 @@ static umode_t rustfs_mode(u32 kind)
 static struct inode *rustfs_iget(struct super_block *sb, u64 ino)
 {
 	struct inode *inode = iget_locked(sb, ino);
+	u32 ctx = rustfs_ctx(sb);
 	u32 kind = RUSTFS_KIND_REG, nlink = 1;
 	u32 mode = 0;
 	u64 size = 0;
@@ -579,12 +745,12 @@ static struct inode *rustfs_iget(struct super_block *sb, u64 ino)
 		return ERR_PTR(-ENOMEM);
 	if (!(inode_state_read_once(inode) & I_NEW))
 		return inode;
-	err = rustfs_ns_stat(ino, &kind, &nlink, &size, &mode);
+	err = rustfs_ns_stat(ctx, ino, &kind, &nlink, &size, &mode);
 	if (err) {
 		iget_failed(inode);
 		return ERR_PTR((int)err);
 	}
-	err = rustfs_ns_open(ino);
+	err = rustfs_ns_open(ctx, ino);
 	if (err) {
 		iget_failed(inode);
 		return ERR_PTR((int)err);
@@ -608,10 +774,10 @@ static struct inode *rustfs_iget(struct super_block *sb, u64 ino)
 		inode->i_fop = &rustfs_file_operations;
 		inode->i_mapping->a_ops = &rustfs_aops;
 		if (kind == RUSTFS_KIND_REG || kind == RUSTFS_KIND_LNK) {
-			u64 aux = rustfs_ns_aux(ino);
+			u64 aux = rustfs_ns_aux(ctx, ino);
 
 			if (!aux) {
-				rustfs_ns_close(ino);
+				rustfs_ns_close(ctx, ino);
 				iget_failed(inode);
 				return ERR_PTR(-EIO);
 			}
@@ -632,6 +798,7 @@ static struct inode *rustfs_iget(struct super_block *sb, u64 ino)
  */
 static void rustfs_evict_inode(struct inode *inode)
 {
+	u32 ctx = rustfs_ctx(inode->i_sb);
 	u64 t0 = ktime_get_ns();
 
 	truncate_inode_pages_final(inode->i_mapping);
@@ -644,15 +811,15 @@ static void rustfs_evict_inode(struct inode *inode)
 
 		t0 = ktime_get_ns();
 		if (inode->i_nlink == 0) {
-			rustfs_drop_file(h, size);
+			rustfs_drop_file(ctx, h, size);
 			inode->i_private = NULL;
 		} else {
-			rustfs_record_file(h, size);
+			rustfs_record_file(ctx, h, size);
 		}
 		t_drop_ns += ktime_get_ns() - t0;
 	}
 	t0 = ktime_get_ns();
-	rustfs_ns_close(inode->i_ino);
+	rustfs_ns_close(ctx, inode->i_ino);
 	t_close_ns += ktime_get_ns() - t0;
 	/* The VFS requires I_FREEING|I_CLEAR after evict_inode. */
 	clear_inode(inode);
@@ -664,13 +831,15 @@ static struct dentry *rustfs_lookup(struct inode *dir, struct dentry *dentry,
 				   unsigned int flags)
 {
 	struct inode *inode = NULL;
+	u32 ctx = rustfs_ctx(dir->i_sb);
 	u64 ino;
 
 	(void)flags;
 	if (dentry->d_name.len > 255)
 		return ERR_PTR(-ENAMETOOLONG);
-	ino = rustfs_ns_lookup(dir->i_ino, (const u8 *)dentry->d_name.name,
-			       dentry->d_name.len);
+	ino = rustfs_ns_lookup(ctx, dir->i_ino,
+			      (const u8 *)dentry->d_name.name,
+			      dentry->d_name.len);
 	if (ino) {
 		inode = rustfs_iget(dir->i_sb, ino);
 		if (IS_ERR(inode))
@@ -685,35 +854,36 @@ static int rustfs_create(struct mnt_idmap *idmap, struct inode *dir,
 	const u8 *name = (const u8 *)dentry->d_name.name;
 	size_t len = dentry->d_name.len;
 	struct inode *inode;
+	u32 ctx = rustfs_ctx(dir->i_sb);
 	s64 ino, err;
 	u32 fh;
 
 	(void)idmap;
 	(void)excl;
-	ino = rustfs_ns_create(dir->i_ino, name, len, false);
+	ino = rustfs_ns_create(ctx, dir->i_ino, name, len, false);
 	if (ino < 0)
 		return (int)ino;
-	err = rustfs_ns_set_mode(ino, mode);
+	err = rustfs_ns_set_mode(ctx, ino, mode);
 	if (err) {
-		rustfs_ns_unlink(dir->i_ino, name, len, false);
+		rustfs_ns_unlink(ctx, dir->i_ino, name, len, false);
 		return (int)err;
 	}
-	fh = rustfs_new_file();
+	fh = rustfs_new_file(ctx);
 	if (fh == RUSTFS_NO_HANDLE) {
-		rustfs_ns_unlink(dir->i_ino, name, len, false);
+		rustfs_ns_unlink(ctx, dir->i_ino, name, len, false);
 		return -ENOMEM;
 	}
 	/* aux = fh + 1: 0 means "no data handle". */
-	err = rustfs_ns_set_aux(ino, (u64)fh + 1);
+	err = rustfs_ns_set_aux(ctx, ino, (u64)fh + 1);
 	if (err) {
-		rustfs_drop_file(fh, 0);
-		rustfs_ns_unlink(dir->i_ino, name, len, false);
+		rustfs_drop_file(ctx, fh, 0);
+		rustfs_ns_unlink(ctx, dir->i_ino, name, len, false);
 		return (int)err;
 	}
 	inode = rustfs_iget(dir->i_sb, ino);
 	if (IS_ERR(inode)) {
-		rustfs_drop_file(fh, 0);
-		rustfs_ns_unlink(dir->i_ino, name, len, false);
+		rustfs_drop_file(ctx, fh, 0);
+		rustfs_ns_unlink(ctx, dir->i_ino, name, len, false);
 		return PTR_ERR(inode);
 	}
 	d_instantiate(dentry, inode);
@@ -726,20 +896,21 @@ static struct dentry *rustfs_mkdir(struct mnt_idmap *idmap, struct inode *dir,
 	const u8 *name = (const u8 *)dentry->d_name.name;
 	size_t len = dentry->d_name.len;
 	struct inode *inode;
+	u32 ctx = rustfs_ctx(dir->i_sb);
 	s64 ino, err;
 
 	(void)idmap;
-	ino = rustfs_ns_create(dir->i_ino, name, len, true);
+	ino = rustfs_ns_create(ctx, dir->i_ino, name, len, true);
 	if (ino < 0)
 		return ERR_PTR((int)ino);
-	err = rustfs_ns_set_mode(ino, mode);
+	err = rustfs_ns_set_mode(ctx, ino, mode);
 	if (err) {
-		rustfs_ns_unlink(dir->i_ino, name, len, true);
+		rustfs_ns_unlink(ctx, dir->i_ino, name, len, true);
 		return ERR_PTR((int)err);
 	}
 	inode = rustfs_iget(dir->i_sb, ino);
 	if (IS_ERR(inode)) {
-		rustfs_ns_unlink(dir->i_ino, name, len, true);
+		rustfs_ns_unlink(ctx, dir->i_ino, name, len, true);
 		return ERR_CAST(inode);
 	}
 	inc_nlink(dir);
@@ -749,8 +920,9 @@ static struct dentry *rustfs_mkdir(struct mnt_idmap *idmap, struct inode *dir,
 
 static int rustfs_unlink(struct inode *dir, struct dentry *dentry)
 {
+	u32 ctx = rustfs_ctx(dir->i_sb);
 	u64 t0 = ktime_get_ns();
-	s64 err = rustfs_ns_unlink(dir->i_ino,
+	s64 err = rustfs_ns_unlink(ctx, dir->i_ino,
 				  (const u8 *)dentry->d_name.name,
 				  dentry->d_name.len, false);
 
@@ -765,9 +937,11 @@ static int rustfs_link(struct dentry *old_dentry, struct inode *dir,
 		       struct dentry *dentry)
 {
 	struct inode *inode = d_inode(old_dentry);
+	u32 ctx = rustfs_ctx(dir->i_sb);
 	s64 err;
 
-	err = rustfs_ns_link(dir->i_ino, (const u8 *)dentry->d_name.name,
+	err = rustfs_ns_link(ctx, dir->i_ino,
+			     (const u8 *)dentry->d_name.name,
 			     dentry->d_name.len, inode->i_ino);
 	if (err)
 		return (int)err;
@@ -791,6 +965,7 @@ static const char *rustfs_get_link(struct dentry *dentry, struct inode *inode,
 				  struct delayed_call *done)
 {
 	size_t size = (size_t)i_size_read(inode);
+	u32 ctx = rustfs_ctx(inode->i_sb);
 	char *buf;
 	ssize_t n;
 
@@ -801,8 +976,8 @@ static const char *rustfs_get_link(struct dentry *dentry, struct inode *inode,
 	buf = kmalloc(size + 1, GFP_KERNEL);
 	if (!buf)
 		return ERR_PTR(-ENOMEM);
-	n = rustfs_read((u32)(unsigned long)inode->i_private, (u8 *)buf, size,
-			0);
+	n = rustfs_read(ctx, (u32)(unsigned long)inode->i_private, (u8 *)buf,
+			size, 0);
 	if (n != (ssize_t)size) {
 		kfree(buf);
 		return ERR_PTR(-EIO);
@@ -819,27 +994,28 @@ static int rustfs_symlink(struct mnt_idmap *idmap, struct inode *dir,
 	size_t len = dentry->d_name.len;
 	size_t tlen = strlen(target);
 	struct inode *inode;
+	u32 ctx = rustfs_ctx(dir->i_sb);
 	s64 ino, err;
 	u32 fh;
 
 	(void)idmap;
-	ino = rustfs_ns_symlink(dir->i_ino, name, len);
+	ino = rustfs_ns_symlink(ctx, dir->i_ino, name, len);
 	if (ino < 0)
 		return (int)ino;
-	fh = rustfs_new_file();
+	fh = rustfs_new_file(ctx);
 	if (fh == RUSTFS_NO_HANDLE) {
-		rustfs_ns_unlink(dir->i_ino, name, len, false);
+		rustfs_ns_unlink(ctx, dir->i_ino, name, len, false);
 		return -ENOMEM;
 	}
-	err = rustfs_ns_set_aux(ino, (u64)fh + 1);
+	err = rustfs_ns_set_aux(ctx, ino, (u64)fh + 1);
 	if (err)
 		goto fail;
-	err = rustfs_write(fh, (const u8 *)target, tlen, 0);
+	err = rustfs_write(ctx, fh, (const u8 *)target, tlen, 0);
 	if (err != (s64)tlen) {
 		err = err < 0 ? err : -EIO;
 		goto fail;
 	}
-	rustfs_ns_set_size(ino, tlen);
+	rustfs_ns_set_size(ctx, ino, tlen);
 	inode = rustfs_iget(dir->i_sb, ino);
 	if (IS_ERR(inode)) {
 		err = PTR_ERR(inode);
@@ -848,8 +1024,8 @@ static int rustfs_symlink(struct mnt_idmap *idmap, struct inode *dir,
 	d_instantiate(dentry, inode);
 	return 0;
 fail:
-	rustfs_drop_file(fh, 0);
-	rustfs_ns_unlink(dir->i_ino, name, len, false);
+	rustfs_drop_file(ctx, fh, 0);
+	rustfs_ns_unlink(ctx, dir->i_ino, name, len, false);
 	return (int)err;
 }
 
@@ -860,6 +1036,7 @@ static int rustfs_rename(struct mnt_idmap *idmap, struct inode *old_dir,
 	struct inode *moved = d_inode(old_dentry);
 	struct inode *target = d_inode(new_dentry);
 	bool moved_is_dir = S_ISDIR(moved->i_mode);
+	u32 ctx = rustfs_ctx(old_dir->i_sb);
 	s64 err;
 
 	(void)idmap;
@@ -867,7 +1044,7 @@ static int rustfs_rename(struct mnt_idmap *idmap, struct inode *old_dir,
 		return -EINVAL;
 	if (target && (flags & RENAME_NOREPLACE))
 		return -EEXIST;
-	err = rustfs_ns_rename(old_dir->i_ino,
+	err = rustfs_ns_rename(ctx, old_dir->i_ino,
 			       (const u8 *)old_dentry->d_name.name,
 			       old_dentry->d_name.len, new_dir->i_ino,
 			       (const u8 *)new_dentry->d_name.name,
@@ -891,7 +1068,8 @@ static int rustfs_rename(struct mnt_idmap *idmap, struct inode *old_dir,
 
 static int rustfs_rmdir(struct inode *dir, struct dentry *dentry)
 {
-	s64 err = rustfs_ns_unlink(dir->i_ino,
+	u32 ctx = rustfs_ctx(dir->i_sb);
+	s64 err = rustfs_ns_unlink(ctx, dir->i_ino,
 				  (const u8 *)dentry->d_name.name,
 				  dentry->d_name.len, true);
 
@@ -933,7 +1111,8 @@ static int rustfs_iterate_shared(struct file *file, struct dir_context *ctx)
 			return 0;
 		ctx->pos = 2;
 	}
-	err = rustfs_ns_readdir(inode->i_ino, ctx, rustfs_dir_emit);
+	err = rustfs_ns_readdir(rustfs_ctx(inode->i_sb), inode->i_ino, ctx,
+				rustfs_dir_emit);
 	return err < 0 ? (int)err : 0;
 }
 
@@ -952,6 +1131,7 @@ static int rustfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
 			  struct iattr *iattr)
 {
 	struct inode *inode = d_inode(dentry);
+	u32 ctx = rustfs_ctx(inode->i_sb);
 	int err;
 
 	err = setattr_prepare(idmap, dentry, iattr);
@@ -963,15 +1143,15 @@ static int rustfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
 		truncate_setsize(inode, size);
 		if (S_ISREG(inode->i_mode)) {
 			if (inode->i_private)
-				rustfs_truncate_file(
+				rustfs_truncate_file(ctx,
 					(u32)(unsigned long)inode->i_private,
 					(u64)size);
-			rustfs_ns_set_size(inode->i_ino, (u64)size);
+			rustfs_ns_set_size(ctx, inode->i_ino, (u64)size);
 		}
 	}
 	setattr_copy(idmap, inode, iattr);
 	if (iattr->ia_valid & ATTR_MODE)
-		rustfs_ns_set_mode(inode->i_ino, inode->i_mode & 07777);
+		rustfs_ns_set_mode(ctx, inode->i_ino, inode->i_mode & 07777);
 	mark_inode_dirty(inode);
 	return 0;
 }
@@ -998,14 +1178,49 @@ static const struct inode_operations rustfs_symlink_inode_operations = {
 
 /* ---------------- mount ---------------- */
 
+static void rustfs_remove_private(struct rustfs_mount *m)
+{
+	struct path path;
+
+	if (m->priv) {
+		filp_close(m->priv, NULL);
+		m->priv = NULL;
+	}
+	if (!m->priv_path)
+		return;
+	if (!kern_path(m->priv_path, 0, &path)) {
+		struct inode *dir = d_inode(path.dentry->d_parent);
+
+		inode_lock_nested(dir, I_MUTEX_PARENT);
+		if (d_really_is_positive(path.dentry))
+			vfs_unlink(mnt_idmap(path.mnt), dir, path.dentry, NULL);
+		inode_unlock(dir);
+		path_put(&path);
+	}
+	kfree(m->priv_path);
+	m->priv_path = NULL;
+}
+
 static void rustfs_put_super(struct super_block *sb)
 {
-	(void)sb;
-	rustfs_save_checkpoint();
-	if (rustfs_backing) {
-		filp_close(rustfs_backing, NULL);
-		rustfs_backing = NULL;
+	struct rustfs_mount *m = sb->s_fs_info;
+
+	if (!m)
+		return;
+	if (!m->clone)
+		rustfs_save_checkpoint(m->ctx);
+	rustfs_ctx_destroy(m->ctx);
+	mutex_lock(&rustfs_global_lock);
+	rustfs_mounts[m->ctx] = NULL;
+	mutex_unlock(&rustfs_global_lock);
+	rustfs_remove_private(m);
+	if (m->base) {
+		filp_close(m->base, NULL);
+		m->base = NULL;
 	}
+	rustfs_detach_image(m->clone);
+	sb->s_fs_info = NULL;
+	kfree(m);
 	pr_info("rustfs: remove times ns_unlink=%llu vfs_unlink=%llu trunc=%llu drop=%llu close=%llu invalidated=%llu busy=%llu\n",
 		t_unlink_ns, t_vfs_unlink_ns, t_trunc_ns, t_drop_ns, t_close_ns,
 		t_inval_pages, t_inval_busy);
@@ -1019,8 +1234,10 @@ static const struct super_operations rustfs_super_operations = {
 
 static int rustfs_fill_super(struct super_block *sb, struct fs_context *fc)
 {
+	struct rustfs_mount *m;
 	struct inode *inode;
-	int err;
+	bool clone = false;
+	int err, ctx = -1;
 
 	if (!fc->source)
 		return -EINVAL;
@@ -1040,27 +1257,114 @@ static int rustfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	err = super_setup_bdi(sb);
 	if (err)
 		return err;
-	err = rustfs_load_checkpoint();
-	if (err)
-		return err;
-	rustfs_backing = filp_open(fc->source, O_RDWR | O_CREAT | O_LARGEFILE, 0600);
-	if (IS_ERR(rustfs_backing)) {
-		err = PTR_ERR(rustfs_backing);
-		rustfs_backing = NULL;
-		return err;
-	}
-	inode = rustfs_iget(sb, rustfs_ns_root());
-	if (IS_ERR(inode)) {
-		rustfs_put_super(sb);
-		return PTR_ERR(inode);
-	}
 	sb->s_op = &rustfs_super_operations;
+
+	m = kzalloc(sizeof(*m), GFP_KERNEL);
+	if (!m)
+		return -ENOMEM;
+	sb->s_fs_info = m;
+
+	err = rustfs_attach_image(&clone);
+	if (err)
+		goto fail_mount;
+	m->clone = clone;
+
+	if (clone && rustfs_mem_blocks != 0) {
+		pr_info("rustfs: clone mounts are direct-only\n");
+		err = -EINVAL;
+		goto fail_image;
+	}
+
+	if (clone)
+		m->base = filp_open(fc->source, O_RDONLY | O_LARGEFILE, 0);
+	else
+		m->base = filp_open(fc->source,
+				    O_RDWR | O_CREAT | O_LARGEFILE, 0600);
+	if (IS_ERR(m->base)) {
+		err = PTR_ERR(m->base);
+		m->base = NULL;
+		goto fail_image;
+	}
+
+	if (clone) {
+		m->priv_path = kasprintf(GFP_KERNEL, "%s.priv.%u", fc->source,
+					 atomic_inc_return(&rustfs_priv_seq));
+		if (!m->priv_path) {
+			err = -ENOMEM;
+			goto fail_base;
+		}
+		m->priv = filp_open(m->priv_path,
+				    O_RDWR | O_CREAT | O_TRUNC | O_LARGEFILE,
+				    0600);
+		if (IS_ERR(m->priv)) {
+			err = PTR_ERR(m->priv);
+			m->priv = NULL;
+			goto fail_private;
+		}
+	}
+
+	mutex_lock(&rustfs_global_lock);
+	for (ctx = 0; ctx < RUSTFS_MAX_CTX; ctx++)
+		if (!rustfs_mounts[ctx])
+			break;
+	if (ctx < RUSTFS_MAX_CTX) {
+		m->ctx = ctx;
+		WRITE_ONCE(rustfs_mounts[ctx], m);
+	}
+	mutex_unlock(&rustfs_global_lock);
+	if (ctx >= RUSTFS_MAX_CTX) {
+		pr_info("rustfs: context table full (%d)\n", RUSTFS_MAX_CTX);
+		err = -ENOMEM;
+		goto fail_private;
+	}
+
+	if (!rustfs_ctx_create(m->ctx, (u64)rustfs_mem_blocks, clone)) {
+		err = -ENOMEM;
+		goto fail_ctx;
+	}
+	if (clone) {
+		u32 code = rustfs_restore(m->ctx, rustfs_image, rustfs_image_len);
+
+		if (code) {
+			pr_info("rustfs: checkpoint restore failed: %u\n", code);
+			err = -EINVAL;
+			goto fail_created;
+		}
+	}
+
+	inode = rustfs_iget(sb, rustfs_ns_root(m->ctx));
+	if (IS_ERR(inode)) {
+		err = PTR_ERR(inode);
+		goto fail_created;
+	}
 	sb->s_root = d_make_root(inode);
 	if (!sb->s_root) {
-		rustfs_put_super(sb);
-		return -ENOMEM;
+		err = -ENOMEM;
+		goto fail_created;
 	}
+	pr_info("rustfs: mounted ctx=%d clone=%d image=%zu\n",
+		m->ctx, clone, rustfs_image_len);
 	return 0;
+
+fail_created:
+	rustfs_ctx_destroy(m->ctx);
+fail_ctx:
+	mutex_lock(&rustfs_global_lock);
+	rustfs_mounts[m->ctx] = NULL;
+	mutex_unlock(&rustfs_global_lock);
+fail_private:
+	rustfs_remove_private(m);
+fail_base:
+	if (m->base) {
+		filp_close(m->base, NULL);
+		m->base = NULL;
+	}
+fail_image:
+	rustfs_detach_image(clone);
+fail_mount:
+	sb->s_fs_info = NULL;
+	kfree(m);
+	return err;
 }
 
 static int rustfs_get_tree(struct fs_context *fc)
@@ -1088,15 +1392,14 @@ static struct file_system_type rustfs_fs_type = {
 static int __init rustfs_probe_init(void)
 {
 	int ret;
+	u64 ctx_size = rustfs_ctx_size();
+	u64 ctx_max = rustfs_ctx_max();
 
-	if (!rustfs_init((u64)rustfs_mem_blocks))
-		return -ENOMEM;
 	ret = register_filesystem(&rustfs_fs_type);
-	if (ret) {
-		rustfs_exit();
+	if (ret)
 		return ret;
-	}
-	pr_info("rustfs: registered\n");
+	pr_info("rustfs: registered ctx_size=%llu max=%llu prealloc_bytes=%llu\n",
+		ctx_size, ctx_max, ctx_size * ctx_max);
 	return 0;
 }
 
@@ -1107,12 +1410,20 @@ static void __exit rustfs_probe_exit(void)
 	unregister_filesystem(&rustfs_fs_type);
 	rustfs_stats();
 	rustfs_exit();
-	if (rustfs_image)
+	mutex_lock(&rustfs_global_lock);
+	if (rustfs_image) {
 		vfree(rustfs_image);
-	rustfs_image = NULL;
-	for (i = 0; i < rustfs_nchunks; i++)
-		kfree(rustfs_chunks[i]);
+		rustfs_image = NULL;
+		rustfs_image_len = 0;
+	}
+	mutex_unlock(&rustfs_global_lock);
+	for (i = 0; i < rustfs_nchunks; i++) {
+		if (rustfs_chunks[i])
+			kfree(rustfs_chunks[i]);
+		rustfs_chunks[i] = NULL;
+	}
 	rustfs_nchunks = 0;
+	rustfs_nreuse = 0;
 	pr_info("rustfs: unregistered\n");
 }
 
