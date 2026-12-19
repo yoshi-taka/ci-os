@@ -289,6 +289,9 @@ if [ "${1:-}" = "--one" ]; then
 	esac
 
 	run_agents "$pct" "$pattern" "$rd" 17 $roots || exit 1
+	sync0=$(now)
+	sync
+	sync1=$(now)
 	case $method in
 	rustfs) disk1=$(priv_bytes) ;;
 	erofs-overlay) disk1=$(tree_bytes "$VICTIM/upper") ;;
@@ -301,6 +304,7 @@ if [ "${1:-}" = "--one" ]; then
 	metric gen_ms "$(elapsed_ms "$gen0" "$gen1")"
 	metric setup_ms "$(elapsed_ms "$setup0" "$setup1")"
 	metric agent_ms "$AGENT_MS"
+	metric sync_ms "$(elapsed_ms "$sync0" "$sync1")"
 	metric changed_bytes "$CHANGED"
 	metric cow_bytes "$((disk1 - disk0))"
 	metric disk_bytes "$disk1"
