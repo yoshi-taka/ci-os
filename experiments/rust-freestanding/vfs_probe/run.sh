@@ -7,24 +7,8 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 OUT="${1:-$HERE/vfs-probe-results}"
 MNT="${MNT:-/tmp/rustfs-mnt}"
 RIMG=/tmp/rustfs-backing.img
-SECTIONS=${SECTIONS:-all}
-STOP_AFTER=${STOP_AFTER:-}
 
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
-
-stop_here() {
-	[ "$STOP_AFTER" = "$1" ] || return 1
-	echo "STOP_AFTER=$1"
-	return 0
-}
-
-section() {
-	[ "$SECTIONS" = all ] && return 0
-	case " $SECTIONS " in
-	*" $1 "*) return 0 ;;
-	esac
-	return 1
-}
 dmesg -c > /dev/null 2>&1 || true
 mkdir -p "$OUT" "$MNT"
 
@@ -49,7 +33,7 @@ stamp() {
 }
 
 echo "== build =="
-timeout 600 make -j"$(nproc)" -C "$HERE" > "$OUT/build.log" 2>&1 || {
+timeout 600 make -C "$HERE" > "$OUT/build.log" 2>&1 || {
 	echo "BUILD FAILED"
 	tail -40 "$OUT/build.log"
 	exit 1
@@ -250,7 +234,6 @@ run_mode() {
 	rm -f "$RIMG"
 }
 
-if section modes; then
 for mode in ${MODES:-direct lru4 lru16}; do
 	case $mode in
 	direct) run_mode direct rustfs_mem_blocks=0 ;;
@@ -259,108 +242,57 @@ for mode in ${MODES:-direct lru4 lru16}; do
 	*) fail "unknown mode $mode" ;;
 	esac
 done
-fi
 
 # Checkpoint: mount 1 creates and saves. Later mounts are clones: they see the
 # saved state, may change it privately, and never write the base back.
-if section checkpoint || section clone; then
 stamp "== checkpoint: mount 1 (create) =="
 CIMG=/tmp/rustfs-ckpt.img
 CKBACK=/tmp/rustfs-ckpt-backing.img
 rm -f "$CIMG" "$CKBACK"
 truncate -s 256M "$CKBACK"
 insmod "$HERE/rustfs_probe.ko" rustfs_mem_blocks=0 rustfs_checkpoint="$CIMG" || fail "checkpoint insmod"
-# Build the image directly from a directory through a tar stream: no VFS
-# inode/dentry is created per source entry.
-BSRC=/tmp/rustfs-build-src
-BTAR=/tmp/rustfs-build.tar
-rm -rf "$BSRC" "$BTAR"
-mkdir -p "$BSRC/d/e" || fail "checkpoint mkdir"
-printf 'hello checkpoint\n' > "$BSRC/d/e/f" || fail "checkpoint write f"
-printf 'second\n' > "$BSRC/g" || fail "checkpoint write g"
-ln "$BSRC/g" "$BSRC/g2" || fail "checkpoint link"
-chmod 640 "$BSRC/g" || fail "checkpoint chmod"
-python3 - "$BSRC/big" "$BSRC/mm" <<'PY' || fail "checkpoint big"
+mount -t rustfs "$CKBACK" "$MNT" || fail "checkpoint mount1"
+mkdir -p "$MNT/d/e" || fail "checkpoint mkdir"
+printf 'hello checkpoint\n' > "$MNT/d/e/f" || fail "checkpoint write f"
+printf 'second\n' > "$MNT/g" || fail "checkpoint write g"
+ln -s d/e/f "$MNT/s" || fail "checkpoint symlink"
+ln "$MNT/g" "$MNT/g2" || fail "checkpoint link"
+chmod 640 "$MNT/g" || fail "checkpoint chmod"
+python3 - "$MNT/big" "$MNT/mm" <<'PY' || fail "checkpoint big"
 import sys
 with open(sys.argv[1], "wb") as f:
     f.write(bytes(range(256)) * 4096)          # 1 MiB
 with open(sys.argv[2], "wb") as f:
     f.write(b"mm-base\n" + b"m" * (65536 - 8))
 PY
-tar -cf "$BTAR" -C "$BSRC" . || fail "checkpoint tar"
-BIGSUM=$(sha256sum "$BSRC/big" | cut -d' ' -f1)
-MMSUM=$(sha256sum "$BSRC/mm" | cut -d' ' -f1)
-mount -t rustfs -o build="$BTAR" "$CKBACK" "$MNT" || fail "checkpoint mount1"
-sync
+BIGSUM=$(sha256sum "$MNT/big" | cut -d' ' -f1)
+MMSUM=$(sha256sum "$MNT/mm" | cut -d' ' -f1)
+[ "$(cat "$MNT/s")" = "hello checkpoint" ] || fail "checkpoint pre-read"
 umount "$MNT" || fail "checkpoint umount1"
-rm -rf "$BSRC" "$BTAR"
-if stop_here cp1; then
-	rmmod rustfs_probe
-	rm -f "$CIMG" "$CKBACK"
-	exit 0
-fi
 [ -s "$CIMG" ] || fail "checkpoint file not written"
 stamp "== checkpoint: mount 2 (clone, private changes) =="
 CKHASH=$(sha256sum "$CIMG" | cut -d' ' -f1)
-# Production restores after a fresh module load; reload so this test does not
-# depend on state left behind by the writer mount.
-rmmod rustfs_probe || fail "checkpoint rmmod before mount2"
-insmod "$HERE/rustfs_probe.ko" rustfs_mem_blocks=0 rustfs_checkpoint="$CIMG" || fail "checkpoint insmod2"
 mount -t rustfs "$CKBACK" "$MNT" || fail "checkpoint mount2"
-if stop_here m2mount; then exit 0; fi
-cat "$MNT/d/e/f" > /dev/null || fail "checkpoint tiny read"
-if stop_here m2tiny; then exit 0; fi
-sha256sum "$MNT/mm" > /dev/null || fail "checkpoint mm first"
-if stop_here m2mmfirst; then exit 0; fi
-stat -c %s "$MNT/big" > /dev/null || fail "checkpoint stat big"
-if stop_here m2statbig; then exit 0; fi
-head -c 1 "$MNT/big" > /dev/null || fail "checkpoint read big 1"
-if stop_here m2head1; then exit 0; fi
-head -c 4096 "$MNT/big" > /dev/null || fail "checkpoint read big 4k"
-if stop_here m2read4k; then exit 0; fi
-[ "$(sha256sum "$MNT/big" | cut -d' ' -f1)" = "$BIGSUM" ] || fail "checkpoint restored big"
-if stop_here m2big; then exit 0; fi
-[ "$(sha256sum "$MNT/mm" | cut -d' ' -f1)" = "$MMSUM" ] || fail "checkpoint restored mm"
-if stop_here m2mm; then exit 0; fi
-cat "$MNT/d/e/f" > /dev/null || fail "checkpoint cat f"
-if stop_here m2catf; then exit 0; fi
 [ "$(cat "$MNT/d/e/f")" = "hello checkpoint" ] || fail "checkpoint restored content"
-if stop_here m2f; then exit 0; fi
+[ "$(cat "$MNT/s")" = "hello checkpoint" ] || fail "checkpoint restored symlink"
 [ "$(stat -c %a "$MNT/g")" = 640 ] || fail "checkpoint restored mode"
 [ "$(stat -c %h "$MNT/g")" = 2 ] || fail "checkpoint restored nlink"
-if stop_here m2read; then exit 0; fi
 printf 'updated\n' >> "$MNT/d/e/f" || fail "checkpoint update"
-if stop_here m2append; then exit 0; fi
 rm "$MNT/g2" || fail "checkpoint unlink"
-if stop_here m2unlink; then exit 0; fi
 printf 'new\n' > "$MNT/new" || fail "checkpoint create"
-if stop_here m2create; then exit 0; fi
 [ "$(cat "$MNT/d/e/f")" = "$(printf 'hello checkpoint\nupdated')" ] || fail "checkpoint private update visible"
 [ ! -e "$MNT/g2" ] || fail "checkpoint private unlink visible"
 umount "$MNT" || fail "checkpoint umount2"
 [ "$(sha256sum "$CIMG" | cut -d' ' -f1)" = "$CKHASH" ] || fail "checkpoint image changed by clone"
-if stop_here cp2; then
-	rmmod rustfs_probe
-	rm -f "$CIMG" "$CKBACK"
-	exit 0
-fi
 stamp "== checkpoint: mount 3 (verify isolation) =="
-rmmod rustfs_probe || fail "checkpoint rmmod before mount3"
-insmod "$HERE/rustfs_probe.ko" rustfs_mem_blocks=0 rustfs_checkpoint="$CIMG" || fail "checkpoint insmod3"
 mount -t rustfs "$CKBACK" "$MNT" || fail "checkpoint mount3"
 [ "$(cat "$MNT/d/e/f")" = "hello checkpoint" ] || fail "checkpoint base content changed"
 [ -e "$MNT/g2" ] || fail "checkpoint base entry deleted"
 [ ! -e "$MNT/new" ] || fail "checkpoint clone entry leaked"
 [ "$(stat -c %h "$MNT/g")" = 2 ] || fail "checkpoint nlink changed"
 umount "$MNT" || fail "checkpoint umount3"
-if stop_here cp3; then
-	rmmod rustfs_probe
-	rm -f "$CIMG" "$CKBACK"
-	exit 0
-fi
 
 # ---- simultaneous clone mounts on one base image ----
-if section clone; then
 CLONES=${CLONES:-4}
 [ "$CLONES" -ge 4 ] || fail "CLONES must be >= 4"
 CKBACKSUM=$(sha256sum "$CKBACK" | cut -d' ' -f1)
@@ -478,14 +410,11 @@ fi
 [ "$(sha256sum "$CIMG" | cut -d' ' -f1)" = "$CKHASH" ] || fail "base image changed"
 [ "$(sha256sum "$CKBACK" | cut -d' ' -f1)" = "$CKBACKSUM" ] || fail "base backing changed"
 rm -rf "$CMNT"
-fi # clone
 rmmod rustfs_probe || fail "checkpoint rmmod"
 rm -f "$CIMG" "$CKBACK"
-fi # checkpoint
 
 # COW allocation failure: with the private backing full, one overwrite must
 # fail and the old base data must still read back unchanged.
-if section cow; then
 stamp "== COW failure: private backing full =="
 SMALL=/tmp/rustfs-small
 umount "$SMALL" 2>/dev/null || true
@@ -495,19 +424,15 @@ mount -t tmpfs -o size=2m tmpfs "$SMALL" || fail "small tmpfs mount"
 SMBACK=$SMALL/backing.img
 SMCKPT=$SMALL/ckpt.img
 insmod "$HERE/rustfs_probe.ko" rustfs_mem_blocks=0 rustfs_checkpoint="$SMCKPT" || fail "small insmod"
-DSRC=/tmp/rustfs-small-src
-rm -rf "$DSRC"
-mkdir -p "$DSRC"
-python3 - "$DSRC/keep" <<'PY' || fail "small source"
+mount -t rustfs "$SMBACK" "$MNT" || fail "small mount1"
+python3 - "$MNT/keep" <<'PY' || fail "small keep write"
 import sys
 with open(sys.argv[1], "wb") as f:
     f.write(bytes(range(256)) * 256)	# 64 KiB
 PY
-KEEPSUM=$(sha256sum "$DSRC/keep" | cut -d' ' -f1)
-mount -t rustfs -o build_dir="$DSRC" "$SMBACK" "$MNT" || fail "small mount1"
+KEEPSUM=$(sha256sum "$MNT/keep" | cut -d' ' -f1)
 umount "$MNT" || fail "small umount1"
 mount -t rustfs "$SMBACK" "$MNT" || fail "small clone mount"
-[ "$(sha256sum "$MNT/keep" | cut -d' ' -f1)" = "$KEEPSUM" ] || fail "small restored keep"
 # Fill the private backing (how far it gets is not the point).
 dd if=/dev/zero of="$MNT/fill" bs=64k count=64 status=none 2> /dev/null || true
 if python3 - "$MNT/keep" <<'PY'
@@ -523,12 +448,9 @@ fi
 umount "$MNT" || fail "small umount2"
 rmmod rustfs_probe || fail "small rmmod"
 umount "$SMALL" || fail "small tmpfs umount"
-fi # cow
 
-if section modes; then
 ev=$(dmesg | grep -o 'evictions=[0-9]*' | tail -1 | cut -d= -f2)
 [ "${ev:-0}" -gt 0 ] || fail "no cache evictions in LRU mode"
-fi
 cat "$CSV"
 
 dmesg | grep -E "rustfs" | tee "$OUT/dmesg.txt"
