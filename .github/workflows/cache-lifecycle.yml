@@ -79,12 +79,13 @@ jobs:
           mkfs.erofs --quiet "$ART/tree.erofs" "$SRC"
           t1=$(date +%s%N)
           echo "erofs_gen_ms,$(( (t1 - t0) / 1000000 ))" >> "$ART/metrics.csv"
-          truncate -s 3G "$ART/rustfs.back"
+          truncate -s $(( $(du -sb "$SRC" | cut -f1) + 64*1024*1024 )) "$ART/rustfs.back"
           sudo insmod experiments/rust-freestanding/vfs_probe/rustfs_probe.ko \
             rustfs_mem_blocks=0 rustfs_checkpoint="$ART/rustfs.ckpt"
           mkdir -p /tmp/rustfs-mnt
           t0=$(date +%s%N)
-          sudo mount -t rustfs -o build_dir="$SRC" "$ART/rustfs.back" /tmp/rustfs-mnt
+          sudo mount -t rustfs "$ART/rustfs.back" /tmp/rustfs-mnt
+          sudo cp -a "$SRC/." /tmp/rustfs-mnt/
           t1=$(date +%s%N)
           echo "rustfs_ingest_ms,$(( (t1 - t0) / 1000000 ))" >> "$ART/metrics.csv"
           t0=$(date +%s%N)
@@ -93,8 +94,10 @@ jobs:
           echo "rustfs_save_ms,$(( (t1 - t0) / 1000000 ))" >> "$ART/metrics.csv"
           sudo rmmod rustfs_probe
           mkdir -p "$ART/ac" "$ART/fc"
-          cp "$ART/rustfs.ckpt" "$ART/ac/rustfs.ckpt"
-          cp "$ART/rustfs.ckpt" "$ART/fc/rustfs.ckpt"
+          cp "$ART/rustfs.ckpt" "$ART/ac/"
+          cp "$ART/rustfs.back" "$ART/ac/"
+          cp "$ART/rustfs.ckpt" "$ART/fc/"
+          cp "$ART/rustfs.back" "$ART/fc/"
           sudo chown -R "$(id -u):$(id -g)" "$ART"
           for f in tree.tar tree.erofs rustfs.ckpt; do
             echo "${f}_bytes,$(stat -c %s "$ART/$f")" >> "$ART/metrics.csv"
@@ -214,20 +217,20 @@ jobs:
           sudo umount "$MNT/lower" || true
 
           # rustfs checkpoint (actions/cache copy)
-          cp "$ART/ac/rustfs.ckpt" "$ART/rustfs-back"
-          timed rustfs_insmod sudo insmod /tmp/ko/rustfs_probe.ko rustfs_mem_blocks=0
+          export CKPT=$ART/ac/rustfs.ckpt BACK=$ART/ac/rustfs.back
+          timed rustfs_insmod sudo insmod /tmp/ko/rustfs_probe.ko rustfs_mem_blocks=0 rustfs_checkpoint="$CKPT"
           mkdir -p "$MNT/rustfs"
-          timed rustfs_mount sudo mount -t rustfs "$ART/rustfs-back" "$MNT/rustfs"
+          timed rustfs_mount sudo mount -t rustfs "$BACK" "$MNT/rustfs"
           timed rustfs_first cat "$(find "$MNT/rustfs" -type f | head -1)"
           timed rustfs_scan bash -c "find '$MNT/rustfs' -type f -print0 | xargs -0 -r cat > /dev/null"
           timed rustfs_umount sudo umount "$MNT/rustfs"
           sudo rmmod rustfs_probe || true
 
           # rustfs checkpoint downloaded by fast-cache-action
-          cp "$ART/fc/rustfs.ckpt" "$ART/rustfs-fc-back"
-          timed rustfs_fc_insmod sudo insmod /tmp/ko/rustfs_probe.ko rustfs_mem_blocks=0
+          export CKPT=$ART/fc/rustfs.ckpt BACK=$ART/fc/rustfs.back
+          timed rustfs_fc_insmod sudo insmod /tmp/ko/rustfs_probe.ko rustfs_mem_blocks=0 rustfs_checkpoint="$CKPT"
           mkdir -p "$MNT/rustfs-fc"
-          timed rustfs_fc_mount sudo mount -t rustfs "$ART/rustfs-fc-back" "$MNT/rustfs-fc"
+          timed rustfs_fc_mount sudo mount -t rustfs "$BACK" "$MNT/rustfs-fc"
           timed rustfs_fc_scan bash -c "find '$MNT/rustfs-fc' -type f -print0 | xargs -0 -r cat > /dev/null"
           timed rustfs_fc_umount sudo umount "$MNT/rustfs-fc"
           sudo rmmod rustfs_probe || true
