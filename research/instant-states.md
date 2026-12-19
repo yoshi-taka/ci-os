@@ -144,9 +144,15 @@ restore の実測結果を見てから判断する。
 参照して chunk ポインタを張り（ファイル数に比例するコピーなし）、最初の変更で
 chunk 単位に COW する。metadata は (chunks, slots, len) だけで、ポインタ・index
 chunk・source state は image に含めない。境界・整合・alignment を検証し、
-cargo test で読み出し・更新・成長・不正 image を確認済み。次は NamespaceOver の
-各 store と allocator state をこの形式に載せ、mount 時に backing file の image を
-読み込む C ブリッジを接続する。
+cargo test で読み出し・更新・成長・不正 image を確認済み。
+
+カーネル統合（run 50461464677、vfs-probe 成功）: namespace の全 store、
+node free list、buddy の free head/total、name arena の free head、FILES、
+file free list、共有 extent arena（free head/bump/live）、NEXT_BLOCK、DATA_NEXT
+を 1 つの checkpoint に載せ、mount で vmalloc した image へ直接参照、umount で
+書き出す。3 回 mount して、復元後の内容・symlink・mode・nlink と、
+復元後の更新・削除・新規作成が次回 mount でも見えることを確認した。
+allocator の復元は free head 等のスカラのみで、全ファイル走査はない。
 
 ## 6. 計測計画
 
