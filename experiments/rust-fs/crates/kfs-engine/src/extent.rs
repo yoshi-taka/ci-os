@@ -6,6 +6,9 @@
 //!
 //! The storage is generic (`ExtentStore`): `Vec<Extent>` in userspace and a
 //! kernel-provided chunked store in the module, with the same algorithm.
+//! A store may need a context to reach its memory (the kernel store needs the
+//! mount id for its per-mount extent arena); it is passed through every
+//! operation instead of being kept in module-wide state.
 
 use core::cmp::{self, Ordering};
 
@@ -34,13 +37,16 @@ impl Extent {
 /// Storage backing an `ExtentMap`. Implementations must behave like an
 /// indexable sequence; `ExtentMap` only uses the operations below.
 pub trait ExtentStore {
+    /// Handle needed to reach the store's memory. `()` when the store owns it.
+    type Ctx;
+
     fn len(&self) -> usize;
-    fn get(&self, i: usize) -> Option<Extent>;
-    fn set(&mut self, i: usize, e: Extent);
-    fn try_reserve(&mut self, extra: usize) -> Result<(), Error>;
-    fn insert(&mut self, i: usize, e: Extent);
-    fn remove(&mut self, i: usize);
-    fn truncate(&mut self, n: usize);
+    fn get(&self, i: usize, ctx: &Self::Ctx) -> Option<Extent>;
+    fn set(&mut self, i: usize, e: Extent, ctx: &Self::Ctx);
+    fn try_reserve(&mut self, extra: usize, ctx: &Self::Ctx) -> Result<(), Error>;
+    fn insert(&mut self, i: usize, e: Extent, ctx: &Self::Ctx);
+    fn remove(&mut self, i: usize, ctx: &Self::Ctx);
+    fn truncate(&mut self, n: usize, ctx: &Self::Ctx);
 
     fn is_empty(&self) -> bool {
         self.len() == 0
@@ -84,17 +90,21 @@ impl<S: ExtentStore> ExtentMap<S> {
     }
 
     /// Extents in file-offset order.
-    pub fn extents(&self) -> Extents<'_, S> {
-        Extents { map: self, idx: 0 }
+    pub fn extents_ctx<'a>(&'a self, ctx: &'a S::Ctx) -> Extents<'a, S> {
+        Extents {
+            map: self,
+            ctx,
+            idx: 0,
+        }
     }
 
     /// Mapped data offset and remaining mapped length at `foff`, if any.
-    pub fn lookup(&self, foff: u64) -> Option<(u64, u64)> {
-        let i = self.upper_bound(|e| e.foff <= foff);
+    pub fn lookup_ctx(&self, foff: u64, ctx: &S::Ctx) -> Option<(u64, u64)> {
+        let i = self.upper_bound_ctx(|e| e.foff <= foff, ctx);
         if i == 0 {
             return None;
         }
-        let e = self.extents.get(i - 1)?;
+        let e = self.extents.get(i - 1, ctx)?;
         if foff < e.end() {
             Some((e.doff + (foff - e.foff), e.end() - foff))
         } else {
@@ -103,10 +113,16 @@ impl<S: ExtentStore> ExtentMap<S> {
     }
 
     /// Cover `[foff, foff + len)` exactly with mapped segments and holes.
-    pub fn segments(&self, foff: u64, len: u64) -> Segments<'_, S> {
+    pub fn segments_ctx<'a>(
+        &'a self,
+        foff: u64,
+        len: u64,
+        ctx: &'a S::Ctx,
+    ) -> Segments<'a, S> {
         let end = foff.saturating_add(len);
         Segments {
             map: self,
+            ctx,
             idx: 0,
             pos: foff,
             end,
@@ -115,7 +131,13 @@ impl<S: ExtentStore> ExtentMap<S> {
 
     /// Install a mapping, newest wins: older extents overlapping the range are
     /// trimmed, split or removed. On `Err` the map is unchanged.
-    pub fn insert(&mut self, foff: u64, doff: u64, len: u64) -> Result<(), Error> {
+    pub fn insert_ctx(
+        &mut self,
+        foff: u64,
+        doff: u64,
+        len: u64,
+        ctx: &S::Ctx,
+    ) -> Result<(), Error> {
         if len == 0 {
             return Ok(());
         }
@@ -125,15 +147,15 @@ impl<S: ExtentStore> ExtentMap<S> {
         // At most one new extent plus at most one split of an extent that
         // strictly contains the range. Reserve both before mutating.
         let split = (0..self.extents.len())
-            .filter_map(|i| self.extents.get(i))
+            .filter_map(|i| self.extents.get(i, ctx))
             .any(|e| e.foff < foff && e.end() > end);
         self.extents
-            .try_reserve(1 + usize::from(split))
+            .try_reserve(1 + usize::from(split), ctx)
             .map_err(|_| Error::NoMem)?;
 
         let mut i = 0;
         while i < self.extents.len() {
-            let e = match self.extents.get(i) {
+            let e = match self.extents.get(i, ctx) {
                 Some(e) => e,
                 None => break,
             };
@@ -147,6 +169,7 @@ impl<S: ExtentStore> ExtentMap<S> {
                             len: foff - e.foff,
                             ..e
                         },
+                        ctx,
                     );
                     self.extents.insert(
                         i + 1,
@@ -155,6 +178,7 @@ impl<S: ExtentStore> ExtentMap<S> {
                             doff: e.doff + (end - e.foff),
                             len: eend - end,
                         },
+                        ctx,
                     );
                     i += 2;
                 }
@@ -165,6 +189,7 @@ impl<S: ExtentStore> ExtentMap<S> {
                             len: foff - e.foff,
                             ..e
                         },
+                        ctx,
                     );
                     i += 1;
                 }
@@ -176,56 +201,57 @@ impl<S: ExtentStore> ExtentMap<S> {
                             doff: e.doff + (end - e.foff),
                             len: eend - end,
                         },
+                        ctx,
                     );
                     i += 1;
                 }
                 _ => {
-                    self.extents.remove(i);
+                    self.extents.remove(i, ctx);
                 }
             }
         }
 
-        let at = self.upper_bound(|e| e.foff < foff);
-        self.extents.insert(at, Extent { foff, doff, len });
-        self.merge_neighbors(at);
-        debug_assert!(self.invariants_hold());
+        let at = self.upper_bound_ctx(|e| e.foff < foff, ctx);
+        self.extents.insert(at, Extent { foff, doff, len }, ctx);
+        self.merge_neighbors_ctx(at, ctx);
+        debug_assert!(self.invariants_hold_ctx(ctx));
         Ok(())
     }
 
     /// Drop everything at or past `size`, trimming the extent that straddles
     /// it. Does not allocate.
-    pub fn truncate(&mut self, size: u64) {
+    pub fn truncate_ctx(&mut self, size: u64, ctx: &S::Ctx) {
         let mut keep = 0;
         while keep < self.extents.len() {
-            match self.extents.get(keep) {
+            match self.extents.get(keep, ctx) {
                 Some(e) if e.foff < size => keep += 1,
                 _ => break,
             }
         }
-        self.extents.truncate(keep);
+        self.extents.truncate(keep, ctx);
         if keep > 0 {
-            if let Some(e) = self.extents.get(keep - 1) {
+            if let Some(e) = self.extents.get(keep - 1, ctx) {
                 if e.end() > size {
                     let nlen = size - e.foff;
                     if nlen == 0 {
-                        self.extents.truncate(keep - 1);
+                        self.extents.truncate(keep - 1, ctx);
                     } else {
-                        self.extents.set(keep - 1, Extent { len: nlen, ..e });
+                        self.extents.set(keep - 1, Extent { len: nlen, ..e }, ctx);
                     }
                 }
             }
         }
-        debug_assert!(self.invariants_hold());
+        debug_assert!(self.invariants_hold_ctx(ctx));
     }
 
     /// First index where `pred` is false, assuming a monotone predicate.
-    fn upper_bound(&self, mut pred: impl FnMut(Extent) -> bool) -> usize {
+    fn upper_bound_ctx(&self, mut pred: impl FnMut(Extent) -> bool, ctx: &S::Ctx) -> usize {
         let mut lo = 0;
         let mut hi = self.extents.len();
 
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
-            match self.extents.get(mid) {
+            match self.extents.get(mid, ctx) {
                 Some(e) if pred(e) => lo = mid + 1,
                 _ => hi = mid,
             }
@@ -233,18 +259,18 @@ impl<S: ExtentStore> ExtentMap<S> {
         lo
     }
 
-    fn merge_neighbors(&mut self, mut i: usize) {
+    fn merge_neighbors_ctx(&mut self, mut i: usize, ctx: &S::Ctx) {
         let prev = i.checked_sub(1).and_then(|p| {
-            let a = self.extents.get(p)?;
-            let b = self.extents.get(i)?;
+            let a = self.extents.get(p, ctx)?;
+            let b = self.extents.get(i, ctx)?;
             a.mergeable(&b).then_some(p)
         });
         if let Some(p) = prev {
-            let a = match self.extents.get(p) {
+            let a = match self.extents.get(p, ctx) {
                 Some(a) => a,
                 None => return,
             };
-            let b = match self.extents.get(i) {
+            let b = match self.extents.get(i, ctx) {
                 Some(b) => b,
                 None => return,
             };
@@ -254,25 +280,26 @@ impl<S: ExtentStore> ExtentMap<S> {
                     len: a.len + b.len,
                     ..a
                 },
+                ctx,
             );
-            self.extents.remove(i);
+            self.extents.remove(i, ctx);
             i = p;
         }
         let next = {
-            let a = match self.extents.get(i) {
+            let a = match self.extents.get(i, ctx) {
                 Some(a) => a,
                 None => return,
             };
             self.extents
-                .get(i + 1)
+                .get(i + 1, ctx)
                 .and_then(|b| a.mergeable(&b).then_some(i + 1))
         };
         if let Some(q) = next {
-            let a = match self.extents.get(i) {
+            let a = match self.extents.get(i, ctx) {
                 Some(a) => a,
                 None => return,
             };
-            let b = match self.extents.get(q) {
+            let b = match self.extents.get(q, ctx) {
                 Some(b) => b,
                 None => return,
             };
@@ -282,15 +309,16 @@ impl<S: ExtentStore> ExtentMap<S> {
                     len: a.len + b.len,
                     ..a
                 },
+                ctx,
             );
-            self.extents.remove(q);
+            self.extents.remove(q, ctx);
         }
     }
 
-    fn invariants_hold(&self) -> bool {
+    fn invariants_hold_ctx(&self, ctx: &S::Ctx) -> bool {
         let mut prev_end = 0;
         for i in 0..self.extents.len() {
-            let e = match self.extents.get(i) {
+            let e = match self.extents.get(i, ctx) {
                 Some(e) => e,
                 None => return false,
             };
@@ -309,6 +337,30 @@ impl<S: ExtentStore> ExtentMap<S> {
     }
 }
 
+/// Stores that own their memory use `()` as the context; keep the original
+/// call shape for them (userspace tests, the Vec-backed engine).
+impl<S: ExtentStore<Ctx = ()>> ExtentMap<S> {
+    pub fn extents(&self) -> Extents<'_, S> {
+        self.extents_ctx(&())
+    }
+
+    pub fn lookup(&self, foff: u64) -> Option<(u64, u64)> {
+        self.lookup_ctx(foff, &())
+    }
+
+    pub fn segments(&self, foff: u64, len: u64) -> Segments<'_, S> {
+        self.segments_ctx(foff, len, &())
+    }
+
+    pub fn insert(&mut self, foff: u64, doff: u64, len: u64) -> Result<(), Error> {
+        self.insert_ctx(foff, doff, len, &())
+    }
+
+    pub fn truncate(&mut self, size: u64) {
+        self.truncate_ctx(size, &())
+    }
+}
+
 impl<S: ExtentStore + Default> Default for ExtentMap<S> {
     fn default() -> Self {
         Self {
@@ -320,6 +372,7 @@ impl<S: ExtentStore + Default> Default for ExtentMap<S> {
 /// Iterator over a map's extents.
 pub struct Extents<'a, S: ExtentStore> {
     map: &'a ExtentMap<S>,
+    ctx: &'a S::Ctx,
     idx: usize,
 }
 
@@ -327,7 +380,7 @@ impl<S: ExtentStore> Iterator for Extents<'_, S> {
     type Item = Extent;
 
     fn next(&mut self) -> Option<Extent> {
-        let e = self.map.extents.get(self.idx)?;
+        let e = self.map.extents.get(self.idx, self.ctx)?;
         self.idx += 1;
         Some(e)
     }
@@ -336,6 +389,7 @@ impl<S: ExtentStore> Iterator for Extents<'_, S> {
 /// Iterator over the exact cover of a file range.
 pub struct Segments<'a, S: ExtentStore> {
     map: &'a ExtentMap<S>,
+    ctx: &'a S::Ctx,
     idx: usize,
     pos: u64,
     end: u64,
@@ -351,12 +405,12 @@ impl<S: ExtentStore> Iterator for Segments<'_, S> {
         while self
             .map
             .extents
-            .get(self.idx)
+            .get(self.idx, self.ctx)
             .is_some_and(|e| e.end() <= self.pos)
         {
             self.idx += 1;
         }
-        let (doff, next) = match self.map.extents.get(self.idx) {
+        let (doff, next) = match self.map.extents.get(self.idx, self.ctx) {
             Some(e) if e.foff <= self.pos => (Some(e.doff + (self.pos - e.foff)), e.end()),
             Some(e) => (None, e.foff),
             None => (None, self.end),

@@ -120,8 +120,8 @@ u64 kfs_priv_len(u32 ctx);
 ssize_t kfs_priv_read(u32 ctx, u64 off, void *buf, size_t len);
 ssize_t kfs_priv_write(u32 ctx, u64 off, const void *buf, size_t len);
 void kfs_report(u64 reloads, u64 evictions, u64 writeback, u64 written, u64 read);
-void kfs_lock(void);
-void kfs_unlock(void);
+void kfs_lock(u32 ctx);
+void kfs_unlock(u32 ctx);
 void kfs_report_data(u64 write_calls, u64 write_bytes, u64 read_calls,
 		     u64 read_bytes, u64 data_alloc, u64 extents);
 void kfs_report_extents(u64 files, u64 extents, u64 spilled, u64 arena_used,
@@ -134,30 +134,37 @@ void kfs_trace(u32 step, u64 a, u64 b)
 	pr_info("rustfs: trace step=%u a=%llu b=%llu\n", step, a, b);
 }
 
-/* Serializes the Rust engine/store; see the Guard in vfs_probe_rust.rs. */
-static DEFINE_MUTEX(rustfs_engine_lock);
-/* Time spent waiting for that lock, recorded only on the contended path so
- * the uncontended fast path stays a single trylock. */
+/*
+ * One lock per mount context: independent Ctx values share nothing mutable
+ * except the chunk registry and the base image, which have their own locks.
+ * Time spent waiting is recorded only on the contended path so the
+ * uncontended fast path stays a single trylock.
+ */
+static struct mutex rustfs_ctx_locks[RUSTFS_MAX_CTX];
+static DEFINE_MUTEX(rustfs_chunk_lock);
 static atomic64_t rustfs_lock_wait_ns = ATOMIC64_INIT(0);
 static atomic_t rustfs_lock_contended = ATOMIC_INIT(0);
 /* Protects the shared image refcount and the ctx -> mount table. */
 static DEFINE_MUTEX(rustfs_global_lock);
 
-void kfs_lock(void)
+void kfs_lock(u32 ctx)
 {
 	u64 t0;
 
-	if (likely(mutex_trylock(&rustfs_engine_lock)))
+	if (ctx >= RUSTFS_MAX_CTX)
+		return;
+	if (likely(mutex_trylock(&rustfs_ctx_locks[ctx])))
 		return;
 	atomic_inc(&rustfs_lock_contended);
 	t0 = ktime_get_ns();
-	mutex_lock(&rustfs_engine_lock);
+	mutex_lock(&rustfs_ctx_locks[ctx]);
 	atomic64_add(ktime_get_ns() - t0, &rustfs_lock_wait_ns);
 }
 
-void kfs_unlock(void)
+void kfs_unlock(u32 ctx)
 {
-	mutex_unlock(&rustfs_engine_lock);
+	if (ctx < RUSTFS_MAX_CTX)
+		mutex_unlock(&rustfs_ctx_locks[ctx]);
 }
 
 static void rustfs_report_lock(void)
@@ -419,10 +426,12 @@ void *kfs_chunk_alloc(size_t bytes)
 	h = kmalloc(bytes + sizeof(*h), GFP_KERNEL_ACCOUNT);
 	if (!h)
 		return NULL;
+	mutex_lock(&rustfs_chunk_lock);
 	if (rustfs_nreuse) {
 		i = rustfs_chunk_reuse[--rustfs_nreuse];
 	} else {
 		if (rustfs_nchunks >= RUSTFS_CHUNKS_MAX) {
+			mutex_unlock(&rustfs_chunk_lock);
 			kfree(h);
 			return NULL;
 		}
@@ -431,26 +440,30 @@ void *kfs_chunk_alloc(size_t bytes)
 	h->magic = RUSTFS_CHUNK_MAGIC;
 	h->index = i;
 	rustfs_chunks[i] = h;
+	mutex_unlock(&rustfs_chunk_lock);
 	return h + 1;
 }
 
 void kfs_chunk_free(void *p, size_t bytes)
 {
-	struct rustfs_chunk_hdr *h;
+	struct rustfs_chunk_hdr *h, *dead = NULL;
 	u32 i;
 
 	(void)bytes;
 	if (!p)
 		return;
+	mutex_lock(&rustfs_chunk_lock);
 	h = (struct rustfs_chunk_hdr *)p - 1;
-	if (h->magic != RUSTFS_CHUNK_MAGIC)
-		return;
-	i = h->index;
-	h->magic = 0;
-	rustfs_chunks[i] = NULL;
-	if (rustfs_nreuse < RUSTFS_CHUNKS_MAX)
-		rustfs_chunk_reuse[rustfs_nreuse++] = i;
-	kfree(h);
+	if (h->magic == RUSTFS_CHUNK_MAGIC) {
+		i = h->index;
+		h->magic = 0;
+		rustfs_chunks[i] = NULL;
+		if (rustfs_nreuse < RUSTFS_CHUNKS_MAX)
+			rustfs_chunk_reuse[rustfs_nreuse++] = i;
+		dead = h;
+	}
+	mutex_unlock(&rustfs_chunk_lock);
+	kfree(dead);
 }
 
 void kfs_report_extents(u64 files, u64 extents, u64 spilled, u64 arena_used,
@@ -1425,10 +1438,12 @@ static struct file_system_type rustfs_fs_type = {
 
 static int __init rustfs_probe_init(void)
 {
-	int ret;
+	int ret, i;
 	u64 ctx_size = rustfs_ctx_size();
 	u64 ctx_max = rustfs_ctx_max();
 
+	for (i = 0; i < RUSTFS_MAX_CTX; i++)
+		mutex_init(&rustfs_ctx_locks[i]);
 	ret = register_filesystem(&rustfs_fs_type);
 	if (ret)
 		return ret;
@@ -1452,6 +1467,7 @@ static void __exit rustfs_probe_exit(void)
 		rustfs_image_len = 0;
 	}
 	mutex_unlock(&rustfs_global_lock);
+	mutex_lock(&rustfs_chunk_lock);
 	for (i = 0; i < rustfs_nchunks; i++) {
 		if (rustfs_chunks[i])
 			kfree(rustfs_chunks[i]);
@@ -1459,6 +1475,7 @@ static void __exit rustfs_probe_exit(void)
 	}
 	rustfs_nchunks = 0;
 	rustfs_nreuse = 0;
+	mutex_unlock(&rustfs_chunk_lock);
 	pr_info("rustfs: unregistered\n");
 }
 

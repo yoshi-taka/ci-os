@@ -665,33 +665,35 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
 impl<S: ChunkSource, const INLINE: usize, const INDEX: usize> ExtentStore
     for ChunkedVec<S, Extent, INLINE, INDEX>
 {
+    type Ctx = ();
+
     fn len(&self) -> usize {
         ChunkedVec::len(self)
     }
 
-    fn get(&self, i: usize) -> Option<Extent> {
+    fn get(&self, i: usize, _ctx: &()) -> Option<Extent> {
         ChunkedVec::get(self, i).copied()
     }
 
-    fn set(&mut self, i: usize, e: Extent) {
+    fn set(&mut self, i: usize, e: Extent, _ctx: &()) {
         if let Some(s) = ChunkedVec::get_mut(self, i) {
             *s = e;
         }
     }
 
-    fn try_reserve(&mut self, extra: usize) -> Result<(), Error> {
+    fn try_reserve(&mut self, extra: usize, _ctx: &()) -> Result<(), Error> {
         ChunkedVec::try_reserve(self, extra)
     }
 
-    fn insert(&mut self, i: usize, e: Extent) {
+    fn insert(&mut self, i: usize, e: Extent, _ctx: &()) {
         self.insert_at(i, e);
     }
 
-    fn remove(&mut self, i: usize) {
+    fn remove(&mut self, i: usize, _ctx: &()) {
         self.remove_at(i);
     }
 
-    fn truncate(&mut self, n: usize) {
+    fn truncate(&mut self, n: usize, _ctx: &()) {
         ChunkedVec::truncate(self, n);
     }
 }

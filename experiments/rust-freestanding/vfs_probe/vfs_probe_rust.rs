@@ -90,8 +90,8 @@ extern "C" {
         data_alloc: u64,
         extents: u64,
     );
-    fn kfs_lock();
-    fn kfs_unlock();
+    fn kfs_lock(ctx: u32);
+    fn kfs_unlock(ctx: u32);
     fn kfs_trace(step: u32, a: u64, b: u64);
     fn kfs_report_extents(
         files: u64,
@@ -306,16 +306,6 @@ impl SharedExtents {
     }
 }
 
-static mut CURRENT_ARENA: *mut SharedExtents = core::ptr::null_mut();
-
-fn arena() -> Option<&'static mut SharedExtents> {
-    unsafe { CURRENT_ARENA.as_mut() }
-}
-
-fn arena_ref() -> Option<&'static SharedExtents> {
-    unsafe { CURRENT_ARENA.as_ref() }
-}
-
 /// Per-file extent storage: inline array first, shared arena range after.
 struct FileExtents {
     len: u32,
@@ -372,10 +362,10 @@ impl FileExtents {
         }
     }
 
-    /// Return a spilled range to the arena.
-    fn release(&mut self) {
+    /// Return a spilled range to the arena of `ctx`.
+    fn release(&mut self, ctx: u32) {
         if self.cap != 0 {
-            if let Some(a) = arena() {
+            if let Some(a) = arena_of(ctx) {
                 a.free(self.cap.trailing_zeros() as u8, self.off);
             }
         }
@@ -386,31 +376,33 @@ impl FileExtents {
 }
 
 impl extent::ExtentStore for FileExtents {
+    type Ctx = u32;
+
     fn len(&self) -> usize {
         self.len as usize
     }
 
-    fn get(&self, i: usize) -> Option<extent::Extent> {
+    fn get(&self, i: usize, ctx: &u32) -> Option<extent::Extent> {
         if i >= self.len as usize {
             return None;
         }
-        self.get_in(arena_ref(), i)
+        self.get_in(arena_ref_of(*ctx), i)
     }
 
-    fn set(&mut self, i: usize, e: extent::Extent) {
+    fn set(&mut self, i: usize, e: extent::Extent, ctx: &u32) {
         if i < self.len as usize {
-            self.set_in(arena(), i, e);
+            self.set_in(arena_of(*ctx), i, e);
         }
     }
 
-    fn try_reserve(&mut self, extra: usize) -> Result<()> {
+    fn try_reserve(&mut self, extra: usize, ctx: &u32) -> Result<()> {
         let need = self.len as usize + extra;
         if need <= self.capacity() {
             return Ok(());
         }
         let ncap = need.next_power_of_two().max(4);
         let order = ncap.trailing_zeros() as u8;
-        let Some(a) = arena() else {
+        let Some(a) = arena_of(*ctx) else {
             unsafe { kfs_trace(4, need as u64, 0) };
             return Err(Error::NoMem);
         };
@@ -434,8 +426,8 @@ impl extent::ExtentStore for FileExtents {
         Ok(())
     }
 
-    fn insert(&mut self, i: usize, e: extent::Extent) {
-        let mut a = arena();
+    fn insert(&mut self, i: usize, e: extent::Extent, ctx: &u32) {
+        let mut a = arena_of(*ctx);
         let mut j = self.len as usize;
         while j > i {
             if let Some(x) = self.get_in(a.as_deref(), j - 1) {
@@ -450,8 +442,8 @@ impl extent::ExtentStore for FileExtents {
         }
     }
 
-    fn remove(&mut self, i: usize) {
-        let mut a = arena();
+    fn remove(&mut self, i: usize, ctx: &u32) {
+        let mut a = arena_of(*ctx);
         let mut j = i;
         while j + 1 < self.len as usize {
             if let Some(x) = self.get_in(a.as_deref(), j + 1) {
@@ -462,7 +454,7 @@ impl extent::ExtentStore for FileExtents {
         self.len = self.len.saturating_sub(1);
     }
 
-    fn truncate(&mut self, n: usize) {
+    fn truncate(&mut self, n: usize, _ctx: &u32) {
         self.len = (self.len as usize).min(n) as u32;
     }
 }
@@ -485,6 +477,38 @@ type FileFree = chunked::ChunkedVec<KernelSource, u32, 4, 8>;
 
 // ---------------- per-mount contexts ----------------
 
+/// Per-mount counters. They used to be module globals; with one lock per
+/// mount they must live with the mount instead of racing across contexts.
+struct CtxStats {
+    data_alloc: u64,
+    write_calls: u64,
+    write_bytes: u64,
+    read_calls: u64,
+    read_bytes: u64,
+    ext_files: u64,
+    ext_total: u64,
+    ext_spilled: u64,
+    ext_hist: [u64; EXT_HIST_N],
+    size_hist: [u64; SIZE_HIST_N],
+}
+
+impl CtxStats {
+    const fn new() -> Self {
+        Self {
+            data_alloc: 0,
+            write_calls: 0,
+            write_bytes: 0,
+            read_calls: 0,
+            read_bytes: 0,
+            ext_files: 0,
+            ext_total: 0,
+            ext_spilled: 0,
+            ext_hist: [0; EXT_HIST_N],
+            size_hist: [0; SIZE_HIST_N],
+        }
+    }
+}
+
 /// One mount's engine state. The fields used to be module globals; they are
 /// grouped here so several mounts can run at once. Accessors below take a
 /// field's address from the static array directly, so two fields can be
@@ -499,6 +523,7 @@ struct Ctx {
     next_block: u64,
     data_next: u64,
     clone: bool,
+    stats: CtxStats,
 }
 
 static mut CTX: [MaybeUninit<Ctx>; MAX_CTX] = [const { MaybeUninit::uninit() }; MAX_CTX];
@@ -529,32 +554,22 @@ macro_rules! ctx_field {
     }};
 }
 
-/// Serializes engine/store calls. The kernel can enter the VFS concurrently;
-/// this is a correctness lock, not the final design (contention is not yet
-/// measured). It is never held across a VFS wait such as iget_locked().
-///
-/// Entering a context also publishes its extent arena for the duration of the
-/// call. The lock is global, so this transient handle is unambiguous; it is
-/// deliberately not stored in per-file state, which is checkpointed and would
-/// otherwise carry the creating mount's id into every clone.
-struct Guard;
+/// Serializes engine/store calls for one mount context. The kernel can enter
+/// the VFS concurrently; each mount has its own lock, and the only shared
+/// state left is the chunk registry and the base image lifetime, which have
+/// their own locks in the C shim.
+struct Guard(u32);
 
 impl Guard {
     fn new(ctx: u32) -> Self {
-        unsafe {
-            kfs_lock();
-            CURRENT_ARENA = match ctx_field!(ctx, arena) {
-                Some(p) => p,
-                None => core::ptr::null_mut(),
-            };
-        }
-        Guard
+        unsafe { kfs_lock(ctx) };
+        Guard(ctx)
     }
 }
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        unsafe { kfs_unlock() };
+        unsafe { kfs_unlock(self.0) };
     }
 }
 
@@ -611,7 +626,9 @@ fn dense_alloc(id: u32, len: u64) -> Option<u64> {
             return None;
         }
         *p = end;
-        DATA_ALLOC += len;
+        if let Some(s) = stats_of(id) {
+            s.data_alloc += len;
+        }
         Some(if clone { BASE_LIMIT + off } else { off })
     }
 }
@@ -620,22 +637,23 @@ fn clone_of(id: u32) -> bool {
     unsafe { ctx_field!(id, clone).is_some_and(|p| *p) }
 }
 
-// ---------------- global statistics ----------------
+fn stats_of(id: u32) -> Option<&'static mut CtxStats> {
+    unsafe { ctx_field!(id, stats).map(|p| &mut *p) }
+}
 
-static mut DATA_ALLOC: u64 = 0;
-static mut WRITE_CALLS: u64 = 0;
-static mut WRITE_BYTES: u64 = 0;
-static mut READ_CALLS: u64 = 0;
-static mut READ_BYTES: u64 = 0;
+fn note_write(ctx: u32, r: isize) {
+    if let Some(s) = stats_of(ctx) {
+        s.write_calls += 1;
+        if r > 0 {
+            s.write_bytes += r as u64;
+        }
+    }
+}
 
-// Extent distribution, collected when a file is dropped.
-static mut EXT_FILES: u64 = 0;
-static mut EXT_TOTAL: u64 = 0;
-static mut EXT_SPILLED: u64 = 0;
+// ---------------- statistics ----------------
+
 const EXT_HIST_N: usize = 16;
-static mut EXT_HIST: [u64; EXT_HIST_N] = [0; EXT_HIST_N];
 const SIZE_HIST_N: usize = 8;
-static mut SIZE_HIST: [u64; SIZE_HIST_N] = [0; SIZE_HIST_N];
 
 /// Power-of-four size buckets starting at 4 KiB.
 fn size_bucket(size: u64) -> usize {
@@ -979,6 +997,7 @@ pub extern "C" fn rustfs_ctx_create(id: u32, mem_blocks: u64, clone: bool) -> bo
         core::ptr::addr_of_mut!((*c).next_block).write(1);
         core::ptr::addr_of_mut!((*c).data_next).write(0);
         core::ptr::addr_of_mut!((*c).clone).write(clone);
+        core::ptr::addr_of_mut!((*c).stats).write(CtxStats::new());
         CTX_USED[id as usize] = true;
     }
     true
@@ -1017,18 +1036,29 @@ pub extern "C" fn rustfs_ctx_destroy(id: u32) {
             };
         }
     }
-    if let Some(a) = arena_ref_of(id) {
+    if let Some(s) = stats_of(id) {
+        let (bump, live) = arena_ref_of(id)
+            .map(|a| (a.bump as u64, a.live as u64))
+            .unwrap_or((0, 0));
         unsafe {
             kfs_report_extents(
-                EXT_FILES,
-                EXT_TOTAL,
-                EXT_SPILLED,
-                a.bump as u64,
-                a.live as u64,
-                core::ptr::addr_of!(EXT_HIST) as *const u64,
+                s.ext_files,
+                s.ext_total,
+                s.ext_spilled,
+                bump,
+                live,
+                s.ext_hist.as_ptr(),
                 EXT_HIST_N as u32,
-                core::ptr::addr_of!(SIZE_HIST) as *const u64,
+                s.size_hist.as_ptr(),
                 SIZE_HIST_N as u32,
+            );
+            kfs_report_data(
+                s.write_calls,
+                s.write_bytes,
+                s.read_calls,
+                s.read_bytes,
+                s.data_alloc,
+                s.ext_total,
             );
         }
     }
@@ -1040,7 +1070,6 @@ pub extern "C" fn rustfs_ctx_destroy(id: u32) {
                 let c = (core::ptr::addr_of_mut!(CTX) as *mut Ctx).add(i);
                 core::ptr::drop_in_place(c);
             }
-            CURRENT_ARENA = core::ptr::null_mut();
         }
     }
 }
@@ -1323,19 +1352,21 @@ pub extern "C" fn rustfs_new_file(ctx: u32) -> u32 {
 }
 
 fn record(ctx: u32, h: u32, size: u64) {
-    let Some(files) = files_of(ctx) else { return };
-    let Some(fd) = files.get(h as usize) else {
-        return;
+    let peak = {
+        let Some(files) = files_of(ctx) else { return };
+        let Some(fd) = files.get(h as usize) else {
+            return;
+        };
+        fd.map.store().peak()
     };
-    let peak = fd.map.store().peak();
-    unsafe {
-        EXT_FILES += 1;
-        EXT_TOTAL += peak as u64;
-        EXT_HIST[(peak as usize).min(EXT_HIST_N - 1)] += 1;
+    if let Some(s) = stats_of(ctx) {
+        s.ext_files += 1;
+        s.ext_total += peak as u64;
+        s.ext_hist[(peak as usize).min(EXT_HIST_N - 1)] += 1;
         if peak as usize > INLINE_EXTENTS {
-            EXT_SPILLED += 1;
+            s.ext_spilled += 1;
         }
-        SIZE_HIST[size_bucket(size)] += 1;
+        s.size_hist[size_bucket(size)] += 1;
     }
 }
 
@@ -1354,7 +1385,7 @@ pub extern "C" fn rustfs_drop_file(ctx: u32, h: u32, size: u64) {
     let Some(fd) = files.get_mut(h as usize) else {
         return;
     };
-    fd.map.store_mut().release();
+    fd.map.store_mut().release(ctx);
     if let Some(f) = file_free_of(ctx) {
         let _ = f.push(h);
     }
@@ -1383,17 +1414,17 @@ pub extern "C" fn rustfs_read(ctx: u32, h: u32, buf: *mut u8, n: usize, pos: u64
     let cached = store_of(ctx).is_some();
     let mut done = 0;
 
-    for seg in fd.map.segments(pos, n as u64) {
+    for seg in fd.map.segments_ctx(pos, n as u64, &ctx) {
         let at = (seg.foff - pos) as usize;
         let l = seg.len as usize;
 
         match seg.doff {
             Some(d) if !cached => {
                 let r = unsafe { read_at(ctx, d, buf.add(at), l) };
-                unsafe {
-                    READ_CALLS += 1;
+                if let Some(s) = stats_of(ctx) {
+                    s.read_calls += 1;
                     if r > 0 {
-                        READ_BYTES += r as u64;
+                        s.read_bytes += r as u64;
                     }
                 }
                 if r < 0 {
@@ -1440,7 +1471,7 @@ pub extern "C" fn rustfs_truncate_file(ctx: u32, h: u32, size: u64) {
     let Some(fd) = files.get_mut(h as usize) else {
         return;
     };
-    fd.map.truncate(size);
+    fd.map.truncate_ctx(size, &ctx);
 }
 
 /// Direct-path write: a clone never reuses a base extent, so a partial
@@ -1452,7 +1483,7 @@ fn dense_write(ctx: u32, h: u32, buf: *const u8, n: usize, pos: u64) -> isize {
     {
         let Some(files) = files_of(ctx) else { return -5 };
         let Some(fd) = files.get(h as usize) else { return -5 };
-        if let Some((d, avail)) = fd.map.lookup(pos) {
+        if let Some((d, avail)) = fd.map.lookup_ctx(pos, &ctx) {
             if avail >= want && (!clone || d >= BASE_LIMIT) {
                 reuse = Some(d);
             }
@@ -1460,12 +1491,7 @@ fn dense_write(ctx: u32, h: u32, buf: *const u8, n: usize, pos: u64) -> isize {
     }
     if let Some(d) = reuse {
         let r = unsafe { write_at(ctx, d, buf, n) };
-        unsafe {
-            WRITE_CALLS += 1;
-            if r > 0 {
-                WRITE_BYTES += r as u64;
-            }
-        }
+        note_write(ctx, r);
         return if r == n as isize { n as isize } else { -5 };
     }
 
@@ -1475,12 +1501,7 @@ fn dense_write(ctx: u32, h: u32, buf: *const u8, n: usize, pos: u64) -> isize {
     };
     // Write first: if the backing write fails the old mapping is untouched.
     let r = unsafe { write_at(ctx, d, buf, n) };
-    unsafe {
-        WRITE_CALLS += 1;
-        if r > 0 {
-            WRITE_BYTES += r as u64;
-        }
-    }
+    note_write(ctx, r);
     if r != n as isize {
         unsafe { kfs_trace(2, ctx as u64, r as u64) };
         return -5;
@@ -1489,7 +1510,7 @@ fn dense_write(ctx: u32, h: u32, buf: *const u8, n: usize, pos: u64) -> isize {
     let Some(fd) = files.get_mut(h as usize) else {
         return -5;
     };
-    if fd.map.insert(pos, d, want).is_err() {
+    if fd.map.insert_ctx(pos, d, want, &ctx).is_err() {
         unsafe { kfs_trace(3, ctx as u64, want) };
         return -28;
     }
@@ -1522,7 +1543,7 @@ pub extern "C" fn rustfs_write(
             let Some(files) = files_of(ctx) else { return -5 };
             let Some(fd) = files.get(h as usize) else { return -5 };
             fd.map
-                .lookup(bstart)
+                .lookup_ctx(bstart, &ctx)
                 .filter(|(_, avail)| *avail >= block::BLOCK as u64)
                 .map(|(d, _)| d / block::BLOCK as u64)
         };
@@ -1534,7 +1555,7 @@ pub extern "C" fn rustfs_write(
                 let Some(fd) = files.get_mut(h as usize) else { return -5 };
                 if fd
                     .map
-                    .insert(bstart, id * block::BLOCK as u64, block::BLOCK as u64)
+                    .insert_ctx(bstart, id * block::BLOCK as u64, block::BLOCK as u64, &ctx)
                     .is_err()
                 {
                     return if done > 0 { done as isize } else { -12 };
@@ -1585,28 +1606,8 @@ pub extern "C" fn rustfs_stats() {
 
 #[no_mangle]
 pub extern "C" fn rustfs_exit() {
+    // Each context reports its own counters when it is destroyed.
     for id in 0..MAX_CTX as u32 {
         rustfs_ctx_destroy(id);
-    }
-    unsafe {
-        kfs_report_extents(
-            EXT_FILES,
-            EXT_TOTAL,
-            EXT_SPILLED,
-            0,
-            0,
-            core::ptr::addr_of!(EXT_HIST) as *const u64,
-            EXT_HIST_N as u32,
-            core::ptr::addr_of!(SIZE_HIST) as *const u64,
-            SIZE_HIST_N as u32,
-        );
-        kfs_report_data(
-            WRITE_CALLS,
-            WRITE_BYTES,
-            READ_CALLS,
-            READ_BYTES,
-            DATA_ALLOC,
-            EXT_TOTAL,
-        );
     }
 }

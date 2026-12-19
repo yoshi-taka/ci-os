@@ -21,28 +21,30 @@ impl Bounded {
 }
 
 impl ExtentStore for Bounded {
+    type Ctx = ();
+
     fn len(&self) -> usize {
         self.len
     }
 
-    fn get(&self, i: usize) -> Option<Extent> {
+    fn get(&self, i: usize, _ctx: &()) -> Option<Extent> {
         self.v.get(i).copied().flatten()
     }
 
-    fn set(&mut self, i: usize, e: Extent) {
+    fn set(&mut self, i: usize, e: Extent, _ctx: &()) {
         if let Some(s) = self.v.get_mut(i) {
             *s = Some(e);
         }
     }
 
-    fn try_reserve(&mut self, extra: usize) -> Result<(), Error> {
+    fn try_reserve(&mut self, extra: usize, _ctx: &()) -> Result<(), Error> {
         if self.len + extra > CAP {
             return Err(Error::NoMem);
         }
         Ok(())
     }
 
-    fn insert(&mut self, i: usize, e: Extent) {
+    fn insert(&mut self, i: usize, e: Extent, _ctx: &()) {
         if i > self.len || self.len == CAP {
             return;
         }
@@ -51,7 +53,7 @@ impl ExtentStore for Bounded {
         self.len += 1;
     }
 
-    fn remove(&mut self, i: usize) {
+    fn remove(&mut self, i: usize, _ctx: &()) {
         if i >= self.len {
             return;
         }
@@ -60,7 +62,7 @@ impl ExtentStore for Bounded {
         self.v[self.len] = None;
     }
 
-    fn truncate(&mut self, n: usize) {
+    fn truncate(&mut self, n: usize, _ctx: &()) {
         let n = n.min(self.len);
         for i in n..self.len {
             self.v[i] = None;

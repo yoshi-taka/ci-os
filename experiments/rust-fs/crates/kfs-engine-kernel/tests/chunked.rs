@@ -200,21 +200,21 @@ fn image_import_is_copy_on_write() {
     // Import points into the image: no element copy, only allocator state.
     let mut b = Store::import_image(ImgSource, image_bytes(), n, slots, len).unwrap();
     for i in 0..len {
-        assert_eq!(b.get(i).unwrap().foff, i as u64);
+        assert_eq!(ExtentStore::get(&b, i, &()).unwrap().foff, i as u64);
     }
     // A mutation copies its chunk; the image stays untouched.
     b.set(0, Extent {
         foff: 999,
         doff: 0,
         len: 0,
-    });
-    assert_eq!(b.get(0).unwrap().foff, 999);
+    }, &());
+    assert_eq!(ExtentStore::get(&b, 0, &()).unwrap().foff, 999);
     let first = unsafe {
         core::ptr::read_unaligned(core::ptr::addr_of!(IMG_IMAGE) as *const u64)
     };
     assert_eq!(first, 0);
     // The rest of the chunk came along with the copy.
-    assert_eq!(b.get(1).unwrap().foff, 1);
+    assert_eq!(ExtentStore::get(&b, 1, &()).unwrap().foff, 1);
     // Growth after import still works.
     b.push(Extent {
         foff: 7,
@@ -222,7 +222,7 @@ fn image_import_is_copy_on_write() {
         len: 7,
     })
     .unwrap();
-    assert_eq!(b.get(len).unwrap().foff, 7);
+    assert_eq!(ExtentStore::get(&b, len, &()).unwrap().foff, 7);
 
     // Validation: bad slots, len past capacity, short image.
     assert!(Store::import_image(ImgSource, image_bytes(), n, slots + 1, len).is_err());
@@ -251,12 +251,12 @@ fn image_read_points_into_the_buffer() {
     let used = b.image_read(base, img.len(), 0).unwrap();
     assert_eq!(used, len);
     for i in 0..(SLOTS + 10) {
-        assert_eq!(b.get(i).unwrap().foff, i as u64);
+        assert_eq!(ExtentStore::get(&b, i, &()).unwrap().foff, i as u64);
     }
     b.set(0, Extent {
         foff: 42,
         doff: 0,
         len: 0,
-    });
-    assert_eq!(b.get(0).unwrap().foff, 42);
+    }, &());
+    assert_eq!(ExtentStore::get(&b, 0, &()).unwrap().foff, 42);
 }
