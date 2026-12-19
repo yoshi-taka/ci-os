@@ -1340,6 +1340,54 @@ strace プロファイル（1G、1 反復）は 50308997453 で、時間の表�
 - agent は同等。pnpm cold の差は small file の密配置（書き込み量 1/6）と journal なしが
   候補だが、機構の分離はまだしていない。
 
+### 10.45 P1 checkpoint の実カーネル利用と cache restore 比較（x86_64 CI、2026-12-19 `[M]`）
+
+**checkpoint の検証**: `vfs-probe` run 50461464677 が成功。`rustfs_checkpoint=<path>` で
+mount 時に image を復元し、umount 時に書き出す。3 回 mount して、
+`d/e/f` の内容、symlink、mode 0640、hard link の nlink が復元され、
+復元後の追記・unlink・新規作成が次の mount でも見えることを確認した。
+mmap、writable mmap、truncate、並行 create/write/unlink の回帰も同じ run で通っている。
+
+- 復元する state: namespace の全 store（nodes / tables / names）、node free list、
+  buddy の free head と total、name arena の free head、FILES、file free list、
+  共有 extent arena（free head / bump / live）、`NEXT_BLOCK`、`DATA_NEXT`。
+- **隠れた O(n) はない**: allocator は free head 等のスカラだけを復元し、全ファイルを
+  走査しない。mount のコストは image の読み込み O(image bytes) と chunk ポインタ設定
+  O(chunks)（node は 85 files/chunk）。最初のアクセスに移す処理はない
+  （first_access は ext4 と同値）。
+- image は vmalloc で確保し、復元後の store が直接参照する。rmmod 時に namespace を
+  捨てた後に解放する。復元に失敗した mount は image を解放して失敗する。
+- COW 失敗時は元の chunk を書き換えず、その変更だけを失敗させる（image のデータは
+  保全される）。境界は magic/version、総長、section の tag/順序/範囲、store の
+  slots/len/alignment/容量、arena の free head ≤ total、bump ≤ mem.len で検証する。
+- 制限: probe は 1 module = 1 namespace なので、同時 mount 間の隔離ではなく
+  逐次 mount 間の復元を検証している。
+
+**cache restore 比較**: `cache-restore.yml` + `experiments/bench/cache_restore.sh`。
+10,000 files / 約 130 MB のツリー、MEM_LIMIT=4G、各 method を cgroup 上限つきで実行。
+3 run（50461994356、50462217876、50462223010）の中央値、単位 ms。
+
+| method | image bytes | backing | mount | restore | first access | scan | update | umount | peak MB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| ext4 + tar | 125.7M | - | 5 | 324 | 2 | 207 | 16 | 3,831 | 578 |
+| ext4 + zstd tar | 0.46M | - | 7 | 394 | 2 | 210 | 16 | 829 | 296 |
+| EROFS | 120.5M | - | 452 | - | 2 | 381 | - | 628 | 391 |
+| EROFS + OverlayFS | 120.5M | - | 4 | - | 2 | 446 | 63 | 7 | 158 |
+| **Rust FS + checkpoint** | **1.62M** | 119.6M | **2** | - | 2 | 239 | **11** | **37** | **138** |
+
+- end-to-end（mount＋restore＋scan＋update＋umount）: Rust FS 289 ms、ext4+tar 4,383 ms、
+  ext4+zstd 1,456 ms、EROFS 1,461 ms、EROFS+OverlayFS 519 ms。
+- Rust FS の mount は image 1.62 MB を読むだけで、10,000 files の構築をしない。
+  image 生成（tar 展開＋sync＋umount＋checkpoint 書き出し）は 775 ms で 1 回だけ。
+  tar / zstd / mkfs.erofs の生成時間はこの run では測っていない（測定区間外）。
+- 公平性の注意: Rust FS の restore は準備済み backing（119.6 MB）を再利用する。
+  cache からデータも転送するなら image は checkpoint＋backing ≒ 121 MB で、
+  ext4+tar 125.7 MB・EROFS 120.5 MB と同程度。zstd の 0.46 MB はテストデータが
+  極端に圧縮しやすいためで、一般化しない。優位性の主張は「転送量」ではなく
+  「per-file の展開・作成を省略できること」にある。
+- 1 回目と 2 回目以降で runner が異なる（scan の絶対値が約 2 倍違う）。同一 run 内の
+  相対比較だけを読む。OverlayFS は 3 run 中 1 run が mount 失敗で、中央値は 2 run。
+
 ## 11. 結果の解釈ルール
 
 - 差が IQR より小さいものは「差なし」と判定する。
