@@ -309,12 +309,16 @@ mount -t rustfs "$CKBACK" "$MNT" || fail "checkpoint mount2"
 if stop_here m2mount; then exit 0; fi
 stat -c %s "$MNT/big" > /dev/null || fail "checkpoint stat big"
 if stop_here m2statbig; then exit 0; fi
+head -c 1 "$MNT/big" > /dev/null || fail "checkpoint read big 1"
+if stop_here m2head1; then exit 0; fi
 head -c 4096 "$MNT/big" > /dev/null || fail "checkpoint read big 4k"
 if stop_here m2read4k; then exit 0; fi
 [ "$(sha256sum "$MNT/big" | cut -d' ' -f1)" = "$BIGSUM" ] || fail "checkpoint restored big"
 if stop_here m2big; then exit 0; fi
 [ "$(sha256sum "$MNT/mm" | cut -d' ' -f1)" = "$MMSUM" ] || fail "checkpoint restored mm"
 if stop_here m2mm; then exit 0; fi
+cat "$MNT/d/e/f" > /dev/null || fail "checkpoint cat f"
+if stop_here m2catf; then exit 0; fi
 [ "$(cat "$MNT/d/e/f")" = "hello checkpoint" ] || fail "checkpoint restored content"
 if stop_here m2f; then exit 0; fi
 [ "$(stat -c %a "$MNT/g")" = 640 ] || fail "checkpoint restored mode"
