@@ -291,6 +291,9 @@ PY
 tar -cf "$BTAR" -C "$BSRC" . || fail "checkpoint tar"
 tar -tvf "$BTAR" > /tmp/rustfs-build-tar.txt 2>&1 || true
 mount -t rustfs -o build="$BTAR" "$CKBACK" "$MNT" || fail "checkpoint mount1"
+if stop_here cp1mount; then
+	exit 0
+fi
 BIGSUM=$(sha256sum "$MNT/big" | cut -d' ' -f1)
 MMSUM=$(sha256sum "$MNT/mm" | cut -d' ' -f1)
 [ "$(cat "$MNT/s")" = "hello checkpoint" ] || {
@@ -300,6 +303,9 @@ MMSUM=$(sha256sum "$MNT/mm" | cut -d' ' -f1)
 	stat -c '%F %s %a %n' "$MNT/s" "$MNT/d/e/f" 2>&1
 	fail "checkpoint pre-read"
 }
+if stop_here cp1read; then
+	exit 0
+fi
 umount "$MNT" || fail "checkpoint umount1"
 rm -rf "$BSRC" "$BTAR"
 if stop_here cp1; then
