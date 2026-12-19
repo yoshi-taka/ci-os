@@ -306,9 +306,13 @@ CKHASH=$(sha256sum "$CIMG" | cut -d' ' -f1)
 rmmod rustfs_probe || fail "checkpoint rmmod before mount2"
 insmod "$HERE/rustfs_probe.ko" rustfs_mem_blocks=0 rustfs_checkpoint="$CIMG" || fail "checkpoint insmod2"
 mount -t rustfs "$CKBACK" "$MNT" || fail "checkpoint mount2"
+if stop_here m2mount; then exit 0; fi
 [ "$(sha256sum "$MNT/big" | cut -d' ' -f1)" = "$BIGSUM" ] || fail "checkpoint restored big"
+if stop_here m2big; then exit 0; fi
 [ "$(sha256sum "$MNT/mm" | cut -d' ' -f1)" = "$MMSUM" ] || fail "checkpoint restored mm"
+if stop_here m2mm; then exit 0; fi
 [ "$(cat "$MNT/d/e/f")" = "hello checkpoint" ] || fail "checkpoint restored content"
+if stop_here m2f; then exit 0; fi
 [ "$(stat -c %a "$MNT/g")" = 640 ] || fail "checkpoint restored mode"
 [ "$(stat -c %h "$MNT/g")" = 2 ] || fail "checkpoint restored nlink"
 if stop_here m2read; then exit 0; fi
