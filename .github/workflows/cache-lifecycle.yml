@@ -93,12 +93,12 @@ jobs:
           t1=$(date +%s%N)
           echo "rustfs_save_ms,$(( (t1 - t0) / 1000000 ))" >> "$ART/metrics.csv"
           sudo rmmod rustfs_probe
+          sudo chown -R "$(id -u):$(id -g)" "$ART"
           mkdir -p "$ART/ac" "$ART/fc"
           cp "$ART/rustfs.ckpt" "$ART/ac/"
           cp "$ART/rustfs.back" "$ART/ac/"
           cp "$ART/rustfs.ckpt" "$ART/fc/"
           cp "$ART/rustfs.back" "$ART/fc/"
-          sudo chown -R "$(id -u):$(id -g)" "$ART"
           for f in tree.tar tree.erofs rustfs.ckpt; do
             echo "${f}_bytes,$(stat -c %s "$ART/$f")" >> "$ART/metrics.csv"
           done
