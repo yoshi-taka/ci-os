@@ -311,9 +311,13 @@ mount -t rustfs "$CKBACK" "$MNT" || fail "checkpoint mount2"
 [ "$(cat "$MNT/d/e/f")" = "hello checkpoint" ] || fail "checkpoint restored content"
 [ "$(stat -c %a "$MNT/g")" = 640 ] || fail "checkpoint restored mode"
 [ "$(stat -c %h "$MNT/g")" = 2 ] || fail "checkpoint restored nlink"
+if stop_here m2read; then exit 0; fi
 printf 'updated\n' >> "$MNT/d/e/f" || fail "checkpoint update"
+if stop_here m2append; then exit 0; fi
 rm "$MNT/g2" || fail "checkpoint unlink"
+if stop_here m2unlink; then exit 0; fi
 printf 'new\n' > "$MNT/new" || fail "checkpoint create"
+if stop_here m2create; then exit 0; fi
 [ "$(cat "$MNT/d/e/f")" = "$(printf 'hello checkpoint\nupdated')" ] || fail "checkpoint private update visible"
 [ ! -e "$MNT/g2" ] || fail "checkpoint private unlink visible"
 umount "$MNT" || fail "checkpoint umount2"
