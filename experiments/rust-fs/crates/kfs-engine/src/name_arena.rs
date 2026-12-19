@@ -113,7 +113,11 @@ impl<S: ByteStorage> NameArena<S> {
             return 0;
         }
         for (i, h) in self.free_head.iter().enumerate() {
-            dst[n + i * 4..n + i * 4 + 4].copy_from_slice(&h.to_le_bytes());
+            if let Some(slot) = dst.get_mut(n + i * 4..n + i * 4 + 4) {
+                for (s, byte) in slot.iter_mut().zip(h.to_le_bytes()) {
+                    *s = byte;
+                }
+            }
         }
         n + NCLASS * 4
     }
@@ -126,10 +130,9 @@ impl<S: ByteStorage> NameArena<S> {
         let span = self.store.image_read(raw, off)?;
         let tail = NCLASS * 4;
 
-        if raw.len() < off + span + tail {
+        let Some(tail) = raw.get(off + span..off + span + tail) else {
             return Err(Error::Invalid);
-        }
-        let tail = &raw[off + span..off + span + tail];
+        };
         for (i, h) in self.free_head.iter_mut().enumerate() {
             let mut b = [0u8; 4];
             b.copy_from_slice(&tail[i * 4..i * 4 + 4]);

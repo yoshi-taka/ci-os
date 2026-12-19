@@ -456,7 +456,7 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
         if raw.len() < off + 24 {
             return Err(Error::Invalid);
         }
-        let head = &raw[off..];
+        let head = raw.get(off..).unwrap_or(&[]);
         let n = usize::try_from(word(head, 0)).map_err(|_| Error::Overflow)?;
         let slots = usize::try_from(word(head, 1)).map_err(|_| Error::Overflow)?;
         let len = usize::try_from(word(head, 2)).map_err(|_| Error::Overflow)?;

@@ -993,7 +993,7 @@ pub extern "C" fn rustfs_truncate_file(h: u32, size: u64) {
 
 const CK_MAGIC: u64 = 0x3147_4d49_5346_5252; // "RRFSIMG1"
 const CK_VERSION: u64 = 1;
-const CK_NSEC: usize = 4;
+const CK_NSEC: usize = 5;
 const CK_HDR: usize = 32;
 const CK_SEC: usize = 24;
 const CK_PAYLOAD: usize = CK_HDR + CK_NSEC * CK_SEC;
@@ -1001,6 +1001,7 @@ const CK_SCALARS: u64 = 1;
 const CK_FILES: u64 = 2;
 const CK_FILE_FREE: u64 = 3;
 const CK_ARENA: u64 = 4;
+const CK_NAMESPACE: u64 = 5;
 
 fn put64(dst: &mut [u8], off: usize, v: u64) {
     debug_assert!(off + 8 <= dst.len());
@@ -1038,10 +1039,12 @@ pub extern "C" fn rustfs_checkpoint(dst: *mut u8, cap: usize) -> isize {
     let Some(ff) = file_free() else { return -5 };
     let Some(a) = arena() else { return -5 };
 
+    let Some(ns) = ns() else { return -5 };
     let flen = files.image_len();
     let qlen = ff.image_len();
     let alen = arena_image_len(a);
-    let need = CK_PAYLOAD + 16 + flen + qlen + alen;
+    let nlen = ns.image_len();
+    let need = CK_PAYLOAD + 16 + flen + qlen + alen + nlen;
 
     if dst.is_null() {
         return need as isize;
@@ -1083,6 +1086,12 @@ pub extern "C" fn rustfs_checkpoint(dst: *mut u8, cap: usize) -> isize {
     let aoff = off;
     off = p + 16;
 
+    if ns.image_write(tail(out, off)) != nlen {
+        return -5;
+    }
+    let noff = off;
+    off += nlen;
+
     put64(out, 0, CK_MAGIC);
     put64(out, 8, CK_VERSION);
     put64(out, 16, off as u64);
@@ -1092,6 +1101,7 @@ pub extern "C" fn rustfs_checkpoint(dst: *mut u8, cap: usize) -> isize {
         (CK_FILES, foff, flen),
         (CK_FILE_FREE, qoff, qlen),
         (CK_ARENA, aoff, alen),
+        (CK_NAMESPACE, noff, nlen),
     ];
     for (i, (t, o, l)) in secs.iter().enumerate() {
         let b = CK_HDR + i * CK_SEC;
@@ -1119,7 +1129,7 @@ pub extern "C" fn rustfs_restore(src: *const u8, len: usize) -> bool {
     if get64(raw, 24) as usize != CK_NSEC || total > len {
         return false;
     }
-    let tags = [CK_SCALARS, CK_FILES, CK_FILE_FREE, CK_ARENA];
+    let tags = [CK_SCALARS, CK_FILES, CK_FILE_FREE, CK_ARENA, CK_NAMESPACE];
     let mut sec = [(0usize, 0usize); CK_NSEC];
     for i in 0..CK_NSEC {
         let b = CK_HDR + i * CK_SEC;
@@ -1162,6 +1172,7 @@ pub extern "C" fn rustfs_restore(src: *const u8, len: usize) -> bool {
     let Some(files) = files() else { return false };
     let Some(ff) = file_free() else { return false };
     let Some(a) = arena() else { return false };
+    let Some(ns) = ns() else { return false };
 
     let mut part = unsafe { chunked::image_part(base, sec[1].0, sec[1].1) };
     if files.image_read(&mut part, 0).is_err() {
@@ -1173,6 +1184,10 @@ pub extern "C" fn rustfs_restore(src: *const u8, len: usize) -> bool {
     }
     let mut part = unsafe { chunked::image_part(base, ao, amem) };
     if a.mem.image_read(&mut part, 0).is_err() {
+        return false;
+    }
+    let mut part = unsafe { chunked::image_part(base, sec[4].0, sec[4].1) };
+    if ns.image_read(&mut part).is_err() {
         return false;
     }
     if bump > a.mem.len() {

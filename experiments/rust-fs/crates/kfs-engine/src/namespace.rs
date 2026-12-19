@@ -252,41 +252,10 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
         }
     }
 
-    /// Bytes of the namespace checkpoint image (nodes, tables, names,
-    /// counters).
+    /// Bytes of the namespace checkpoint image (nodes, tables, names).
+    /// Counters are statistics only; they restart at zero after a restore.
     pub fn image_len(&self) -> usize {
-        self.nodes.image_len()
-            + self.tables.image_len()
-            + self.names.image_len()
-            + 10 * 8
-    }
-
-    fn counter_words(&self) -> [u64; 10] {
-        [
-            self.counters.lookups.get(),
-            self.counters.probes.get(),
-            self.counters.inserts.get(),
-            self.counters.rehashes.get(),
-            self.counters.node_allocs.get(),
-            self.counters.removes.get(),
-            self.counters.rehash_moves.get(),
-            self.counters.probes_max.get(),
-            self.counters.slots.get(),
-            self.counters.entries.get(),
-        ]
-    }
-
-    fn set_counter_words(&mut self, w: [u64; 10]) {
-        self.counters.lookups.set(w[0]);
-        self.counters.probes.set(w[1]);
-        self.counters.inserts.set(w[2]);
-        self.counters.rehashes.set(w[3]);
-        self.counters.node_allocs.set(w[4]);
-        self.counters.removes.set(w[5]);
-        self.counters.rehash_moves.set(w[6]);
-        self.counters.probes_max.set(w[7]);
-        self.counters.slots.set(w[8]);
-        self.counters.entries.set(w[9]);
+        self.nodes.image_len() + self.tables.image_len() + self.names.image_len()
     }
 
     pub fn image_write(&self, dst: &mut [u8]) -> usize {
@@ -297,19 +266,21 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
         if a == 0 {
             return 0;
         }
-        let b = self.tables.image_write(&mut dst[a..]);
+        let Some(rest) = dst.get_mut(a..) else {
+            return 0;
+        };
+        let b = self.tables.image_write(rest);
         if b == 0 {
             return 0;
         }
-        let c = self.names.image_write(&mut dst[a + b..]);
+        let Some(rest) = dst.get_mut(a + b..) else {
+            return 0;
+        };
+        let c = self.names.image_write(rest);
         if c == 0 {
             return 0;
         }
-        for (i, v) in self.counter_words().iter().enumerate() {
-            let o = a + b + c + i * 8;
-            dst[o..o + 8].copy_from_slice(&v.to_le_bytes());
-        }
-        a + b + c + 10 * 8
+        a + b + c
     }
 
     /// Restore from an image written by [\`image_write\`]. Stores point into
@@ -318,19 +289,7 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
         let a = self.nodes.image_read(raw, 0)?;
         let b = self.tables.image_read(raw, a)?;
         let c = self.names.image_read(raw, a + b)?;
-        let off = a + b + c;
-
-        if raw.len() < off + 10 * 8 {
-            return Err(Error::Invalid);
-        }
-        let mut w = [0u64; 10];
-        for (i, v) in w.iter_mut().enumerate() {
-            let mut b = [0u8; 8];
-            b.copy_from_slice(&raw[off + i * 8..off + i * 8 + 8]);
-            *v = u64::from_le_bytes(b);
-        }
-        self.set_counter_words(w);
-        Ok(off + 10 * 8)
+        Ok(a + b + c)
     }
 
     pub fn stat(&self, ino: Ino) -> Option<Stat> {
@@ -934,7 +893,9 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
             n.children_len -= 1;
         }
         self.counters.removes.set(self.counters.removes.get() + 1);
-        self.counters.entries.set(self.counters.entries.get() - 1);
+        self.counters
+            .entries
+            .set(self.counters.entries.get().saturating_sub(1));
         self.names.free(NameRange {
             off: c.name_off,
             len: c.name_len as u32,
