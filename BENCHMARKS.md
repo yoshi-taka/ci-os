@@ -1388,6 +1388,24 @@ mmap、writable mmap、truncate、並行 create/write/unlink の回帰も同じ 
 - 1 回目と 2 回目以降で runner が異なる（scan の絶対値が約 2 倍違う）。同一 run 内の
   相対比較だけを読む。OverlayFS は 3 run 中 1 run が mount 失敗で、中央値は 2 run。
 
+### 10.46 共有 image からの clone（Rust namespace engine、ユーザ空間、macOS aarch64、2026-12-19 `[M]`）
+
+`crates/kfs-engine-kernel/tests/clone.rs`。100k files（200 dirs × 500）、namespace image
+8.34 MB を 1 つ作り、同じ image を複数の Namespace が直接参照する。
+
+| 項目 | 結果 |
+|---|---:|
+| 64 clones の生成 | 5 ms |
+| clone あたりの追加 chunk | 7 chunks（28 KiB、index のみ） |
+| image を全コピーした場合 | 64 × 8.34 MB = 534 MB |
+
+- 隔離: clone0 で create、clone1 で unlink、clone2 で rename。base と他の clone は影響を
+  受けず、image の digest も不変（COW）。
+- 変更率と COW chunk: 0% 0、1%（1000 files）12 chunks、10% 118、100% 1,179
+  （node 全体のコピー相当）。変更量に比例し、image サイズには比例しない。
+- 範囲: namespace のみ。ファイルデータの extent COW と、実カーネルの複数 mount 間隔離は
+  未実装（現 probe は 1 module = 1 namespace）。性能の結論ではなく engine の性質。
+
 ## 11. 結果の解釈ルール
 
 - 差が IQR より小さいものは「差なし」と判定する。

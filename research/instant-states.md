@@ -154,6 +154,13 @@ file free list、共有 extent arena（free head/bump/live）、NEXT_BLOCK、DAT
 復元後の更新・削除・新規作成が次回 mount でも見えることを確認した。
 allocator の復元は free head 等のスカラのみで、全ファイル走査はない。
 
+clone の namespace 半分（2026-12-19）: 同一 image を 64 Namespace が直接参照する形で
+実測した（`tests/clone.rs`、100k files、image 8.34 MB）。64 clone の生成は 5 ms、
+追加は index の 7 chunks/clone（28 KiB）だけで、全コピーなら 534 MB。create / unlink /
+rename は clone 間と base に隔離され、image の digest は不変。COW chunk は変更率に比例
+（1% 12、10% 118、100% 1,179 chunks）。残るのはデータ extent の COW と、実カーネルで
+複数 mount を隔離するための per-mount namespace（現 probe は単一 namespace）。
+
 ## 6. 計測計画
 
 - workload: cache restore（大量ファイル）、pnpm、git workspace 初期化、
