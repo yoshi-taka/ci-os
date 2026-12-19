@@ -15,7 +15,7 @@ on:
         default: ""
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   vfs-probe:
@@ -53,6 +53,18 @@ jobs:
           if [ "$hung" = 1 ]; then
             echo "watchdog: run.sh still alive; last progress:" >&2
             cat "$OUT/progress.txt" 2> /dev/null || true
+            {
+              echo "sections=${{ github.event.inputs.sections || 'all' }} stop=${{ github.event.inputs.stop_after || '' }}"
+              cat "$OUT/progress.txt" 2> /dev/null
+              sudo dmesg | tail -60
+            } > /tmp/hang.txt 2>&1
+            git config user.email ci@local
+            git config user.name ci
+            git checkout -q -B "debug-hang-$GITHUB_RUN_ID"
+            cp /tmp/hang.txt debug-hang.txt
+            git add debug-hang.txt
+            git commit -qm "debug: hung run $GITHUB_RUN_ID" || true
+            git push -q origin "debug-hang-$GITHUB_RUN_ID" || true
             exit 1
           fi
           wait "$pid"
