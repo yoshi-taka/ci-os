@@ -94,7 +94,7 @@ prepare_erofs() {
 	fi
 	command -v mkfs.erofs > /dev/null || return 1
 	echo "preparing erofs image for $n files" >&2
-	mkfs.erofs -q "$EROFS" "$SRC" || return 1
+	mkfs.erofs --quiet "$EROFS" "$SRC" || return 1
 }
 
 prepare_ext4() {
