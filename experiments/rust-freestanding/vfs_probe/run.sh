@@ -405,6 +405,42 @@ rm -rf "$CMNT"
 rmmod rustfs_probe || fail "checkpoint rmmod"
 rm -f "$CIMG" "$CKBACK"
 
+# COW allocation failure: with the private backing full, one overwrite must
+# fail and the old base data must still read back unchanged.
+stamp "== COW failure: private backing full =="
+SMALL=/tmp/rustfs-small
+umount "$SMALL" 2>/dev/null || true
+rm -rf "$SMALL"
+mkdir -p "$SMALL"
+mount -t tmpfs -o size=2m tmpfs "$SMALL" || fail "small tmpfs mount"
+SMBACK=$SMALL/backing.img
+SMCKPT=$SMALL/ckpt.img
+insmod "$HERE/rustfs_probe.ko" rustfs_mem_blocks=0 rustfs_checkpoint="$SMCKPT" || fail "small insmod"
+mount -t rustfs "$SMBACK" "$MNT" || fail "small mount1"
+python3 - "$MNT/keep" <<'PY' || fail "small keep write"
+import sys
+with open(sys.argv[1], "wb") as f:
+    f.write(bytes(range(256)) * 256)	# 64 KiB
+PY
+KEEPSUM=$(sha256sum "$MNT/keep" | cut -d' ' -f1)
+umount "$MNT" || fail "small umount1"
+mount -t rustfs "$SMBACK" "$MNT" || fail "small clone mount"
+# Fill the private backing (how far it gets is not the point).
+dd if=/dev/zero of="$MNT/fill" bs=64k count=64 status=none 2> /dev/null || true
+if python3 - "$MNT/keep" <<'PY'
+import sys
+with open(sys.argv[1], "r+b") as f:
+    f.seek(4096)
+    f.write(b"Q" * 4096)
+PY
+then
+	fail "overwrite succeeded with a full private backing"
+fi
+[ "$(sha256sum "$MNT/keep" | cut -d' ' -f1)" = "$KEEPSUM" ] || fail "COW failure lost data"
+umount "$MNT" || fail "small umount2"
+rmmod rustfs_probe || fail "small rmmod"
+umount "$SMALL" || fail "small tmpfs umount"
+
 ev=$(dmesg | grep -o 'evictions=[0-9]*' | tail -1 | cut -d= -f2)
 [ "${ev:-0}" -gt 0 ] || fail "no cache evictions in LRU mode"
 cat "$CSV"
