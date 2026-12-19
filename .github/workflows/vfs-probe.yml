@@ -34,11 +34,36 @@ jobs:
 
       - name: build/mount/io/unlink/umount
         run: |
+          OUT="vfs-probe-x86_64"
+          mkdir -p "$OUT"
           sudo env "PATH=$PATH" "HOME=$HOME" \
             CLONES="${{ github.event.inputs.clones || '4' }}" \
             SECTIONS="${{ github.event.inputs.sections || 'all' }}" \
-            timeout -k 10 240 bash experiments/rust-freestanding/vfs_probe/run.sh "vfs-probe-x86_64"
-          sudo chown -R "$(id -u):$(id -g)" "vfs-probe-x86_64"
+            bash experiments/rust-freestanding/vfs_probe/run.sh "$OUT" &
+          pid=$!
+          hung=1
+          for _ in $(seq 1 48); do
+            if ! kill -0 "$pid" 2> /dev/null; then hung=0; break; fi
+            sleep 5
+          done
+          if [ "$hung" = 1 ]; then
+            echo "watchdog: run.sh still alive, dumping stacks" >&2
+            sudo sh -c 'for p in /proc/[0-9]*; do
+                c=$(cat $p/comm 2>/dev/null) || continue
+                case $c in bash|rustfs*|mount*|umount*|cp|tar|dd|python3*) ;;
+                *) continue ;;
+                esac
+                echo "== $p $c"
+                timeout 2 cat $p/stack 2>/dev/null
+              done' > "$OUT/hang-stacks.txt" 2>&1 || true
+            sudo dmesg > "$OUT/hang-dmesg.txt" 2>&1 || true
+            sudo pkill -9 -f rustfs_probe || true
+            sudo pkill -9 -f run.sh || true
+            kill -9 "$pid" 2> /dev/null || true
+            exit 1
+          fi
+          wait "$pid"
+          sudo chown -R "$(id -u):$(id -g)" "$OUT"
 
       - name: kernel log
         if: always()
