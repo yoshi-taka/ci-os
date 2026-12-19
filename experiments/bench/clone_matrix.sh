@@ -47,13 +47,16 @@ root, n = sys.argv[1], int(sys.argv[2])
 rnd = random.Random(7)
 made = 0
 dirs = max(1, min(10000, n // 100))
+# At 1M files the metadata is the point; keep the tree small so the kernel
+# probe's inodes and page cache fit a 16 GiB runner.
+sizes = [0, 64, 256, 1024] if n >= 1000000 else [0, 64, 256, 1024, 4096, 8192, 16384]
 for d in range(dirs):
     dp = os.path.join(root, "pkg", f"d{d:04d}")
     os.makedirs(dp, exist_ok=True)
     for i in range(100):
         if made >= n:
             break
-        size = rnd.choice([0, 64, 256, 1024, 4096, 8192, 16384])
+        size = rnd.choice(sizes)
         with open(os.path.join(dp, f"f{i:04d}.bin"), "wb") as f:
             f.write((f"{d}-{i}-".encode() * 1024)[:size].ljust(size, b"x"))
         made += 1
@@ -71,6 +74,10 @@ prepare_rustfs() {
 		return 0
 	fi
 	echo "preparing rustfs checkpoint for $n files" >&2
+	# The preparation mount is not measured; start it from a clean cache so a
+	# 1M-file tree does not compete with its own page cache.
+	sync
+	echo 3 > /proc/sys/vm/drop_caches 2> /dev/null || true
 	rm -f "$ck" "$back"
 	truncate -s 8G "$back"
 	insmod "$RUSTFS_KO" rustfs_mem_blocks=0 rustfs_checkpoint="$ck" || return 1
