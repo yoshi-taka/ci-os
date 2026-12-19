@@ -326,30 +326,23 @@ image を作る経路を追加した。
 - 既存 Rust FS workspace は、従来の checkpoint が namespace と extent を
   直接直列化する。
 
-10k files の image 生成（各 1 run、cold cache、ms）:
+10k files（42.4 MB）の image 生成、同一 runner、ms:
 
-| 経路 | 生成 | checkpoint save | 合計 |
-|---|---|---|---|
-| VFS copy | 1402 | 253 | 1655 |
-| tar ingest | tar 1455 + ingest 68 | 46 | 1569 |
-| dir ingest | 未測定 | | |
+| 経路 | warm 生成 | warm save | warm 合計 | cold 生成 | cold save | cold 合計 |
+|---|---|---|---|---|---|---|
+| VFS copy | 229 | 860 | 1089 | 1870 | 279 | 2149 |
+| tar ingest | 59 + 40 | 71 | 170 | 1943 + 35 | 467 | 2445 |
+| dir ingest | 55 | 52 | 107 | 1882 | 229 | 2111 |
+| EROFS (mkfs) | 150 | - | 150 | 1927 | - | 1927 |
 
-ingest 自体は 68 ms で、tar stream の生成が支配的。directory 直読はその
-コストも除けるが、下記の hang のため測定を保留した。EROFS の mkfs は warm
-cache で 221 ms（10k files、43 MB image）で、cold cache では同じ source 読みが
-加わる。
+warm では directory 直読が EROFS より速い（107 ms vs 150 ms）。cold では
+全方式が source 42 MB の読み出しと image 書き込みで約 2 s になり、差は
+I/O に埋もれる。以前の「RustFS 5.8 s / EROFS 0.22 s」は cold と warm を
+混ぜた比較だった。ingest 自体は tar 経路で 35–40 ms。
 
-### 未解決: ingest image の clone read hang
-
-`build=`/`build_dir=` で作った checkpoint を clone mount し、ファイルデータを
-読むと、vfs-probe の手順で task が D state のまま戻らない。`stat` は通り、
-`head -c 1` でも再現する。同じ engine 呼び出し列（create → checkpoint →
-restore → read）は userspace harness では正常に読めるため、Rust の
-extent/arena 経路ではなく VFS ブリッジ側に残っている。vfs-probe の
-checkpoint 試験は既知の good な VFS 作成経路へ戻した。clone matrix の
-clone mount は exit=0 だが、agent は read error を握りつぶすため内容の
-正しさは保証しない。再現は `build=` で mount → unmount → clone mount →
-`sha256sum <file>`。
+なお、`rustfs_handle()` を一括置換が自分自身への再帰に書き換えてしまい、
+clone 上の read が D state で止まる問題があった。helper を修正し、
+vfs-probe は 64 同時 mount で tar-ingest image の内容一致まで通している。
 
 ### build 主体 workload のメモリ
 
