@@ -307,6 +307,8 @@ rmmod rustfs_probe || fail "checkpoint rmmod before mount2"
 insmod "$HERE/rustfs_probe.ko" rustfs_mem_blocks=0 rustfs_checkpoint="$CIMG" || fail "checkpoint insmod2"
 mount -t rustfs "$CKBACK" "$MNT" || fail "checkpoint mount2"
 if stop_here m2mount; then exit 0; fi
+sha256sum "$MNT/mm" > /dev/null || fail "checkpoint mm first"
+if stop_here m2mmfirst; then exit 0; fi
 stat -c %s "$MNT/big" > /dev/null || fail "checkpoint stat big"
 if stop_here m2statbig; then exit 0; fi
 head -c 1 "$MNT/big" > /dev/null || fail "checkpoint read big 1"
