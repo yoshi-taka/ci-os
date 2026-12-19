@@ -301,6 +301,10 @@ fi
 [ -s "$CIMG" ] || fail "checkpoint file not written"
 stamp "== checkpoint: mount 2 (clone, private changes) =="
 CKHASH=$(sha256sum "$CIMG" | cut -d' ' -f1)
+# Production restores after a fresh module load; reload so this test does not
+# depend on state left behind by the writer mount.
+rmmod rustfs_probe || fail "checkpoint rmmod before mount2"
+insmod "$HERE/rustfs_probe.ko" rustfs_mem_blocks=0 rustfs_checkpoint="$CIMG" || fail "checkpoint insmod2"
 mount -t rustfs "$CKBACK" "$MNT" || fail "checkpoint mount2"
 [ "$(sha256sum "$MNT/big" | cut -d' ' -f1)" = "$BIGSUM" ] || fail "checkpoint restored big"
 [ "$(sha256sum "$MNT/mm" | cut -d' ' -f1)" = "$MMSUM" ] || fail "checkpoint restored mm"
@@ -320,6 +324,8 @@ if stop_here cp2; then
 	exit 0
 fi
 stamp "== checkpoint: mount 3 (verify isolation) =="
+rmmod rustfs_probe || fail "checkpoint rmmod before mount3"
+insmod "$HERE/rustfs_probe.ko" rustfs_mem_blocks=0 rustfs_checkpoint="$CIMG" || fail "checkpoint insmod3"
 mount -t rustfs "$CKBACK" "$MNT" || fail "checkpoint mount3"
 [ "$(cat "$MNT/d/e/f")" = "hello checkpoint" ] || fail "checkpoint base content changed"
 [ -e "$MNT/g2" ] || fail "checkpoint base entry deleted"
