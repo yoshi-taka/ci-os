@@ -84,7 +84,7 @@ jobs:
             rustfs_mem_blocks=0 rustfs_checkpoint="$ART/rustfs.ckpt"
           mkdir -p /tmp/rustfs-mnt
           t0=$(date +%s%N)
-          sudo mount -t rustfs "$ART/rustfs.back" /tmp/rustfs-mnt
+          sudo mount -t rustfs -o build_dir="$SRC" "$ART/rustfs.back" /tmp/rustfs-mnt
           sudo cp -a "$SRC/." /tmp/rustfs-mnt/
           t1=$(date +%s%N)
           echo "rustfs_ingest_ms,$(( (t1 - t0) / 1000000 ))" >> "$ART/metrics.csv"
