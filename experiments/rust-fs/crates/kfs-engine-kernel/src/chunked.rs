@@ -400,9 +400,9 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
         24 + n
     }
 
-    /// Length of the image written by [`image_write`], read from its header
-    /// and validated against `raw`.
-    pub fn image_span(raw: &[u8]) -> Result<usize, Error> {
+    /// Image length from a 24-byte metadata header (the data need not be
+    /// present yet).
+    pub fn image_span_meta(raw: &[u8]) -> Result<usize, Error> {
         fn word(raw: &[u8], i: usize) -> u64 {
             let mut b = [0u8; 8];
             let mut j = 0;
@@ -424,10 +424,17 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
             .checked_mul(core::mem::size_of::<T>())
             .ok_or(Error::Overflow)?;
         let bytes = n.checked_mul(per).ok_or(Error::Overflow)?;
-        if raw.len() < 24 + bytes {
+        Ok(24 + bytes)
+    }
+
+    /// Length of the image written by [`image_write`], validated against
+    /// `raw`.
+    pub fn image_span(raw: &[u8]) -> Result<usize, Error> {
+        let span = Self::image_span_meta(raw)?;
+        if raw.len() < span {
             return Err(Error::Invalid);
         }
-        Ok(24 + bytes)
+        Ok(span)
     }
 
     /// Restore from an image written by [`image_write`], starting at `off`.
@@ -435,7 +442,8 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
     /// bytes consumed.
     pub fn image_read(
         &mut self,
-        raw: &mut &'static mut [u8],
+        base: *mut u8,
+        span: usize,
         off: usize,
     ) -> Result<usize, Error>
     where
@@ -453,10 +461,12 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
             }
             u64::from_le_bytes(b)
         }
-        if raw.len() < off + 24 {
+        if base.is_null() || span < off + 24 {
             return Err(Error::Invalid);
         }
-        let head = raw.get(off..).unwrap_or(&[]);
+        // Safety: the caller owns [base, base + span); this shared view is
+        // the metadata only and is disjoint from the data slice below.
+        let head = unsafe { core::slice::from_raw_parts(base.add(off), 24) };
         let n = usize::try_from(word(head, 0)).map_err(|_| Error::Overflow)?;
         let slots = usize::try_from(word(head, 1)).map_err(|_| Error::Overflow)?;
         let len = usize::try_from(word(head, 2)).map_err(|_| Error::Overflow)?;
@@ -464,16 +474,14 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
             .checked_mul(core::mem::size_of::<T>())
             .ok_or(Error::Overflow)?;
         let bytes = n.checked_mul(per).ok_or(Error::Overflow)?;
-        if raw.len() < off + 24 + bytes {
+        if span < off + 24 + bytes {
             return Err(Error::Invalid);
         }
         let src = self.source();
-        // Safety: raw is unique and outlives the store; the range is inside
-        // it and disjoint from every other store's range.
-        let data = unsafe {
-            let base = raw.as_mut_ptr();
-            core::slice::from_raw_parts_mut(base.add(off + 24), bytes)
-        };
+        // Safety: the data range is inside the image, aligned (the caller
+        // places sections at aligned offsets), and disjoint from every other
+        // store's range.
+        let data = unsafe { core::slice::from_raw_parts_mut(base.add(off + 24), bytes) };
         let new = Self::import_image(src, data, n, slots, len)?;
         *self = new;
         Ok(24 + bytes)
@@ -736,8 +744,16 @@ impl<S: ChunkSource + Clone, const INLINE: usize, const INDEX: usize>
         ChunkedVec::image_write(self, dst)
     }
 
-    fn image_read(&mut self, raw: &mut &'static mut [u8], off: usize) -> Result<usize, Error> {
-        ChunkedVec::image_read(self, raw, off)
+    fn image_read(&mut self, base: *mut u8, span: usize, off: usize) -> Result<usize, Error> {
+        ChunkedVec::image_read(self, base, span, off)
+    }
+
+    fn image_u32(&self, base: *mut u8, off: usize) -> u32 {
+        if base.is_null() {
+            return 0;
+        }
+        // Safety: the caller checked the range against the image span.
+        u32::from_le(unsafe { core::ptr::read_unaligned(base.add(off) as *const u32) })
     }
 }
 

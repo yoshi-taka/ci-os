@@ -67,8 +67,7 @@ fn namespace_image_round_trip() {
 
     let saved = img[..len].to_vec();
     let mut r = ns();
-    let mut img: &'static mut [u8] = img;
-    let used = r.image_read(&mut img).unwrap();
+    let used = r.image_read(img.as_mut_ptr(), img.len()).unwrap();
     assert_eq!(used, len);
 
     // Restored state.
@@ -95,7 +94,7 @@ fn namespace_image_round_trip() {
 
     // A truncated image is rejected, not partially applied.
     let mut c = ns();
-    let mut short: &'static mut [u8] = image(core::ptr::addr_of_mut!(IMG_B) as *mut u64, len - 8);
+    let short = image(core::ptr::addr_of_mut!(IMG_B) as *mut u64, len - 8);
     short[..len - 8].copy_from_slice(&saved[..len - 8]);
-    assert!(c.image_read(&mut short).is_err());
+    assert!(c.image_read(short.as_mut_ptr(), short.len()).is_err());
 }

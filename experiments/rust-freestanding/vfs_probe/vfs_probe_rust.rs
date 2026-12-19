@@ -1119,75 +1119,85 @@ pub extern "C" fn rustfs_restore(src: *const u8, len: usize) -> bool {
     if src.is_null() || len < CK_PAYLOAD {
         return false;
     }
-    let raw: &'static mut [u8] = unsafe { core::slice::from_raw_parts_mut(src as *mut u8, len) };
-    let base = raw.as_mut_ptr();
+    let base = src as *mut u8;
+    // Safety: [base, base + len) is the caller-owned image; each view is a
+    // metadata range, disjoint from the chunk data ranges handed to stores.
+    let meta = |off: usize, n: usize| -> &[u8] {
+        unsafe { core::slice::from_raw_parts(base.add(off), n) }
+    };
 
-    if get64(raw, 0) != CK_MAGIC || get64(raw, 8) != CK_VERSION {
+    let head = meta(0, CK_HDR);
+    if get64(head, 0) != CK_MAGIC || get64(head, 8) != CK_VERSION {
         return false;
     }
-    let total = get64(raw, 16) as usize;
-    if get64(raw, 24) as usize != CK_NSEC || total > len {
+    let total = get64(head, 16) as usize;
+    if get64(head, 24) as usize != CK_NSEC || total > len {
         return false;
     }
     let tags = [CK_SCALARS, CK_FILES, CK_FILE_FREE, CK_ARENA, CK_NAMESPACE];
     let mut sec = [(0usize, 0usize); CK_NSEC];
-    for i in 0..CK_NSEC {
-        let b = CK_HDR + i * CK_SEC;
-        let o = get64(raw, b + 8) as usize;
-        let l = get64(raw, b + 16) as usize;
-        if get64(raw, b) != tags[i]
+    let mut i = 0;
+    while i < CK_NSEC {
+        let e = meta(CK_HDR + i * CK_SEC, CK_SEC);
+        let o = get64(e, 8) as usize;
+        let l = get64(e, 16) as usize;
+        if Some(&get64(e, 0)) != tags.get(i)
             || o < CK_PAYLOAD
-            || o.checked_add(l).map_or(true, |e| e > total)
+            || o.checked_add(l).map_or(true, |x| x > total)
         {
             return false;
         }
-        sec[i] = (o, l);
+        match sec.get_mut(i) {
+            Some(s) => *s = (o, l),
+            None => return false,
+        }
+        i += 1;
     }
+    let one = |i: usize| sec.get(i).copied().unwrap_or((0, 0));
 
-    let (so, sl) = sec[0];
+    let (so, sl) = one(0);
     if sl != 16 {
         return false;
     }
-    let next_block = get64(raw, so);
-    let data_next = get64(raw, so + 8);
+    let scal = meta(so, 16);
+    let next_block = get64(scal, 0);
+    let data_next = get64(scal, 8);
 
-    // Arena tail: the slot image's span comes from its metadata.
-    let (ao, al) = sec[3];
-    let Some(slots) = raw.get(ao..) else { return false };
-    let Ok(amem) = ExtentVec::image_span(slots) else {
+    // Arena tail: the slot image span comes from its own metadata.
+    let (ao, al) = one(3);
+    if al < 24 {
+        return false;
+    }
+    let Ok(amem) = ExtentVec::image_span_meta(meta(ao, 24)) else {
         return false;
     };
     let tail = 8 * (MAX_EXTENT_ORDER as usize + 1) + 16;
     if amem + tail > al {
         return false;
     }
+    let at = meta(ao + amem, tail);
     let mut free = [0u32; MAX_EXTENT_ORDER as usize + 1];
     for (i, v) in free.iter_mut().enumerate() {
-        *v = get64(raw, ao + amem + i * 8) as u32;
+        *v = get64(at, i * 8) as u32;
     }
-    let bump = get64(raw, ao + amem + 8 * free.len()) as usize;
-    let live = get64(raw, ao + amem + 8 * free.len() + 8) as usize;
+    let bump = get64(at, 8 * free.len()) as usize;
+    let live = get64(at, 8 * free.len() + 8) as usize;
 
-    // Everything below writes through `base`; `raw` is not used again.
     let Some(files) = files() else { return false };
     let Some(ff) = file_free() else { return false };
     let Some(a) = arena() else { return false };
     let Some(ns) = ns() else { return false };
 
-    let mut part = unsafe { chunked::image_part(base, sec[1].0, sec[1].1) };
-    if files.image_read(&mut part, 0).is_err() {
+    if files.image_read(base, len, one(1).0).is_err() {
         return false;
     }
-    let mut part = unsafe { chunked::image_part(base, sec[2].0, sec[2].1) };
-    if ff.image_read(&mut part, 0).is_err() {
+    if ff.image_read(base, len, one(2).0).is_err() {
         return false;
     }
-    let mut part = unsafe { chunked::image_part(base, ao, amem) };
-    if a.mem.image_read(&mut part, 0).is_err() {
+    if a.mem.image_read(base, len, ao).is_err() {
         return false;
     }
-    let mut part = unsafe { chunked::image_part(base, sec[4].0, sec[4].1) };
-    if ns.image_read(&mut part).is_err() {
+    if ns.image_read(base, len).is_err() {
         return false;
     }
     if bump > a.mem.len() {

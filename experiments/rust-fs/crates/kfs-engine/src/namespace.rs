@@ -128,7 +128,7 @@ pub trait NodeStore {
     fn image_write(&self, _dst: &mut [u8]) -> usize {
         0
     }
-    fn image_read(&mut self, _raw: &mut &'static mut [u8], _off: usize) -> Result<usize> {
+    fn image_read(&mut self, _base: *mut u8, _span: usize, _off: usize) -> Result<usize> {
         Err(Error::Invalid)
     }
 }
@@ -150,7 +150,7 @@ pub trait TableStore {
     fn image_write(&self, _dst: &mut [u8]) -> usize {
         0
     }
-    fn image_read(&mut self, _raw: &mut &'static mut [u8], _off: usize) -> Result<usize> {
+    fn image_read(&mut self, _base: *mut u8, _span: usize, _off: usize) -> Result<usize> {
         Err(Error::Invalid)
     }
 }
@@ -285,10 +285,10 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
 
     /// Restore from an image written by [\`image_write\`]. Stores point into
     /// \`raw\`, which must outlive the namespace.
-    pub fn image_read(&mut self, raw: &mut &'static mut [u8]) -> Result<usize> {
-        let a = self.nodes.image_read(raw, 0)?;
-        let b = self.tables.image_read(raw, a)?;
-        let c = self.names.image_read(raw, a + b)?;
+    pub fn image_read(&mut self, base: *mut u8, span: usize) -> Result<usize> {
+        let a = self.nodes.image_read(base, span, 0)?;
+        let b = self.tables.image_read(base, span, a)?;
+        let c = self.names.image_read(base, span, a + b)?;
         Ok(a + b + c)
     }
 

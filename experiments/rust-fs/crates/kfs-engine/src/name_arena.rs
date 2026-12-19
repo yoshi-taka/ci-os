@@ -50,8 +50,13 @@ pub trait ByteStorage {
     fn image_write(&self, _dst: &mut [u8]) -> usize {
         0
     }
-    fn image_read(&mut self, _raw: &mut &'static mut [u8], _off: usize) -> Result<usize> {
+    fn image_read(&mut self, _base: *mut u8, _span: usize, _off: usize) -> Result<usize> {
         Err(Error::Invalid)
+    }
+
+    /// Little-endian u32 inside the image; 0 when the storage cannot read it.
+    fn image_u32(&self, _base: *mut u8, _off: usize) -> u32 {
+        0
     }
 }
 
@@ -114,8 +119,10 @@ impl<S: ByteStorage> NameArena<S> {
         }
         for (i, h) in self.free_head.iter().enumerate() {
             if let Some(slot) = dst.get_mut(n + i * 4..n + i * 4 + 4) {
-                for (s, byte) in slot.iter_mut().zip(h.to_le_bytes()) {
-                    *s = byte;
+                for (j, byte) in h.to_le_bytes().iter().enumerate() {
+                    if let Some(s) = slot.get_mut(j) {
+                        *s = *byte;
+                    }
                 }
             }
         }
@@ -124,21 +131,20 @@ impl<S: ByteStorage> NameArena<S> {
 
     pub fn image_read(
         &mut self,
-        raw: &mut &'static mut [u8],
+        base: *mut u8,
+        span: usize,
         off: usize,
     ) -> Result<usize> {
-        let span = self.store.image_read(raw, off)?;
+        let used = self.store.image_read(base, span, off)?;
         let tail = NCLASS * 4;
 
-        let Some(tail) = raw.get(off + span..off + span + tail) else {
+        if base.is_null() || span < off + used + tail {
             return Err(Error::Invalid);
-        };
-        for (i, h) in self.free_head.iter_mut().enumerate() {
-            let mut b = [0u8; 4];
-            b.copy_from_slice(&tail[i * 4..i * 4 + 4]);
-            *h = u32::from_le_bytes(b);
         }
-        Ok(span + NCLASS * 4)
+        for (i, h) in self.free_head.iter_mut().enumerate() {
+            *h = self.store.image_u32(base, off + used + i * 4);
+        }
+        Ok(used + NCLASS * 4)
     }
 
     /// Copy `name` into the arena, reusing a free range when possible.

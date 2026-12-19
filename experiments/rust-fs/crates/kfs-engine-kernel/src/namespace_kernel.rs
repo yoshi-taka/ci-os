@@ -309,18 +309,22 @@ impl<S: ChunkSource + Clone, const INLINE: usize, const INDEX: usize>
 
     pub fn image_read(
         &mut self,
-        raw: &mut &'static mut [u8],
+        base: *mut u8,
+        span: usize,
         off: usize,
     ) -> Result<usize> {
-        if raw.len() < off + 8 {
+        if base.is_null() || span < off + 8 {
             return Err(Error::Invalid);
         }
-        let reuse = get_u64(&raw[off..], 0) != 0;
-        let span = ChunkedVec::<S, Node, INLINE, INDEX>::image_span(&raw[off + 8..])?;
-        self.nodes.image_read(raw, off + 8)?;
-        let used = self.free.image_read(raw, off + 8 + span)?;
+        // Safety: the caller owns [base, base + span); these views are
+        // metadata only and disjoint from the data chunk ranges.
+        let reuse = get_u64(unsafe { core::slice::from_raw_parts(base.add(off), 8) }, 0) != 0;
+        let head = unsafe { core::slice::from_raw_parts(base.add(off + 8), 24) };
+        let nspan = ChunkedVec::<S, Node, INLINE, INDEX>::image_span_meta(head)?;
+        self.nodes.image_read(base, span, off + 8)?;
+        let used = self.free.image_read(base, span, off + 8 + nspan)?;
         self.reuse = reuse;
-        Ok(8 + span + used)
+        Ok(8 + nspan + used)
     }
 }
 
@@ -370,8 +374,13 @@ impl<S: ChunkSource + Clone, const INLINE: usize, const INDEX: usize> NodeStore
         ChunkedNodes::image_write(self, dst)
     }
 
-    fn image_read(&mut self, raw: &mut &'static mut [u8], off: usize) -> Result<usize> {
-        ChunkedNodes::image_read(self, raw, off)
+    fn image_read(
+        &mut self,
+        base: *mut u8,
+        span: usize,
+        off: usize,
+    ) -> Result<usize> {
+        ChunkedNodes::image_read(self, base, span, off)
     }
 }
 
@@ -423,30 +432,36 @@ impl<S: ChunkSource + Clone, const INLINE: usize, const INDEX: usize>
 
     pub fn image_read(
         &mut self,
-        raw: &mut &'static mut [u8],
+        base: *mut u8,
+        span: usize,
         off: usize,
     ) -> Result<usize> {
-        let span = ChunkedVec::<S, Child, INLINE, INDEX>::image_span(&raw[off..])?;
-        let tail = 8 * (1 + MAX_ORDER as usize + 1);
-        if raw.len() < off + span + tail {
+        if base.is_null() || span < off + 24 {
             return Err(Error::Invalid);
         }
-        self.mem.image_read(raw, off)?;
-        let total =
-            usize::try_from(get_u64(&raw[off..], span)).map_err(|_| Error::Overflow)?;
+        // Safety: metadata views only; see ChunkedNodes::image_read.
+        let head = unsafe { core::slice::from_raw_parts(base.add(off), 24) };
+        let mspan = ChunkedVec::<S, Child, INLINE, INDEX>::image_span_meta(head)?;
+        let tail = 8 * (1 + MAX_ORDER as usize + 1);
+        if span < off + mspan + tail {
+            return Err(Error::Invalid);
+        }
+        self.mem.image_read(base, span, off)?;
+        let scal = unsafe { core::slice::from_raw_parts(base.add(off + mspan), tail) };
+        let total = usize::try_from(get_u64(scal, 0)).map_err(|_| Error::Overflow)?;
         if total % (1 << MIN_ORDER) != 0 {
             return Err(Error::Invalid);
         }
         let mut free = [0u64; MAX_ORDER as usize + 1];
         for (o, v) in free.iter_mut().enumerate() {
-            *v = get_u64(&raw[off..], span + 8 * (o + 1));
+            *v = get_u64(scal, 8 * (o + 1));
             if *v > total as u64 {
                 return Err(Error::Invalid);
             }
         }
         self.buddy.total = total;
         self.buddy.free = free;
-        Ok(span + tail)
+        Ok(mspan + tail)
     }
 }
 
@@ -498,8 +513,13 @@ impl<S: ChunkSource + Clone, const INLINE: usize, const INDEX: usize> TableStore
         ChunkedTables::image_write(self, dst)
     }
 
-    fn image_read(&mut self, raw: &mut &'static mut [u8], off: usize) -> Result<usize> {
-        ChunkedTables::image_read(self, raw, off)
+    fn image_read(
+        &mut self,
+        base: *mut u8,
+        span: usize,
+        off: usize,
+    ) -> Result<usize> {
+        ChunkedTables::image_read(self, base, span, off)
     }
 }
 

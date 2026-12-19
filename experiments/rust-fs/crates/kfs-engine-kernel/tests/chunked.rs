@@ -146,18 +146,19 @@ fn memblocks_slots_over_chunks() {
 
 // Raw 4096-byte chunks: an index chunk uses the full CHUNK_BYTES, which
 // is more than SLOTS * size_of::<Extent>().
-static mut IMG_ARENA: [u64; (CHUNK_BYTES * 8) / 8] = [0; (CHUNK_BYTES * 8) / 8];
+static mut IMG_ARENA: [u64; (CHUNK_BYTES * 16) / 8] = [0; (CHUNK_BYTES * 16) / 8];
 static mut IMG_CHUNKS: usize = 0;
 static mut IMG_IMAGE: [u64; (CHUNK_BYTES * 4) / 8] = [0; (CHUNK_BYTES * 4) / 8];
 
 /// Separate arena so this test can run beside `chunked_store`.
+#[derive(Clone)]
 struct ImgSource;
 
 impl ChunkSource for ImgSource {
     fn chunk(&mut self, bytes: usize) -> Option<NonNull<u8>> {
         assert_eq!(bytes, CHUNK_BYTES);
         unsafe {
-            if IMG_CHUNKS >= 8 {
+            if IMG_CHUNKS >= 16 {
                 return None;
             }
             let p = (core::ptr::addr_of_mut!(IMG_ARENA) as *mut u8)
@@ -227,4 +228,35 @@ fn image_import_is_copy_on_write() {
     assert!(Store::import_image(ImgSource, image_bytes(), n, slots + 1, len).is_err());
     assert!(Store::import_image(ImgSource, image_bytes(), n, slots, n * slots + 1).is_err());
     assert!(Store::import_image(ImgSource, image_bytes(), n + 3, slots, len).is_err());
+
+    image_read_points_into_the_buffer();
+}
+
+fn image_read_points_into_the_buffer() {
+    type Store = ChunkedExtents<ImgSource, 1, 1>;
+    let mut a = Store::new(ImgSource);
+    for i in 0..(SLOTS + 10) {
+        a.push(Extent {
+            foff: i as u64,
+            doff: i as u64,
+            len: 1,
+        })
+        .unwrap();
+    }
+    let len = a.image_len();
+    let img = image_bytes();
+    assert_eq!(a.image_write(img), len);
+    let base = img.as_mut_ptr();
+    let mut b = Store::new(ImgSource);
+    let used = b.image_read(base, img.len(), 0).unwrap();
+    assert_eq!(used, len);
+    for i in 0..(SLOTS + 10) {
+        assert_eq!(b.get(i).unwrap().foff, i as u64);
+    }
+    b.set(0, Extent {
+        foff: 42,
+        doff: 0,
+        len: 0,
+    });
+    assert_eq!(b.get(0).unwrap().foff, 42);
 }
