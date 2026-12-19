@@ -125,7 +125,10 @@ const EXTENT_INLINE: usize = 8;
 const EXTENT_INDEX: usize = 64;
 const MAX_EXTENT_ORDER: u8 = 20;
 const FILES_INLINE: usize = 8;
-const FILES_INDEX: usize = 32;
+// 64 index chunks address ~1.8M file handles at 72 B each, so the probe
+// covers the 1M-file measurements. The inline directory is 1 KiB; Ctx is
+// still a few KiB and is built in place, never as one stack temporary.
+const FILES_INDEX: usize = 64;
 
 #[derive(Clone, Copy)]
 struct KernelSource;
