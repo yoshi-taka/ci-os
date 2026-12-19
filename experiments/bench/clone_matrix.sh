@@ -80,7 +80,10 @@ PY
 	touch "$WORK/src-$n.done"
 }
 
+DROP_CACHES=${DROP_CACHES:-1}
+
 drop_caches() {
+	[ "$DROP_CACHES" = 1 ] || return 0
 	sync
 	echo 3 > /proc/sys/vm/drop_caches 2> /dev/null || true
 }

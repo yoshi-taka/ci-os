@@ -41,6 +41,9 @@ on:
       rustfs_build:
         description: "checkpoint generation: vfs copy or tar ingest"
         default: "vfs"
+      drop_caches:
+        description: "drop caches before each image generation (1) or run warm (0)"
+        default: "1"
 
 permissions:
   contents: read
@@ -81,6 +84,7 @@ jobs:
             OSS_REPO="${{ github.event.inputs.oss_repo || '' }}" \
             AGENT_MODE="${{ github.event.inputs.agent_mode || 'rewrite' }}" \
             RUSTFS_BUILD="${{ github.event.inputs.rustfs_build || 'vfs' }}" \
+            DROP_CACHES="${{ github.event.inputs.drop_caches || '1' }}" \
             RUSTFS_KO="$PWD/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" \
             bash experiments/bench/clone_matrix.sh "clone-matrix"
           sudo chown -R "$(id -u):$(id -g)" "clone-matrix" || true
