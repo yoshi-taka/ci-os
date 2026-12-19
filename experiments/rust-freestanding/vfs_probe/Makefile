@@ -18,7 +18,7 @@ RUSTFLAGS := --edition 2021 --target $(RUST_TARGET) --cfg kernel_build \
 
 ifneq ($(KERNELRELEASE),)
 obj-m := rustfs_probe.o
-rustfs_probe-y := vfs_probe_main.o vfs_probe_rust.o
+rustfs_probe-y := vfs_probe_main.o vfs_probe_rust.o rust_panic_stubs.o
 
 quiet_cmd_rustc = RUSTC   $@
       cmd_rustc = RUSTC_BOOTSTRAP=1 $(RUSTC) $(RUSTFLAGS) -o $@ $<
@@ -27,11 +27,28 @@ targets += vfs_probe_rust.o
 $(obj)/vfs_probe_rust.o: $(src)/vfs_probe_rust.rs FORCE
 	$(call if_changed,rustc)
 
+# Out-of-tree Rust modules cannot resolve core panic paths: the kernel
+# links them into vmlinux but does not export them. The paths are cold by
+# construction, so generate a stub per undefined core symbol; hitting one
+# is a kernel BUG. Names are taken from the object, so a toolchain update
+# does not break the build.
+quiet_cmd_panic_stubs = GEN     $@
+      cmd_panic_stubs = { \
+	echo "/* generated from vfs_probe_rust.o: core panic stubs */"; \
+	echo "#include <linux/bug.h>"; \
+	$(NM) $(obj)/vfs_probe_rust.o | awk '/ U _RN/ && /4core/ {print "void " $$2 "(void) { BUG(); }"}'; \
+} > $@
+
+targets += rust_panic_stubs.c
+$(obj)/rust_panic_stubs.c: $(obj)/vfs_probe_rust.o FORCE
+	$(call if_changed,panic_stubs)
+$(obj)/rust_panic_stubs.o: $(obj)/rust_panic_stubs.c
+
 else
 all:
 	$(MAKE) -C $(KDIR) M=$(CURDIR) modules
 
 clean:
 	$(MAKE) -C $(KDIR) M=$(CURDIR) clean
-	rm -f vfs_probe_rust.o
+	rm -f vfs_probe_rust.o rust_panic_stubs.c
 endif

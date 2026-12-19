@@ -2,6 +2,7 @@ probe-*.log
 results/
 .work/
 *.o
+rust_panic_stubs.c
 *.ko
 *.mod
 *.mod.c
