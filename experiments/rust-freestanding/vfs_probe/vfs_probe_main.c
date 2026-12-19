@@ -1222,6 +1222,312 @@ static const struct inode_operations rustfs_symlink_inode_operations = {
 	.get_link = rustfs_get_link,
 };
 
+/* ---------------- direct image generation ---------------- */
+
+/*
+ * Ingest a tar stream straight into the namespace and data path, without
+ * creating a VFS inode or dentry per entry. `mount -o build=<tar>` turns an
+ * existing directory (`tar -cf - dir`) or a tar artifact into the normal
+ * checkpoint image, which is written on unmount. The engine calls are the
+ * same ones the VFS bridge uses; only the per-entry VFS layer is skipped.
+ */
+
+struct rustfs_fs_context {
+	char *build_path;
+};
+
+static u64 rustfs_tar_number(const u8 *p, size_t n)
+{
+	u64 v = 0;
+	size_t i = 0;
+
+	if (n && (p[0] & 0x80)) {	/* GNU base-256 */
+		v = p[0] & 0x7f;
+		for (i = 1; i < n; i++)
+			v = (v << 8) | p[i];
+		return v;
+	}
+	while (i < n && (p[i] == ' ' || p[i] == 0))
+		i++;
+	for (; i < n && p[i] >= '0' && p[i] <= '7'; i++)
+		v = (v << 3) + (p[i] - '0');
+	return v;
+}
+
+static void rustfs_tar_string(char *dst, size_t cap, const u8 *src, size_t n)
+{
+	size_t len = strnlen((const char *)src, n);
+
+	if (len >= cap)
+		len = cap - 1;
+	memcpy(dst, src, len);
+	dst[len] = 0;
+}
+
+/* Resolve `path` from the root, optionally creating missing directories. */
+static u64 rustfs_tar_walk(u32 ctx, const char *path, bool create, u32 mode)
+{
+	u64 cur = rustfs_ns_root(ctx);
+	const char *p = path;
+
+	while (*p == '/')
+		p++;
+	while (*p) {
+		const char *s = p;
+		size_t len;
+		u64 ino;
+
+		while (*p && *p != '/')
+			p++;
+		len = p - s;
+		while (*p == '/')
+			p++;
+		if (!len || (len == 1 && s[0] == '.'))
+			continue;
+		if (len > 255)
+			return 0;
+		ino = rustfs_ns_lookup(ctx, cur, (const u8 *)s, len);
+		if (!ino) {
+			s64 r;
+
+			if (!create)
+				return 0;
+			r = rustfs_ns_create(ctx, cur, (const u8 *)s, len, true);
+			if (r < 0)
+				return 0;
+			rustfs_ns_set_mode(ctx, (u64)r, mode);
+			ino = (u64)r;
+		}
+		cur = ino;
+	}
+	return cur;
+}
+
+static int rustfs_tar_split(const char *path, char *parent, size_t pcap,
+			    const char **name, size_t *nlen)
+{
+	const char *slash = strrchr(path, '/');
+	size_t plen;
+
+	if (!slash) {
+		parent[0] = 0;
+		*name = path;
+	} else {
+		plen = slash - path;
+		if (plen >= pcap)
+			return -ENAMETOOLONG;
+		memcpy(parent, path, plen);
+		parent[plen] = 0;
+		*name = slash + 1;
+	}
+	*nlen = strlen(*name);
+	return *nlen ? 0 : -EINVAL;
+}
+
+static int rustfs_tar_file(u32 ctx, const char *path, u32 mode, u64 size,
+			   struct file *f, loff_t *pos, u8 *buf, size_t bcap)
+{
+	char parent[512];
+	const char *name;
+	size_t nlen;
+	u64 dir, ino, done = 0;
+	s64 r;
+	u32 h;
+
+	r = rustfs_tar_split(path, parent, sizeof(parent), &name, &nlen);
+	if (r)
+		return r;
+	dir = rustfs_tar_walk(ctx, parent, true, 0755);
+	if (!dir)
+		return -ENOENT;
+	r = rustfs_ns_create(ctx, dir, (const u8 *)name, nlen, false);
+	if (r < 0)
+		return (int)r;
+	ino = (u64)r;
+	rustfs_ns_set_mode(ctx, ino, mode);
+	h = rustfs_new_file(ctx);
+	if (h == RUSTFS_NO_HANDLE)
+		return -ENOMEM;
+	r = rustfs_ns_set_aux(ctx, ino, (u64)h + 1);
+	if (r)
+		return (int)r;
+	while (done < size) {
+		size_t want = min_t(u64, size - done, bcap);
+		ssize_t got = kernel_read(f, buf, want, pos);
+		ssize_t w;
+
+		if (got <= 0)
+			return -EIO;
+		w = rustfs_write(ctx, h, buf, got, done);
+		if (w != got)
+			return -EIO;
+		done += got;
+	}
+	*pos += (loff_t)((512 - size % 512) % 512);
+	rustfs_ns_set_size(ctx, ino, size);
+	return 0;
+}
+
+static int rustfs_tar_symlink(u32 ctx, const char *path, u32 mode,
+			      const char *target)
+{
+	char parent[512];
+	const char *name;
+	size_t nlen, tlen = strlen(target);
+	u64 dir, ino;
+	s64 r;
+	u32 h;
+
+	r = rustfs_tar_split(path, parent, sizeof(parent), &name, &nlen);
+	if (r)
+		return r;
+	dir = rustfs_tar_walk(ctx, parent, true, 0755);
+	if (!dir)
+		return -ENOENT;
+	r = rustfs_ns_symlink(ctx, dir, (const u8 *)name, nlen);
+	if (r < 0)
+		return (int)r;
+	ino = (u64)r;
+	rustfs_ns_set_mode(ctx, ino, mode ? mode : 0777);
+	h = rustfs_new_file(ctx);
+	if (h == RUSTFS_NO_HANDLE)
+		return -ENOMEM;
+	r = rustfs_ns_set_aux(ctx, ino, (u64)h + 1);
+	if (r)
+		return (int)r;
+	if (rustfs_write(ctx, h, (const u8 *)target, tlen, 0) != (s64)tlen)
+		return -EIO;
+	rustfs_ns_set_size(ctx, ino, tlen);
+	return 0;
+}
+
+static int rustfs_tar_hardlink(u32 ctx, const char *path, const char *target)
+{
+	char parent[512];
+	const char *name;
+	size_t nlen;
+	u64 dir, ino;
+	s64 r;
+
+	r = rustfs_tar_split(path, parent, sizeof(parent), &name, &nlen);
+	if (r)
+		return r;
+	dir = rustfs_tar_walk(ctx, parent, true, 0755);
+	if (!dir)
+		return -ENOENT;
+	ino = rustfs_tar_walk(ctx, target, false, 0);
+	if (!ino)
+		return -ENOENT;
+	return (int)rustfs_ns_link(ctx, dir, (const u8 *)name, nlen, ino);
+}
+
+static int rustfs_ingest_tar(u32 ctx, const char *tar_path)
+{
+	struct file *f;
+	u8 *hdr = NULL, *buf = NULL;
+	char *longname = NULL, *longlink = NULL;
+	loff_t pos = 0;
+	int err = 0;
+
+	f = filp_open(tar_path, O_RDONLY, 0);
+	if (IS_ERR(f))
+		return PTR_ERR(f);
+	hdr = kmalloc(512, GFP_KERNEL);
+	buf = kmalloc(65536, GFP_KERNEL);
+	if (!hdr || !buf) {
+		err = -ENOMEM;
+		goto out;
+	}
+	for (;;) {
+		char path[512], link[512], *p;
+		u64 size, mode, pad;
+		char type;
+		ssize_t n = kernel_read(f, hdr, 512, &pos);
+
+		if (n != 512 || hdr[0] == 0)
+			break;
+		size = rustfs_tar_number(hdr + 124, 12);
+		pad = (512 - size % 512) % 512;
+		type = (char)hdr[156];
+		if (type == 'L' || type == 'K') {
+			char **slot = type == 'L' ? &longname : &longlink;
+
+			kfree(*slot);
+			*slot = NULL;
+			if (size && size < 65536) {
+				if (kernel_read(f, buf, size, &pos) != (ssize_t)size) {
+					err = -EIO;
+					break;
+				}
+				*slot = kstrndup((char *)buf, size, GFP_KERNEL);
+			} else {
+				pos += size;
+			}
+			pos += pad;
+			continue;
+		}
+		if (type == 'x' || type == 'g' || type == 'X') {
+			pos += size + pad;
+			continue;
+		}
+		if (longname) {
+			rustfs_tar_string(path, sizeof(path), (const u8 *)longname,
+					  strlen(longname));
+		} else if (hdr[345]) {
+			scnprintf(path, sizeof(path), "%s/%s", hdr + 345, hdr);
+		} else {
+			rustfs_tar_string(path, sizeof(path), hdr, 100);
+		}
+		if (longlink)
+			rustfs_tar_string(link, sizeof(link), (const u8 *)longlink,
+					  strlen(longlink));
+		else
+			rustfs_tar_string(link, sizeof(link), hdr + 157, 100);
+		kfree(longname);
+		longname = NULL;
+		kfree(longlink);
+		longlink = NULL;
+
+		p = path;
+		while (p[0] == '.' && p[1] == '/')
+			p += 2;
+		while (p[0] == '/')
+			p++;
+		if (!p[0]) {
+			pos += size + pad;
+			continue;
+		}
+		mode = rustfs_tar_number(hdr + 100, 8) & 07777;
+		if (type == '5' || (type == '0' && p[strlen(p) - 1] == '/')) {
+			rustfs_tar_walk(ctx, p, true, mode);
+			pos += size + pad;
+		} else if (type == '0' || type == 0 || type == '7') {
+			err = rustfs_tar_file(ctx, p, mode, size, f, &pos, buf, 65536);
+			if (err)
+				break;
+		} else if (type == '2') {
+			err = rustfs_tar_symlink(ctx, p, mode, link);
+			if (err)
+				break;
+			pos += size + pad;
+		} else if (type == '1') {
+			err = rustfs_tar_hardlink(ctx, p, link);
+			if (err)
+				break;
+			pos += size + pad;
+		} else {
+			pos += size + pad;
+		}
+	}
+out:
+	kfree(hdr);
+	kfree(buf);
+	kfree(longname);
+	kfree(longlink);
+	filp_close(f, NULL);
+	return err;
+}
+
 /* ---------------- mount ---------------- */
 
 static void rustfs_remove_private(struct rustfs_mount *m)
@@ -1281,6 +1587,8 @@ static const struct super_operations rustfs_super_operations = {
 
 static int rustfs_fill_super(struct super_block *sb, struct fs_context *fc)
 {
+	struct rustfs_fs_context *fctx = fc->fs_private;
+	const char *build = fctx ? fctx->build_path : NULL;
 	struct rustfs_mount *m;
 	struct inode *inode;
 	bool clone = false;
@@ -1318,6 +1626,11 @@ static int rustfs_fill_super(struct super_block *sb, struct fs_context *fc)
 
 	if (clone && rustfs_mem_blocks != 0) {
 		pr_info("rustfs: clone mounts are direct-only\n");
+		err = -EINVAL;
+		goto fail_image;
+	}
+	if (clone && build) {
+		pr_info("rustfs: build= needs a mount without a checkpoint\n");
 		err = -EINVAL;
 		goto fail_image;
 	}
@@ -1378,6 +1691,13 @@ static int rustfs_fill_super(struct super_block *sb, struct fs_context *fc)
 			goto fail_created;
 		}
 	}
+	if (build) {
+		err = rustfs_ingest_tar(m->ctx, build);
+		if (err) {
+			pr_info("rustfs: tar ingest failed: %d\n", err);
+			goto fail_created;
+		}
+	}
 
 	inode = rustfs_iget(sb, rustfs_ns_root(m->ctx));
 	if (IS_ERR(inode)) {
@@ -1419,12 +1739,63 @@ static int rustfs_get_tree(struct fs_context *fc)
 	return get_tree_nodev(fc, rustfs_fill_super);
 }
 
+static int rustfs_parse_monolithic(struct fs_context *fc, void *data)
+{
+	struct rustfs_fs_context *fctx = fc->fs_private;
+	char *opts, *p, *next, *eq;
+
+	if (!data || !fctx)
+		return 0;
+	opts = kstrdup(data, GFP_KERNEL);
+	if (!opts)
+		return -ENOMEM;
+	for (p = opts; p && *p; p = next) {
+		next = strchr(p, ',');
+		if (next)
+			*next++ = 0;
+		eq = strchr(p, '=');
+		if (!eq)
+			continue;
+		*eq++ = 0;
+		if (!strcmp(p, "build") || !strcmp(p, "build_tar")) {
+			char *v = kstrdup(eq, GFP_KERNEL);
+
+			if (!v) {
+				kfree(opts);
+				return -ENOMEM;
+			}
+			kfree(fctx->build_path);
+			fctx->build_path = v;
+		}
+	}
+	kfree(opts);
+	return 0;
+}
+
+static void rustfs_free_fs_context(struct fs_context *fc)
+{
+	struct rustfs_fs_context *fctx = fc->fs_private;
+
+	if (!fctx)
+		return;
+	kfree(fctx->build_path);
+	kfree(fctx);
+	fc->fs_private = NULL;
+}
+
 static const struct fs_context_operations rustfs_context_ops = {
+	.parse_monolithic = rustfs_parse_monolithic,
 	.get_tree = rustfs_get_tree,
+	.free = rustfs_free_fs_context,
 };
 
 static int rustfs_init_fs_context(struct fs_context *fc)
 {
+	struct rustfs_fs_context *fctx = kzalloc(sizeof(*fctx), GFP_KERNEL);
+
+	if (!fctx)
+		return -ENOMEM;
+	fc->fs_private = fctx;
 	fc->ops = &rustfs_context_ops;
 	return 0;
 }

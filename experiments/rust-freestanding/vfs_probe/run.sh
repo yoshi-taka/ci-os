@@ -251,24 +251,31 @@ CKBACK=/tmp/rustfs-ckpt-backing.img
 rm -f "$CIMG" "$CKBACK"
 truncate -s 256M "$CKBACK"
 insmod "$HERE/rustfs_probe.ko" rustfs_mem_blocks=0 rustfs_checkpoint="$CIMG" || fail "checkpoint insmod"
-mount -t rustfs "$CKBACK" "$MNT" || fail "checkpoint mount1"
-mkdir -p "$MNT/d/e" || fail "checkpoint mkdir"
-printf 'hello checkpoint\n' > "$MNT/d/e/f" || fail "checkpoint write f"
-printf 'second\n' > "$MNT/g" || fail "checkpoint write g"
-ln -s d/e/f "$MNT/s" || fail "checkpoint symlink"
-ln "$MNT/g" "$MNT/g2" || fail "checkpoint link"
-chmod 640 "$MNT/g" || fail "checkpoint chmod"
-python3 - "$MNT/big" "$MNT/mm" <<'PY' || fail "checkpoint big"
+# Build the image directly from a directory through a tar stream: no VFS
+# inode/dentry is created per source entry.
+BSRC=/tmp/rustfs-build-src
+BTAR=/tmp/rustfs-build.tar
+rm -rf "$BSRC" "$BTAR"
+mkdir -p "$BSRC/d/e" || fail "checkpoint mkdir"
+printf 'hello checkpoint\n' > "$BSRC/d/e/f" || fail "checkpoint write f"
+printf 'second\n' > "$BSRC/g" || fail "checkpoint write g"
+ln -s d/e/f "$BSRC/s" || fail "checkpoint symlink"
+ln "$BSRC/g" "$BSRC/g2" || fail "checkpoint link"
+chmod 640 "$BSRC/g" || fail "checkpoint chmod"
+python3 - "$BSRC/big" "$BSRC/mm" <<'PY' || fail "checkpoint big"
 import sys
 with open(sys.argv[1], "wb") as f:
     f.write(bytes(range(256)) * 4096)          # 1 MiB
 with open(sys.argv[2], "wb") as f:
     f.write(b"mm-base\n" + b"m" * (65536 - 8))
 PY
+tar -cf "$BTAR" -C "$BSRC" . || fail "checkpoint tar"
+mount -t rustfs -o build="$BTAR" "$CKBACK" "$MNT" || fail "checkpoint mount1"
 BIGSUM=$(sha256sum "$MNT/big" | cut -d' ' -f1)
 MMSUM=$(sha256sum "$MNT/mm" | cut -d' ' -f1)
 [ "$(cat "$MNT/s")" = "hello checkpoint" ] || fail "checkpoint pre-read"
 umount "$MNT" || fail "checkpoint umount1"
+rm -rf "$BSRC" "$BTAR"
 [ -s "$CIMG" ] || fail "checkpoint file not written"
 stamp "== checkpoint: mount 2 (clone, private changes) =="
 CKHASH=$(sha256sum "$CIMG" | cut -d' ' -f1)

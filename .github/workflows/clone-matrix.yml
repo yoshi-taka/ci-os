@@ -38,6 +38,9 @@ on:
       agent_mode:
         description: "agent workload: rewrite or build"
         default: "rewrite"
+      rustfs_build:
+        description: "checkpoint generation: vfs copy or tar ingest"
+        default: "vfs"
 
 permissions:
   contents: read
@@ -77,6 +80,7 @@ jobs:
             SEED="${{ github.event.inputs.seed || '1' }}" \
             OSS_REPO="${{ github.event.inputs.oss_repo || '' }}" \
             AGENT_MODE="${{ github.event.inputs.agent_mode || 'rewrite' }}" \
+            RUSTFS_BUILD="${{ github.event.inputs.rustfs_build || 'vfs' }}" \
             RUSTFS_KO="$PWD/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" \
             bash experiments/bench/clone_matrix.sh "clone-matrix"
           sudo chown -R "$(id -u):$(id -g)" "clone-matrix" || true

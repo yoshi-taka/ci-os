@@ -22,6 +22,7 @@ PATTERNS=${PATTERNS:-"concentrated random"}
 METHODS=${METHODS:-"rustfs ext4-copy erofs-overlay reflink"}
 RUSTFS_KO=${RUSTFS_KO:-$ROOT/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko}
 EXT4_SIZE=${EXT4_SIZE:-32G}
+RUSTFS_BUILD=${RUSTFS_BUILD:-vfs}
 
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
 mkdir -p "$OUT" "$WORK"
@@ -84,6 +85,8 @@ prepare_rustfs() {
 	local n=$1
 	local ck=$WORK/rustfs-$n.ckpt
 	local back=$WORK/rustfs-$n.back
+	local tar=$WORK/src-$n.tar
+	local t0 t1 t2 t3
 
 	if [ -s "$ck" ]; then
 		return 0
@@ -97,15 +100,32 @@ prepare_rustfs() {
 	truncate -s 8G "$back"
 	insmod "$RUSTFS_KO" rustfs_mem_blocks=0 rustfs_checkpoint="$ck" || return 1
 	mkdir -p "$WORK/prep-mnt"
-	mount -t rustfs "$back" "$WORK/prep-mnt" || { rmmod rustfs_probe; return 1; }
-	cp -a "$SRC/." "$WORK/prep-mnt/" || {
-		umount "$WORK/prep-mnt"
-		rmmod rustfs_probe
-		return 1
-	}
+	t0=$(now)
+	if [ "${RUSTFS_BUILD:-vfs}" = tar ]; then
+		tar -cf "$tar" -C "$SRC" . || { rmmod rustfs_probe; return 1; }
+		t1=$(now)
+		mount -t rustfs -o build="$tar" "$back" "$WORK/prep-mnt" || {
+			rmmod rustfs_probe
+			return 1
+		}
+		t2=$(now)
+		echo "rustfs-tar,$n,$(( (t1 - t0) / 1000000 )),$(stat -c %s "$tar")" >> "$OUT/prepare.csv"
+	else
+		mount -t rustfs "$back" "$WORK/prep-mnt" || { rmmod rustfs_probe; return 1; }
+		t1=$(now)
+		cp -a "$SRC/." "$WORK/prep-mnt/" || {
+			umount "$WORK/prep-mnt"
+			rmmod rustfs_probe
+			return 1
+		}
+		t2=$(now)
+	fi
 	sync
 	umount "$WORK/prep-mnt" || { rmmod rustfs_probe; return 1; }
+	t3=$(now)
 	rmmod rustfs_probe
+	echo "rustfs-prepare,$n,$(( (t2 - t0) / 1000000 )),$(stat -c %s "$ck")" >> "$OUT/prepare.csv"
+	echo "rustfs-save,$n,$(( (t3 - t2) / 1000000 )),$(stat -c %s "$ck")" >> "$OUT/prepare.csv"
 }
 
 prepare_erofs() {
