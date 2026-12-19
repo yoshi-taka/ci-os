@@ -257,3 +257,59 @@ OverlayFS upper、`rustfs` は 1 つの checkpoint image を共有する clone�
   ここは直列化する（生成・メモリ・ディスクの優位とは別の軸）。
 - reflink は CI の ext4 で使えず未測定。1 run per point の共有 runner なので
   1.5× 未満の差はノイズとして扱う。
+
+### 再現性（3 回、順序ランダム、10k files、W=16、変更 10%、集中型）
+
+| method | gen ms | agent ms | teardown ms | peak MiB |
+|---|---|---|---|---|
+| rustfs | 43 (41–44) | 501 (496–545) | 421 (413–429) | 226 (218–229) |
+| erofs-overlay | 46 (45–47) | 3495 (3063–3833) | 2502 (2227–2581) | 355 (354–357) |
+| ext4-copy | 7440 (7400–7451) | 410 (406–411) | 3368 (3328–3452) | 1284 (1284–2053) |
+
+中央値（範囲）。RustFS はばらつきが小さい。OverlayFS の agent 時間と ext4 の
+peak は run 間で 25–60% 動く。生成時間の差（173×）はノイズよりはるかに大きい。
+
+実際の OSS repo（ripgrep）で clone → 編集 → cargo build → 破棄を W=1/4 で
+2 回測ると、W=4 の agent 時間は 48.6 s と 32.6 s で 33% 動いた。build が
+支配する workload では FS 間の agent 時間差はノイズ内で、差が出るのは
+workspace 生成（RustFS 19 ms vs ext4-copy 107 ms）とディスク。
+
+### 低メモリ（10k files、変更 10%、集中型）
+
+| limit | W | method | exit | peak MiB | gen ms | agent ms | teardown ms |
+|---|---|---|---|---|---|---|---|
+| 512M | 16 | rustfs | 0 | 222 | 55 | 657 | 481 |
+| 512M | 16 | erofs-overlay | 0 | 285 | 52 | 1491 | 984 |
+| 512M | 16 | ext4-copy | 0 | 524 (上限) | 16682 | 732 | 3329 |
+| 512M | 32 | rustfs | 0 | 419 | 93 | 938 | 980 |
+| 512M | 32 | erofs-overlay | 0 | 401 | 89 | 1033 | 1062 |
+| 512M | 32 | ext4-copy | 0 | 512 (上限) | 31294 | 3177 | 7532 |
+| 1G | 64 | rustfs | 0 | 906 | 203 | 2207 | 1721 |
+
+512 MiB でも全方式が完走するが、ext4 は上限に張り付いて生成に 16–31 s かかる。
+1 GiB では RustFS が 64 workspace を 906 MiB で完走し（OOM なし）、ext4 は
+16 workspace ですでに 1 GiB を使い切る。
+
+メモリ内訳（512 MiB、W=16、変更 10%、MiB）:
+
+| method | anon | file | kernel | slab |
+|---|---|---|---|---|
+| rustfs | 59.4 | 10.0 | 142.6 | 140.3 |
+| erofs-overlay | 67.2 | 46.1 | 160.8 | 158.2 |
+| ext4-copy | 1.6 | 369.9 | 140.0 | 139.2 |
+
+slab の大半は mount ごとの VFS inode/dentry。cgroup 外は共有 image の
+vmalloc（10k で 1.6 MiB、1M で 164 MiB）、module text、Ctx 配列 367,104 B。
+
+### lock の分離
+
+`ExtentStore` に `Ctx` を追加し、extent 操作へ mount id を明示的に渡すように
+した。module 全体の arena 参照はなくなり、C 側は ctx ごとの mutex、chunk
+registry 用 mutex、共有 image 用 mutex に分かれる。
+
+- OSS build（W=4）の lock 待ち: 8.86 s → 0.19 s（contended 193k → 12k）。
+- 10k files、W=32、512 MiB: 239 ms → 0 ms（contended 255k → 0）。
+- OSS build（W=1）: 44 ms → 19 ms。
+
+分離前は W=4 build の agent 時間の約 18% が lock 待ちだった。残る共有状態は
+chunk registry と image の寿命だけになる。
