@@ -291,6 +291,7 @@ tar -cf "$BTAR" -C "$BSRC" . || fail "checkpoint tar"
 BIGSUM=$(sha256sum "$BSRC/big" | cut -d' ' -f1)
 MMSUM=$(sha256sum "$BSRC/mm" | cut -d' ' -f1)
 mount -t rustfs -o build="$BTAR" "$CKBACK" "$MNT" || fail "checkpoint mount1"
+sync
 umount "$MNT" || fail "checkpoint umount1"
 rm -rf "$BSRC" "$BTAR"
 if stop_here cp1; then
