@@ -67,7 +67,7 @@ fn namespace_image_round_trip() {
 
     let saved = img[..len].to_vec();
     let mut r = ns();
-    let used = r.image_read(img.as_mut_ptr(), img.len()).unwrap();
+    let used = r.image_read(img.as_mut_ptr(), len).unwrap();
     assert_eq!(used, len);
 
     // Restored state.

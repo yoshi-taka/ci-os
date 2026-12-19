@@ -1197,8 +1197,11 @@ pub extern "C" fn rustfs_restore(src: *const u8, len: usize) -> u32 {
     if a.mem.image_read(base, len, ao).is_err() {
         return 11;
     }
-    if ns.image_read(base, len).is_err() {
-        return 12;
+    match ns.image_read(base, len) {
+        Ok(_) => {}
+        Err(Error::NoMem) => return 16,
+        Err(Error::Overflow) => return 17,
+        Err(_) => return 18,
     }
     if bump > a.mem.len() {
         return 13;
