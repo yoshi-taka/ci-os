@@ -294,8 +294,10 @@ mount -t rustfs -o build="$BTAR" "$CKBACK" "$MNT" || fail "checkpoint mount1"
 if stop_here cp1mount; then
 	exit 0
 fi
-BIGSUM=$(sha256sum "$MNT/big" | cut -d' ' -f1)
+BIGSUM=$(sha256sum "$MNT/big" | cut -d" " -f1)
+if stop_here cp1big; then exit 0; fi
 MMSUM=$(sha256sum "$MNT/mm" | cut -d' ' -f1)
+if stop_here cp1mm; then exit 0; fi
 [ "$(cat "$MNT/s")" = "hello checkpoint" ] || {
 	echo "debug s=[$(readlink "$MNT/s" 2>&1)] f=[$(cat "$MNT/d/e/f" 2>&1)]"
 	python3 -c 'import os,sys; print("repr", repr(os.readlink(sys.argv[1])))' "$MNT/s" 2>&1 || true
