@@ -659,8 +659,8 @@ fn size_bucket(size: u64) -> usize {
 const NS_INLINE: usize = 2;
 // Node slots are the largest need (one node per file); tables and names
 // need fewer chunks at 1M files. Kept small enough for the kernel stack.
-const NS_NODE_INDEX: usize = 32;
-const NS_INDEX: usize = 8;
+const NS_NODE_INDEX: usize = 48;
+const NS_INDEX: usize = 32;
 
 type Ns = namespace_kernel::KernelNamespace<
     KernelSource,
