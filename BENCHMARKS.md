@@ -1342,7 +1342,7 @@ strace プロファイル（1G、1 反復）は 50308997453 で、時間の表�
 
 ### 10.45 P1 checkpoint の実カーネル利用と cache restore 比較（x86_64 CI、2026-12-19 `[M]`）
 
-**checkpoint の検証**: `vfs-probe` run 50461464677 が成功。`rustfs_checkpoint=<path>` で
+**checkpoint の検証**: `vfs-probe` run 50464993069（最終コード; 初回は 50461464677）が成功。`rustfs_checkpoint=<path>` で
 mount 時に image を復元し、umount 時に書き出す。3 回 mount して、
 `d/e/f` の内容、symlink、mode 0640、hard link の nlink が復元され、
 復元後の追記・unlink・新規作成が次の mount でも見えることを確認した。
