@@ -42,7 +42,7 @@ stamp() {
 }
 
 echo "== build =="
-timeout 600 make -C "$HERE" > "$OUT/build.log" 2>&1 || {
+timeout 600 make -j"$(nproc)" -C "$HERE" > "$OUT/build.log" 2>&1 || {
 	echo "BUILD FAILED"
 	tail -40 "$OUT/build.log"
 	exit 1

@@ -64,7 +64,7 @@ jobs:
           sudo timeout 300 apt-get install -y -qq "linux-headers-$(uname -r)" || true
 
       - name: build
-        run: make -C experiments/rust-freestanding/vfs_probe
+        run: make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
 
       - name: run clone matrix
         run: |
