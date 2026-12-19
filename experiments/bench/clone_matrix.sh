@@ -110,6 +110,12 @@ prepare_rustfs() {
 		}
 		t2=$(now)
 		echo "rustfs-tar,$n,$(( (t1 - t0) / 1000000 )),$(stat -c %s "$tar")" >> "$OUT/prepare.csv"
+	elif [ "${RUSTFS_BUILD:-vfs}" = dir ]; then
+		mount -t rustfs -o build_dir="$SRC" "$back" "$WORK/prep-mnt" || {
+			rmmod rustfs_probe
+			return 1
+		}
+		t2=$(now)
 	else
 		mount -t rustfs "$back" "$WORK/prep-mnt" || { rmmod rustfs_probe; return 1; }
 		t1=$(now)

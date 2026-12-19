@@ -438,13 +438,17 @@ mount -t tmpfs -o size=2m tmpfs "$SMALL" || fail "small tmpfs mount"
 SMBACK=$SMALL/backing.img
 SMCKPT=$SMALL/ckpt.img
 insmod "$HERE/rustfs_probe.ko" rustfs_mem_blocks=0 rustfs_checkpoint="$SMCKPT" || fail "small insmod"
-mount -t rustfs "$SMBACK" "$MNT" || fail "small mount1"
-python3 - "$MNT/keep" <<'PY' || fail "small keep write"
+DSRC=/tmp/rustfs-small-src
+rm -rf "$DSRC"
+mkdir -p "$DSRC"
+python3 - "$DSRC/keep" <<'PY' || fail "small source"
 import sys
 with open(sys.argv[1], "wb") as f:
     f.write(bytes(range(256)) * 256)	# 64 KiB
 PY
+mount -t rustfs -o build_dir="$DSRC" "$SMBACK" "$MNT" || fail "small mount1"
 KEEPSUM=$(sha256sum "$MNT/keep" | cut -d' ' -f1)
+[ -n "$KEEPSUM" ] || fail "small keep missing"
 umount "$MNT" || fail "small umount1"
 mount -t rustfs "$SMBACK" "$MNT" || fail "small clone mount"
 # Fill the private backing (how far it gets is not the point).

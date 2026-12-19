@@ -490,6 +490,17 @@ void kfs_report_extents(u64 files, u64 extents, u64 spilled, u64 arena_used,
 			size_hist[4], size_hist[5], size_hist[6], size_hist[7]);
 }
 
+static inline bool rustfs_has_handle(struct inode *inode)
+{
+	return inode->i_private != NULL;
+}
+
+/* i_private holds aux = handle + 1, so handle 0 is a valid file. */
+static inline u32 rustfs_handle(struct inode *inode)
+{
+	return rustfs_handle(inode) - 1;
+}
+
 /* ---------------- file data path ---------------- */
 
 /*
@@ -546,7 +557,7 @@ static ssize_t rustfs_read_iter(struct kiocb *iocb, struct iov_iter *to)
 	while (left) {
 		size_t chunk = min_t(size_t, left, sizeof(kbuf));
 		ssize_t n = rustfs_read(ctx,
-				       (u32)(unsigned long)inode->i_private,
+				       rustfs_handle(inode),
 				       kbuf, chunk, (u64)pos);
 		size_t copied;
 
@@ -597,7 +608,7 @@ static ssize_t rustfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 
 		if (!got)
 			break;
-		n = rustfs_write(ctx, (u32)(unsigned long)inode->i_private,
+		n = rustfs_write(ctx, rustfs_handle(inode),
 				 kbuf, got, (u64)pos);
 		if (n <= 0) {
 			ret = n;
@@ -691,7 +702,7 @@ static int rustfs_read_folio(struct file *file, struct folio *folio)
 	want = (size_t)min_t(loff_t, len,
 			     max_t(loff_t, i_size_read(inode) - pos, 0));
 	if (want) {
-		n = rustfs_read(ctx, (u32)(unsigned long)inode->i_private, dst,
+		n = rustfs_read(ctx, rustfs_handle(inode), dst,
 				want, (u64)pos);
 		if (n < 0) {
 			kunmap_local(dst);
@@ -711,11 +722,11 @@ static int rustfs_writepages(struct address_space *mapping,
 {
 	struct inode *inode = mapping->host;
 	u32 ctx = rustfs_ctx(inode->i_sb);
-	u32 h = (u32)(unsigned long)inode->i_private;
+	u32 h = rustfs_handle(inode);
 	struct folio *folio = NULL;
 	int err = 0;
 
-	if (!inode->i_private)
+	if (!rustfs_has_handle(inode))
 		return -EIO;
 	/*
 	 * Reclaim can call writepages while this task already holds the
@@ -827,7 +838,7 @@ static struct inode *rustfs_iget(struct super_block *sb, u64 ino)
 				iget_failed(inode);
 				return ERR_PTR(-EIO);
 			}
-			inode->i_private = (void *)(unsigned long)(aux - 1);
+			inode->i_private = (void *)(unsigned long)aux;
 		}
 	}
 	unlock_new_inode(inode);
@@ -851,8 +862,8 @@ static void rustfs_evict_inode(struct inode *inode)
 	t_trunc_ns += ktime_get_ns() - t0;
 	/* A still-linked file keeps its data; aux reattaches it on re-iget. */
 	if ((S_ISREG(inode->i_mode) || S_ISLNK(inode->i_mode)) &&
-	    inode->i_private) {
-		u32 h = (u32)(unsigned long)inode->i_private;
+	    rustfs_has_handle(inode)) {
+		u32 h = rustfs_handle(inode);
 		u64 size = (u64)i_size_read(inode);
 
 		t0 = ktime_get_ns();
@@ -1017,12 +1028,12 @@ static const char *rustfs_get_link(struct dentry *dentry, struct inode *inode,
 
 	if (!dentry)
 		return ERR_PTR(-ECHILD);
-	if (!inode->i_private)
+	if (!rustfs_has_handle(inode))
 		return ERR_PTR(-EIO);
 	buf = kmalloc(size + 1, GFP_KERNEL);
 	if (!buf)
 		return ERR_PTR(-ENOMEM);
-	n = rustfs_read(ctx, (u32)(unsigned long)inode->i_private, (u8 *)buf,
+	n = rustfs_read(ctx, rustfs_handle(inode), (u8 *)buf,
 			size, 0);
 	if (n != (ssize_t)size) {
 		kfree(buf);
@@ -1188,9 +1199,9 @@ static int rustfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
 
 		truncate_setsize(inode, size);
 		if (S_ISREG(inode->i_mode)) {
-			if (inode->i_private)
+			if (rustfs_has_handle(inode))
 				rustfs_truncate_file(ctx,
-					(u32)(unsigned long)inode->i_private,
+					rustfs_handle(inode),
 					(u64)size);
 			rustfs_ns_set_size(ctx, inode->i_ino, (u64)size);
 		}
@@ -1234,6 +1245,7 @@ static const struct inode_operations rustfs_symlink_inode_operations = {
 
 struct rustfs_fs_context {
 	char *build_path;
+	char *build_dir;
 };
 
 static u64 rustfs_tar_number(const u8 *p, size_t n)
@@ -1398,13 +1410,6 @@ static int rustfs_tar_symlink(u32 ctx, const char *path, u32 mode,
 	if (rustfs_write(ctx, h, (const u8 *)target, tlen, 0) != (s64)tlen)
 		return -EIO;
 	rustfs_ns_set_size(ctx, ino, tlen);
-	{
-		u8 tmp[256];
-		ssize_t got = rustfs_read(ctx, h, tmp, tlen, 0);
-
-		pr_info("rustfs: ingest symlink ino=%llu h=%u target=%s read=%zd\n",
-			ino, h, target, got);
-	}
 	return 0;
 }
 
@@ -1535,6 +1540,109 @@ out:
 	return err;
 }
 
+/*
+ * Direct directory ingest: walk an existing tree and feed each entry to the
+ * same engine helpers as the tar path, with no intermediate tar stream.
+ * Regular files and directories are supported; symlinks and hardlinks keep
+ * their identity only through the tar path.
+ */
+struct rustfs_dir_iter {
+	struct dir_context ctx;
+	u32 fs_ctx;
+	const char *full;
+	const char *rel;
+	u8 *buf;
+	int err;
+};
+
+static int rustfs_dir_walk(u32 ctx, const char *full, const char *rel, u8 *buf);
+
+static int rustfs_dir_file(u32 ctx, const char *rel, const char *full, u8 *buf)
+{
+	struct file *f;
+	struct inode *inode;
+	loff_t pos = 0;
+	int err;
+
+	f = filp_open(full, O_RDONLY, 0);
+	if (IS_ERR(f))
+		return PTR_ERR(f);
+	inode = file_inode(f);
+	err = rustfs_tar_file(ctx, rel, inode->i_mode & 07777,
+			      i_size_read(inode), f, &pos, buf, 65536);
+	filp_close(f, NULL);
+	return err;
+}
+
+static bool rustfs_dir_actor(struct dir_context *dctx, const char *name,
+			     int namlen, loff_t off, u64 ino, unsigned type)
+{
+	struct rustfs_dir_iter *it =
+		container_of(dctx, struct rustfs_dir_iter, ctx);
+	char full[1024], rel[1024];
+
+	(void)off;
+	(void)ino;
+	if (namlen <= 0 || (namlen == 1 && name[0] == '.') ||
+	    (namlen == 2 && name[0] == '.' && name[1] == '.'))
+		return true;
+	if (it->err)
+		return false;
+	scnprintf(full, sizeof(full), "%s/%.*s", it->full, namlen, name);
+	if (it->rel[0])
+		scnprintf(rel, sizeof(rel), "%s/%.*s", it->rel, namlen, name);
+	else
+		scnprintf(rel, sizeof(rel), "%.*s", namlen, name);
+	switch (type) {
+	case DT_DIR:
+		it->err = rustfs_dir_walk(it->fs_ctx, full, rel, it->buf);
+		break;
+	case DT_REG:
+		it->err = rustfs_dir_file(it->fs_ctx, rel, full, it->buf);
+		break;
+	default:
+		it->err = -EOPNOTSUPP;
+		break;
+	}
+	return it->err == 0;
+}
+
+static int rustfs_dir_walk(u32 ctx, const char *full, const char *rel, u8 *buf)
+{
+	struct rustfs_dir_iter it = {
+		.fs_ctx = ctx,
+		.full = full,
+		.rel = rel,
+		.buf = buf,
+		.err = 0,
+	};
+	struct file *f;
+	int err;
+
+	it.ctx.actor = rustfs_dir_actor;
+	f = filp_open(full, O_RDONLY | O_DIRECTORY, 0);
+	if (IS_ERR(f))
+		return PTR_ERR(f);
+	err = iterate_dir(f, &it.ctx);
+	filp_close(f, NULL);
+	if (it.err)
+		return it.err;
+	return err < 0 ? err : 0;
+}
+
+static int rustfs_ingest_dir(u32 ctx, const char *path)
+{
+	u8 *buf;
+	int err;
+
+	buf = kmalloc(65536, GFP_KERNEL);
+	if (!buf)
+		return -ENOMEM;
+	err = rustfs_dir_walk(ctx, path, "", buf);
+	kfree(buf);
+	return err;
+}
+
 /* ---------------- mount ---------------- */
 
 static void rustfs_remove_private(struct rustfs_mount *m)
@@ -1596,6 +1704,7 @@ static int rustfs_fill_super(struct super_block *sb, struct fs_context *fc)
 {
 	struct rustfs_fs_context *fctx = fc->fs_private;
 	const char *build = fctx ? fctx->build_path : NULL;
+	const char *build_dir = fctx ? fctx->build_dir : NULL;
 	struct rustfs_mount *m;
 	struct inode *inode;
 	bool clone = false;
@@ -1638,6 +1747,11 @@ static int rustfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	}
 	if (clone && build) {
 		pr_info("rustfs: build= needs a mount without a checkpoint\n");
+		err = -EINVAL;
+		goto fail_image;
+	}
+	if (clone && build_dir) {
+		pr_info("rustfs: build_dir= needs a mount without a checkpoint\n");
 		err = -EINVAL;
 		goto fail_image;
 	}
@@ -1702,6 +1816,13 @@ static int rustfs_fill_super(struct super_block *sb, struct fs_context *fc)
 		err = rustfs_ingest_tar(m->ctx, build);
 		if (err) {
 			pr_info("rustfs: tar ingest failed: %d\n", err);
+			goto fail_created;
+		}
+	}
+	if (build_dir) {
+		err = rustfs_ingest_dir(m->ctx, build_dir);
+		if (err) {
+			pr_info("rustfs: dir ingest failed: %d\n", err);
 			goto fail_created;
 		}
 	}
@@ -1773,6 +1894,15 @@ static int rustfs_parse_monolithic(struct fs_context *fc, void *data)
 			}
 			kfree(fctx->build_path);
 			fctx->build_path = v;
+		} else if (!strcmp(p, "build_dir")) {
+			char *v = kstrdup(eq, GFP_KERNEL);
+
+			if (!v) {
+				kfree(opts);
+				return -ENOMEM;
+			}
+			kfree(fctx->build_dir);
+			fctx->build_dir = v;
 		}
 	}
 	kfree(opts);
@@ -1786,6 +1916,7 @@ static void rustfs_free_fs_context(struct fs_context *fc)
 	if (!fctx)
 		return;
 	kfree(fctx->build_path);
+	kfree(fctx->build_dir);
 	kfree(fctx);
 	fc->fs_private = NULL;
 }
