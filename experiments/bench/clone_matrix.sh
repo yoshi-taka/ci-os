@@ -80,28 +80,43 @@ PY
 	touch "$WORK/src-$n.done"
 }
 
-# One checkpoint per file count, shared by every rustfs configuration.
+drop_caches() {
+	sync
+	echo 3 > /proc/sys/vm/drop_caches 2> /dev/null || true
+}
+
+# One checkpoint per (file count, build mode); the last listed mode is the one
+# later configurations mount. RUSTFS_BUILD may be "vfs tar dir".
 prepare_rustfs() {
-	local n=$1
-	local ck=$WORK/rustfs-$n.ckpt
-	local back=$WORK/rustfs-$n.back
+	local n=$1 mode
+
+	for mode in ${RUSTFS_BUILD:-vfs}; do
+		prepare_rustfs_one "$n" "$mode" || return 1
+	done
+}
+
+prepare_rustfs_one() {
+	local n=$1 mode=$2
+	local ck=$WORK/rustfs-$n-$mode.ckpt
+	local back=$WORK/rustfs-$n-$mode.back
 	local tar=$WORK/src-$n.tar
 	local t0 t1 t2 t3
 
 	if [ -s "$ck" ]; then
+		cp "$ck" "$WORK/rustfs-$n.ckpt"
 		return 0
 	fi
-	echo "preparing rustfs checkpoint for $n files" >&2
-	# The preparation mount is not measured; start it from a clean cache so a
-	# 1M-file tree does not compete with its own page cache.
-	sync
-	echo 3 > /proc/sys/vm/drop_caches 2> /dev/null || true
+	echo "preparing rustfs checkpoint for $n files ($mode)" >&2
+	# The preparation mount is not measured; start each mode from a clean
+	# cache so the comparison is not decided by page cache warmth.
+	drop_caches
 	rm -f "$ck" "$back"
 	truncate -s 8G "$back"
 	insmod "$RUSTFS_KO" rustfs_mem_blocks=0 rustfs_checkpoint="$ck" || return 1
 	mkdir -p "$WORK/prep-mnt"
 	t0=$(now)
-	if [ "${RUSTFS_BUILD:-vfs}" = tar ]; then
+	case $mode in
+	tar)
 		tar -cf "$tar" -C "$SRC" . || { rmmod rustfs_probe; return 1; }
 		t1=$(now)
 		mount -t rustfs -o build="$tar" "$back" "$WORK/prep-mnt" || {
@@ -110,13 +125,15 @@ prepare_rustfs() {
 		}
 		t2=$(now)
 		echo "rustfs-tar,$n,$(( (t1 - t0) / 1000000 )),$(stat -c %s "$tar")" >> "$OUT/prepare.csv"
-	elif [ "${RUSTFS_BUILD:-vfs}" = dir ]; then
+		;;
+	dir)
 		mount -t rustfs -o build_dir="$SRC" "$back" "$WORK/prep-mnt" || {
 			rmmod rustfs_probe
 			return 1
 		}
 		t2=$(now)
-	else
+		;;
+	*)
 		mount -t rustfs "$back" "$WORK/prep-mnt" || { rmmod rustfs_probe; return 1; }
 		t1=$(now)
 		cp -a "$SRC/." "$WORK/prep-mnt/" || {
@@ -125,13 +142,15 @@ prepare_rustfs() {
 			return 1
 		}
 		t2=$(now)
-	fi
+		;;
+	esac
 	sync
 	umount "$WORK/prep-mnt" || { rmmod rustfs_probe; return 1; }
 	t3=$(now)
 	rmmod rustfs_probe
-	echo "rustfs-prepare,$n,$(( (t2 - t0) / 1000000 )),$(stat -c %s "$ck")" >> "$OUT/prepare.csv"
-	echo "rustfs-save,$n,$(( (t3 - t2) / 1000000 )),$(stat -c %s "$ck")" >> "$OUT/prepare.csv"
+	echo "rustfs-prepare-$mode,$n,$(( (t2 - t0) / 1000000 )),$(stat -c %s "$ck")" >> "$OUT/prepare.csv"
+	echo "rustfs-save-$mode,$n,$(( (t3 - t2) / 1000000 )),$(stat -c %s "$ck")" >> "$OUT/prepare.csv"
+	cp "$ck" "$WORK/rustfs-$n.ckpt"
 }
 
 prepare_erofs() {
@@ -143,6 +162,7 @@ prepare_erofs() {
 	fi
 	command -v mkfs.erofs > /dev/null || return 1
 	echo "preparing erofs image for $n files" >&2
+	drop_caches
 	mkfs.erofs --quiet "$EROFS" "$SRC" || return 1
 }
 
