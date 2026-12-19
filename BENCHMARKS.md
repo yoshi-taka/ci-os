@@ -1406,6 +1406,57 @@ mmap、writable mmap、truncate、並行 create/write/unlink の回帰も同じ 
 - 範囲: namespace のみ。ファイルデータの extent COW と、実カーネルの複数 mount 間隔離は
   未実装（現 probe は 1 module = 1 namespace）。性能の結論ではなく engine の性質。
 
+### 10.47 SIMD 監査と scalar / SWAR / auto-vec / explicit SIMD の比較（2026-12-19 `[M]`）
+
+**監査**
+- vfs_probe の Rust は Makefile から直接 rustc を呼ぶ。flags は opt-level=2、
+  codegen-units=1、debug-assertions=off、panic=abort、`-Z plt=yes` で、
+  target-cpu/target-feature の指定はなかった（今回の修正まで）。
+- Linux カーネル本体は x86_64 で `-mno-sse -mno-mmx -mno-sse2 -mno-3dnow -mno-avx
+  -mno-sse4a`、Rust にも `-Ctarget-feature=-sse,...,-avx2` を渡す。arm64 の C は
+  `-mgeneral-regs-only`（mainline の arch Makefile）。
+- 生成コード（x86_64-unknown-none、14,622 命令）: xmm/ymm/zmm を使う命令は **0**。
+  自動ベクトル化は起きていない。
+- 生成コード（aarch64-unknown-none、15,278 命令）: NEON 命令 **90**。すべて
+  movi/stp/str/ldr の q レジスタで、構造体のゼロ初期化とコピー。データループの
+  ベクトル化ではない。`-C target-feature=-neon` で 0 になることを確認し、Makefile に
+  両 arch のフラグを追加した（arm64 で kernel_neon_begin/end なしの NEON はユーザの
+  FP state を壊す）。
+- AVX2/AVX-512: カーネルは AVX/AVX2 を無効にしてビルドし、AVX-512 は
+  kernel_fpu_begin でも状態管理されないためカーネルコードでは使えない。
+  arm64 は NEON を kernel_neon_begin/end の内側でのみ、SVE は使えない。
+- SIMD の開始・終了コスト: x86 は kernel_fpu_begin/end（XSAVE/XRSTOR、AVX 有効時は
+  数百 cycle 程度）、arm64 は kernel_neon_begin/end（FPSIMD の save/restore、
+  数十〜百 cycle 程度）`[F]`。1 操作単位ではこれが支配的になる。
+
+**実験**（userspace、macOS aarch64、`experiments/bench/simd_audit.rs`、7 回の中央値、GB/s）
+
+| kernel | variant | L2 256 KiB | streaming 64 MiB |
+|---|---|---:|---:|
+| bitmap scan | scalar | 25.8 | 42.2 |
+| | SWAR | 25.9 | 48.9 |
+| | auto-vec | 25.6 | 51.5 |
+| | explicit NEON | 10.3 | 25.0 |
+| bulk hash | scalar | 0.34 | 0.76 |
+| | SWAR | 11.9 | 23.3 |
+| | auto-vec | **16.0** | **27.2** |
+| | explicit NEON | 8.0 | 14.3 |
+| checkpoint sum | scalar | 0.75 | 1.52 |
+| | SWAR | **40.1** | 56.3 |
+| | auto-vec | 31.8 | **57.6** |
+| | explicit NEON | 12.0 | 25.0 |
+
+1 操作単位: extent search 35.6 Mops/s（scalar）vs 35.3（branchless）、hash probe
+1163.9 Mops/s（scalar）vs 1203.5（SWAR、+3% はノイズ内）。
+
+**結論**
+- bulk 処理は auto-vectorization が最良か同等。素朴な explicit NEON は auto と
+  SWAR に負けた。SWAR は直列ハッシュ・チェックサムで特に有効。
+- 1 操作単位（extent search、hash probe）は dependent load/branch が支配的で、
+  SIMD の余地がない。カーネルでは begin/end コストも加わるため、なおさらである。
+- よって新しい SIMD 機構は採用しない。メモリ依存カーネルの数値は run 間の振れが
+  大きい（同一 variant で 2 倍近く）ので、同一 run 内の比較だけを読む。
+
 ## 11. 結果の解釈ルール
 
 - 差が IQR より小さいものは「差なし」と判定する。
