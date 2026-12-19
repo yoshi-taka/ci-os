@@ -24,7 +24,7 @@ METRICS = [
 
 
 def load(path):
-    data = defaultdict(dict)
+    data = defaultdict(lambda: defaultdict(list))
     with open(path, newline="") as f:
         for row in csv.DictReader(f):
             key = (
@@ -34,8 +34,19 @@ def load(path):
                 int(row["pct"]),
                 row["pattern"],
             )
-            data[key][row["metric"]] = float(row["value"])
+            data[key][row["metric"]].append(float(row["value"]))
     return data
+
+
+def value(data, key, metric):
+    """Median over repetitions (one value when there is a single run)."""
+    vals = sorted(data.get(key, {}).get(metric, []))
+    if not vals:
+        return None
+    mid = len(vals) // 2
+    if len(vals) % 2:
+        return vals[mid]
+    return (vals[mid - 1] + vals[mid]) / 2
 
 
 def fmt(v, scale):
@@ -73,7 +84,7 @@ def main():
         for m in methods:
             cells = []
             for w in works:
-                v = data.get((m, files, w, pct, pattern), {}).get(metric)
+                v = value(data, (m, files, w, pct, pattern), metric)
                 cells.append(fmt(v, scale))
             print(f"| {m} | " + " | ".join(cells) + " |")
         # Ratios: rustfs / method for this metric.
@@ -84,8 +95,8 @@ def main():
                     continue
                 ratios = []
                 for w in works:
-                    a = data.get(("rustfs", files, w, pct, pattern), {}).get(metric)
-                    b = data.get((m, files, w, pct, pattern), {}).get(metric)
+                    a = value(data, ("rustfs", files, w, pct, pattern), metric)
+                    b = value(data, (m, files, w, pct, pattern), metric)
                     if a is None or not b:
                         continue
                     ratios.append(f"w={w}: {a / b:.2f}x")

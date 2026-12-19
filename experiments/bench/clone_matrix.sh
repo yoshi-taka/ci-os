@@ -231,7 +231,11 @@ if [ "${1:-}" = "--one" ]; then
 
 	rm -rf "$VICTIM"
 	mkdir -p "$VICTIM"
-	# A previous failed configuration may have left mounts behind.
+	# A previous failed configuration may have left mounts behind (an OOM
+	# kill skips the teardown).
+	for d in "$MNT"/*; do
+		[ -d "$d" ] && umount "$d" 2> /dev/null || true
+	done
 	umount "$MNT" 2> /dev/null || true
 	for d in "$VICTIM"/ovl/*; do
 		[ -d "$d" ] && umount "$d" 2> /dev/null || true
@@ -363,6 +367,11 @@ fi
 	free -m 2> /dev/null || true
 } > "$OUT/meta.txt" 2>&1
 
+ORDER=${ORDER:-fixed}
+REPEAT=${REPEAT:-1}
+SEED=${SEED:-1}
+
+configs=()
 for n in $FILES; do
 	prepare_src "$n" || exit 1
 	case " $METHODS " in
@@ -378,23 +387,46 @@ for n in $FILES; do
 		for w in $CLONES; do
 			for pct in $PCTS; do
 				for pat in $PATTERNS; do
-					label="$m-n$n-w$w-p$pct-$pat"
-					echo "[$(date -u +%H:%M:%S)] $label"
-					bash "$ROOT/experiments/kfs/memrun.sh" "$MEM_LIMIT" "$label" \
-						"$OUT/$label" -- \
-						bash "$0" --one "$m" "$n" "$w" "$pct" "$pat" "$OUT/$label" \
-						|| true
+					configs+=("$m $n $w $pct $pat")
 				done
 			done
 		done
 	done
 done
 
+for r in $(seq 1 "$REPEAT"); do
+	list=("${configs[@]}")
+	if [ "$ORDER" = random ]; then
+		# Fisher-Yates with a reproducible seed per repetition.
+		RANDOM=$((SEED + r * 7919))
+		for ((i = ${#list[@]} - 1; i > 0; i--)); do
+			j=$((RANDOM % (i + 1)))
+			t=${list[i]}
+			list[i]=${list[j]}
+			list[j]=$t
+		done
+	fi
+	for c in "${list[@]}"; do
+		read -r m n w pct pat <<< "$c"
+		label="$m-n$n-w$w-p$pct-$pat"
+		rd="$OUT/r$r/$label"
+		mkdir -p "$rd"
+		echo "[$(date -u +%H:%M:%S)] r$r $label"
+		bash "$ROOT/experiments/kfs/memrun.sh" "$MEM_LIMIT" "$label" \
+			"$rd" -- \
+			bash "$0" --one "$m" "$n" "$w" "$pct" "$pat" "$rd" \
+			|| true
+	done
+done
+
 {
-	echo "method,files,workspaces,pct,pattern,metric,value"
-	for d in "$OUT"/*/; do
+	echo "method,files,workspaces,pct,pattern,rep,metric,value"
+	for d in "$OUT"/r*/*/; do
 		[ -f "$d/result.csv" ] || continue
-		label=$(basename "$d")
+		rd=${d%/}
+		label=$(basename "$rd")
+		rep=$(basename "$(dirname "$rd")")
+		rep=${rep#r}
 		rest=${label#*-n}
 		m=${label%%-n*}
 		n=${rest%%-w*}
@@ -404,16 +436,32 @@ done
 		pct=${rest%%-*}
 		pat=${rest#*-}
 		while IFS=, read -r k v; do
-			echo "$m,$n,$w,$pct,$pat,$k,$v"
-		done < "$d/result.csv"
-		if [ -f "$d/$label.time" ]; then
+			echo "$m,$n,$w,$pct,$pat,$rep,$k,$v"
+		done < "$rd/result.csv"
+		if [ -f "$rd/$label.time" ]; then
 			while IFS= read -r line; do
 				case $line in
-				peak_kb=* | oom_kill=*)
-					echo "$m,$n,$w,$pct,$pat,${line%%=*},${line#*=}"
+				peak_kb=* | oom_kill=* | exit=*)
+					echo "$m,$n,$w,$pct,$pat,$rep,${line%%=*},${line#*=}"
 					;;
 				esac
-			done < "$d/$label.time"
+			done < "$rd/$label.time"
+		fi
+		# Memory decomposition at the sampled peak (100 ms sampler).
+		if [ -f "$rd/$label.series" ]; then
+			awk '{ if ($2 + 0 > max) { max = $2; best = $0 } }
+			     END {
+				 if (!best) exit
+				 n = split(best, a, " ")
+				 print "peak_current_bytes", max
+				 for (i = 3; i <= n; i++) {
+					 split(a[i], kv, "=")
+					 if (kv[1] ~ /^(anon|file|kernel|slab|file_dirty|file_writeback)$/)
+						 print "peak_" kv[1] "_bytes", kv[2]
+				 }
+			     }' "$rd/$label.series" | while read -r k v; do
+				echo "$m,$n,$w,$pct,$pat,$rep,$k,$v"
+			done
 		fi
 	done
 } > "$OUT/summary.csv"

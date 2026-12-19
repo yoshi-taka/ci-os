@@ -23,6 +23,15 @@ on:
       mem_limit:
         description: "cgroup memory limit per configuration"
         default: "8G"
+      order:
+        description: "configuration order: fixed or random"
+        default: "fixed"
+      repeat:
+        description: "repetitions (medians are shown by the summary tool)"
+        default: "1"
+      seed:
+        description: "seed for random order"
+        default: "1"
 
 permissions:
   contents: read
@@ -57,6 +66,9 @@ jobs:
             PATTERNS="${{ github.event.inputs.patterns || 'concentrated random' }}" \
             METHODS="${{ github.event.inputs.methods || 'rustfs ext4-copy erofs-overlay reflink' }}" \
             MEM_LIMIT="${{ github.event.inputs.mem_limit || '8G' }}" \
+            ORDER="${{ github.event.inputs.order || 'fixed' }}" \
+            REPEAT="${{ github.event.inputs.repeat || '1' }}" \
+            SEED="${{ github.event.inputs.seed || '1' }}" \
             RUSTFS_KO="$PWD/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" \
             bash experiments/bench/clone_matrix.sh "clone-matrix"
           sudo chown -R "$(id -u):$(id -g)" "clone-matrix" || true
