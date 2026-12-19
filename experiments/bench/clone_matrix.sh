@@ -253,7 +253,11 @@ if [ "${1:-}" = "--one" ]; then
 	: > "$rd/result.csv"
 	metric() { echo "$1,$2" >> "$rd/result.csv"; }
 
-	SRC=$WORK/src-$n
+	if [ -n "${OSS_REPO:-}" ]; then
+		SRC=$WORK/oss-src
+	else
+		SRC=$WORK/src-$n
+	fi
 	CKPT=$WORK/rustfs-$n.ckpt
 	BACK=$WORK/rustfs-$n.back
 	EROFS=$WORK/erofs-$n.img
