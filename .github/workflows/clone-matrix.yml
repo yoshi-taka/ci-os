@@ -1,0 +1,75 @@
+name: clone-matrix
+
+# Workspace generation comparison: full copy, EROFS+OverlayFS, reflink and
+# shared-image RustFS clones, at several workspace counts and change rates.
+on:
+  workflow_dispatch:
+    inputs:
+      files:
+        description: "file counts (space separated)"
+        default: "10000"
+      clones:
+        description: "workspace counts (space separated, rustfs max 64)"
+        default: "1 4 16"
+      pcts:
+        description: "change rates in percent (space separated)"
+        default: "0 10"
+      patterns:
+        description: "change patterns (space separated)"
+        default: "concentrated random"
+      methods:
+        description: "methods (space separated)"
+        default: "rustfs ext4-copy erofs-overlay reflink"
+      mem_limit:
+        description: "cgroup memory limit per configuration"
+        default: "8G"
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    name: clone-matrix-x86_64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+
+      - name: install headers and tools
+        run: |
+          sudo timeout 300 apt-get update -qq || true
+          sudo timeout 300 apt-get install -y -qq build-essential time python3 erofs-utils || true
+          sudo timeout 300 apt-get install -y -qq "linux-headers-$(uname -r)" || true
+
+      - name: build
+        run: make -C experiments/rust-freestanding/vfs_probe
+
+      - name: run clone matrix
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            FILES="${{ github.event.inputs.files || '10000' }}" \
+            CLONES="${{ github.event.inputs.clones || '1 4 16' }}" \
+            PCTS="${{ github.event.inputs.pcts || '0 10' }}" \
+            PATTERNS="${{ github.event.inputs.patterns || 'concentrated random' }}" \
+            METHODS="${{ github.event.inputs.methods || 'rustfs ext4-copy erofs-overlay reflink' }}" \
+            MEM_LIMIT="${{ github.event.inputs.mem_limit || '8G' }}" \
+            RUSTFS_KO="$PWD/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" \
+            bash experiments/bench/clone_matrix.sh "clone-matrix"
+          sudo chown -R "$(id -u):$(id -g)" "clone-matrix" || true
+
+      - name: kernel log
+        if: always()
+        run: sudo sh -c 'dmesg > clone-matrix/dmesg-runner.txt' || true
+
+      - name: upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: clone-matrix
+          path: clone-matrix/
+          retention-days: 30
+          if-no-files-found: warn
