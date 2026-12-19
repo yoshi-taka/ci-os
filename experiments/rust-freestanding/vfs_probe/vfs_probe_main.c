@@ -143,6 +143,7 @@ static int rustfs_load_checkpoint(void)
 	}
 	rustfs_image_len = size;
 	if (!rustfs_restore(rustfs_image, rustfs_image_len)) {
+		pr_info("rustfs: checkpoint restore failed\n");
 		err = -EINVAL;
 		goto fail;
 	}
@@ -166,18 +167,27 @@ static void rustfs_save_checkpoint(void)
 	if (!rustfs_ckpt)
 		return;
 	need = rustfs_checkpoint(NULL, 0);
-	if (need <= 0 || need > (ssize_t)RUSTFS_CHECKPOINT_MAX)
+	if (need <= 0 || need > (ssize_t)RUSTFS_CHECKPOINT_MAX) {
+		pr_info("rustfs: checkpoint size %zd\n", need);
 		return;
+	}
 	buf = vmalloc(need);
 	if (!buf)
 		return;
-	if (rustfs_checkpoint(buf, (size_t)need) == need) {
-		f = filp_open(rustfs_ckpt, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-		if (!IS_ERR(f)) {
-			kernel_write(f, buf, need, &pos);
-			filp_close(f, NULL);
-		}
+	if (rustfs_checkpoint(buf, (size_t)need) != need) {
+		pr_info("rustfs: checkpoint serialize failed\n");
+		vfree(buf);
+		return;
 	}
+	f = filp_open(rustfs_ckpt, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+	if (IS_ERR(f)) {
+		pr_info("rustfs: checkpoint open failed: %ld\n", PTR_ERR(f));
+		vfree(buf);
+		return;
+	}
+	if (kernel_write(f, buf, need, &pos) != need)
+		pr_info("rustfs: checkpoint write failed\n");
+	filp_close(f, NULL);
 	vfree(buf);
 }
 
