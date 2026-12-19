@@ -193,6 +193,25 @@ per-mount 化する（全面再設計ではなく、グローバル状態の移�
    umount 時に保存しない）。workspace の更新は private に閉じ、破棄で消える。
    単一 mount の従来動作は、checkpoint が存在しない場合の作成 mount で維持する。
 
+実装状況（2026-12-19）: 上記 1–6 を `vfs_probe` に実装した。
+
+- `Ctx` は 5,736 B。64 ctx で 367,104 B を静的確保する（mount 時 dmesg の
+  `prealloc_bytes`）。ctx あふれは mount 失敗として返す。
+- checkpoint image は module 全体で 1 つを vmalloc し、mount ごとに refcount を
+  持つ。最後の unmount で vfree する。base backing は O_RDONLY で開き、
+  書き換えない。
+- data doff は `[0, 1 TiB)` を base、`[1 TiB, ...)` を private に分割する。
+  dense write は base extent を再利用せず、backing write が成功した後にだけ
+  extent を挿入する。LRU モードは clone mount では mount 時に拒否する。
+- private backing は `<source>.priv.<n>`。unmount で close して unlink し、
+  ctx の private chunk は chunk registry から解放する。
+- vfs-probe は 4/16/64 同時 mount で read/write、mmap、truncate、rename/unlink、
+  hardlink、異なる順序の unmount、base image/backing の hash 不変、4 KiB 上書きで
+  private が 8 KiB 以内しか増えないこと、private 満杯時の write 失敗で旧データが
+  残ることを確認した。
+- 制約: engine lock は module 全体で 1 つ。並行 agent のスループットはここで
+  直列化される（workspace 生成・メモリ・ディスクの優位とは別の軸）。
+
 **正当性の検証（複数 mount 同時）**: read/write、mmap、truncate、rename/unlink、
 hardlink、COW allocation failure、異なる順序の unmount、base image の不変性。
 COW 失敗時は extent map を変更せず、その write だけを失敗させる。
