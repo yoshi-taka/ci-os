@@ -270,11 +270,14 @@ with open(sys.argv[2], "wb") as f:
     f.write(b"mm-base\n" + b"m" * (65536 - 8))
 PY
 tar -cf "$BTAR" -C "$BSRC" . || fail "checkpoint tar"
+tar -tvf "$BTAR" > /tmp/rustfs-build-tar.txt 2>&1 || true
 mount -t rustfs -o build="$BTAR" "$CKBACK" "$MNT" || fail "checkpoint mount1"
 BIGSUM=$(sha256sum "$MNT/big" | cut -d' ' -f1)
 MMSUM=$(sha256sum "$MNT/mm" | cut -d' ' -f1)
 [ "$(cat "$MNT/s")" = "hello checkpoint" ] || {
 	echo "debug s=[$(readlink "$MNT/s" 2>&1)] f=[$(cat "$MNT/d/e/f" 2>&1)]"
+	python3 -c 'import os,sys; print("repr", repr(os.readlink(sys.argv[1])))' "$MNT/s" 2>&1 || true
+	cat /tmp/rustfs-build-tar.txt
 	stat -c '%F %s %a %n' "$MNT/s" "$MNT/d/e/f" 2>&1
 	fail "checkpoint pre-read"
 }

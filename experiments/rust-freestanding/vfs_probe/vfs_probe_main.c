@@ -1398,6 +1398,13 @@ static int rustfs_tar_symlink(u32 ctx, const char *path, u32 mode,
 	if (rustfs_write(ctx, h, (const u8 *)target, tlen, 0) != (s64)tlen)
 		return -EIO;
 	rustfs_ns_set_size(ctx, ino, tlen);
+	{
+		u8 tmp[256];
+		ssize_t got = rustfs_read(ctx, h, tmp, tlen, 0);
+
+		pr_info("rustfs: ingest symlink ino=%llu h=%u target=%s read=%zd\n",
+			ino, h, target, got);
+	}
 	return 0;
 }
 
