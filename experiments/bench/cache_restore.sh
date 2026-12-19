@@ -2,7 +2,8 @@
 # Restore a prepared cache tree with each candidate method and record the
 # lifecycle costs. Must run as root.
 # Usage: bash cache_restore.sh [outdir]
-# Env: SRC (prepared tree), N_FILES, MEM_LIMIT (per method cgroup limit).
+# Env: SRC (prepared tree), N_FILES, MEM_LIMIT (per method cgroup limit),
+#      METHODS, RUSTFS_KO.
 set -uo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -22,25 +23,40 @@ if [ "${1:-}" = "--one" ]; then
 	method=$2
 	rd=$3
 	mkdir -p "$rd"
-	now() { date +%s%N; }
-	ms() { echo $(( ($2 - $1) / 1000000 )); }
-	T=/usr/bin/time
 	t0=0
 	t1=0
+	: > "$rd/result.csv"
 	: > "$rd/time.txt"
-	# time_cmd <name> <cmd...>: appends name,elapsed,user,sys,rss,in,out
-	time_cmd() {
+
+	now() { date +%s%N; }
+	ms() { echo $(( ($2 - $1) / 1000000 )); }
+	metric() { echo "$1,$2" >> "$rd/result.csv"; }
+	time_cmd() { # name cmd...
 		local name=$1
 		shift
-		$T -f "$name,%e,%U,%S,%M,%I,%O" -o "$rd/time.txt" -a "$@"
+		/usr/bin/time -f "$name,%e,%U,%S,%M,%I,%O" -o "$rd/time.txt" -a "$@"
 	}
-	scan_cmd() { # full read of every file, no path lookup shortcuts
-		find "$1" -type f -print0 | xargs -0 -r cat > /dev/null
+	time_step() { # name cmd...
+		local name=$1 rc
+		shift
+		t0=$(now)
+		time_cmd "$name" "$@"
+		rc=$?
+		t1=$(now)
+		metric "${name}_ms" "$(ms "$t0" "$t1")"
+		return $rc
 	}
+	finish() { # sync + umount, timed
+		t0=$(now)
+		sync
+		umount "$MNT"
+		t1=$(now)
+		metric umount_ms "$(ms "$t0" "$t1")"
+	}
+	first_file() { find "$1" -type f | head -1; }
+	scan_tree() { find "$1" -type f -print0 | xargs -0 -r cat > /dev/null; }
 	prepare_tree() {
-		if [ -d "$SRC" ]; then
-			return
-		fi
+		[ -d "$SRC" ] && return
 		mkdir -p "$SRC"
 		python3 - "$SRC" "$N_FILES" <<'PY'
 import os, random, sys
@@ -59,136 +75,117 @@ for d in range(max(1, n // 100)):
         made += 1
 PY
 	}
-	mount_img() { # <img> <fs type or loop>
+	mount_ext4() { # <img>
 		rm -f "$1"
 		truncate -s 3G "$1"
-		if [ "$2" = loop ]; then
-			mkfs.ext4 -q -F "$1" && mount -o loop "$1" "$MNT"
-		else
-			mount -t "$2" -o loop "$1" "$MNT"
-		fi
+		mkfs.ext4 -q -F "$1" || return 1
+		t0=$(now)
+		mount -o loop "$1" "$MNT" || return 1
+		t1=$(now)
+		metric mount_ready_ms "$(ms "$t0" "$t1")"
 	}
-	measure_writable() { # <mnt> <extract cmd...>
-		local m=$1
-		shift
-			t0=$(now)
-		time_cmd restore "$@" || return 1
-		t1=$(now)
-		echo "mount_ready_ms,0" >> "$rd/result.csv"
-		echo "restore_ms,$((t1 - t0))" >> "$rd/result.csv"
-		t0=$(now)
-		time_cmd first_access cat "$m/$(cd "$m" && find . -type f | head -1)" || true
-		t1=$(now)
-		echo "first_access_ms,$((t1 - t0))" >> "$rd/result.csv"
-		t0=$(now)
-		time_cmd scan bash -c "find '$m' -type f -print0 | xargs -0 -r cat > /dev/null"
-		t1=$(now)
-		echo "scan_ms,$((t1 - t0))" >> "$rd/result.csv"
-		t0=$(now)
-		time_cmd update bash -c "echo update >> '$m/$(cd "$m" && find . -type f | head -1)'; mkdir -p '$m/newdir'; for i in \$(seq 1 100); do echo x > '$m/newdir/n\$i'; done"
-		t1=$(now)
-		echo "update_ms,$((t1 - t0))" >> "$rd/result.csv"
-		sync
-	}
-	: > "$rd/result.csv"
+
 	prepare_tree
 	mkdir -p "$MNT" "$WORK"
+	IMG=$WORK/img
+
 	case $method in
 	ext4-tar)
 		[ -f "$WORK/cache.tar" ] || tar -cf "$WORK/cache.tar" -C "$SRC" .
-		echo "image_bytes,$(stat -c %s "$WORK/cache.tar")" >> "$rd/result.csv"
-		mount_img "$WORK/ext4-tar.img" loop || exit 1
-		echo "mount_ready_ms,0" >> "$rd/result.csv"
-		measure_writable "$MNT" tar -xf "$WORK/cache.tar" -C "$MNT"
-		umount "$MNT"
-		rm -f "$WORK/ext4-tar.img"
+		metric image_bytes "$(stat -c %s "$WORK/cache.tar")"
+		mount_ext4 "$IMG" || exit 1
+		time_step restore tar -xf "$WORK/cache.tar" -C "$MNT"
+		time_step first_access cat "$(first_file "$MNT")"
+		time_step scan bash -c "find '$MNT' -type f -print0 | xargs -0 -r cat > /dev/null"
+		time_step update bash -c "f=\$(find '$MNT' -type f | head -1); echo update >> \$f; mkdir -p '$MNT/newdir'; for i in \$(seq 1 100); do echo x > '$MNT/newdir/n\$i'; done"
+		finish
+		rm -f "$IMG"
 		;;
 	ext4-zstd)
 		[ -f "$WORK/cache.tar" ] || tar -cf "$WORK/cache.tar" -C "$SRC" .
 		[ -f "$WORK/cache.tar.zst" ] || zstd -q -T0 -3 "$WORK/cache.tar" -o "$WORK/cache.tar.zst"
-		echo "image_bytes,$(stat -c %s "$WORK/cache.tar.zst")" >> "$rd/result.csv"
-		mount_img "$WORK/ext4-zstd.img" loop || exit 1
-		echo "mount_ready_ms,0" >> "$rd/result.csv"
-		measure_writable "$MNT" bash -c "zstd -d -c '$WORK/cache.tar.zst' | tar -xf - -C '$MNT'"
-		umount "$MNT"
-		rm -f "$WORK/ext4-zstd.img"
+		metric image_bytes "$(stat -c %s "$WORK/cache.tar.zst")"
+		mount_ext4 "$IMG" || exit 1
+		time_step restore bash -c "zstd -d -c '$WORK/cache.tar.zst' | tar -xf - -C '$MNT'"
+		time_step first_access cat "$(first_file "$MNT")"
+		time_step scan bash -c "find '$MNT' -type f -print0 | xargs -0 -r cat > /dev/null"
+		time_step update bash -c "f=\$(find '$MNT' -type f | head -1); echo update >> \$f; mkdir -p '$MNT/newdir'; for i in \$(seq 1 100); do echo x > '$MNT/newdir/n\$i'; done"
+		finish
+		rm -f "$IMG"
 		;;
 	erofs)
-		command -v mkfs.erofs > /dev/null || { echo "unavailable" > "$rd/result.csv"; exit 2; }
-		[ -f "$WORK/cache.erofs" ] || mkfs.erofs -q "$WORK/cache.erofs" "$SRC"
-		echo "image_bytes,$(stat -c %s "$WORK/cache.erofs")" >> "$rd/result.csv"
-		rm -f "$WORK/erofs.img"
-		cp "$WORK/cache.erofs" "$WORK/erofs.img"
+		command -v mkfs.erofs > /dev/null || { metric unavailable 1; exit 2; }
+		if [ ! -f "$WORK/cache.erofs" ]; then
+			mkfs.erofs "$WORK/cache.erofs" "$SRC" > /dev/null 2>&1 || {
+				metric mkfs_failed 1
+				exit 2
+			}
+		fi
+		metric image_bytes "$(stat -c %s "$WORK/cache.erofs")"
+		rm -f "$IMG"
+		cp "$WORK/cache.erofs" "$IMG"
 		modprobe erofs 2> /dev/null || true
 		t0=$(now)
-		mount -t erofs -o loop "$WORK/erofs.img" "$MNT" || exit 1
+		mount -t erofs -o loop "$IMG" "$MNT" || exit 1
 		t1=$(now)
-		echo "mount_ready_ms,$((t1 - t0))" >> "$rd/result.csv"
-		t0=$(now)
-		time_cmd first_access cat "$MNT/$(cd "$MNT" && find . -type f | head -1)"
-		t1=$(now)
-		echo "first_access_ms,$((t1 - t0))" >> "$rd/result.csv"
-		t0=$(now)
-		time_cmd scan bash -c "find '$MNT' -type f -print0 | xargs -0 -r cat > /dev/null"
-		t1=$(now)
-		echo "scan_ms,$((t1 - t0))" >> "$rd/result.csv"
-		umount "$MNT"
-		rm -f "$WORK/erofs.img"
+		metric mount_ready_ms "$(ms "$t0" "$t1")"
+		time_step first_access cat "$(first_file "$MNT")"
+		time_step scan bash -c "find '$MNT' -type f -print0 | xargs -0 -r cat > /dev/null"
+		finish
 		;;
 	erofs-overlay)
-		command -v mkfs.erofs > /dev/null || { echo "unavailable" > "$rd/result.csv"; exit 2; }
-		[ -f "$WORK/cache.erofs" ] || mkfs.erofs -q "$WORK/cache.erofs" "$SRC"
-		echo "image_bytes,$(stat -c %s "$WORK/cache.erofs")" >> "$rd/result.csv"
-		rm -rf "$WORK/upper" "$WORK/ovl"
-		mkdir -p "$WORK/upper/work" "$WORK/ovl" "$WORK/erofs-lower"
+		command -v mkfs.erofs > /dev/null || { metric unavailable 1; exit 2; }
+		if [ ! -f "$WORK/cache.erofs" ]; then
+			mkfs.erofs "$WORK/cache.erofs" "$SRC" > /dev/null 2>&1 || {
+				metric mkfs_failed 1
+				exit 2
+			}
+		fi
+		metric image_bytes "$(stat -c %s "$WORK/cache.erofs")"
+		rm -rf "$WORK/upper" "$WORK/ovl" "$WORK/lower"
+		mkdir -p "$WORK/upper/work" "$WORK/ovl" "$WORK/lower"
 		modprobe erofs 2> /dev/null || true
-		mount -t erofs -o loop "$WORK/cache.erofs" "$WORK/erofs-lower" || exit 1
-			t0=$(now)
-		mount -t overlay overlay -o "lowerdir=$WORK/erofs-lower,upperdir=$WORK/upper,workdir=$WORK/upper/work" "$WORK/ovl" || exit 1
+		mount -t erofs -o loop "$WORK/cache.erofs" "$WORK/lower" || exit 1
+		t0=$(now)
+		mount -t overlay overlay \
+			-o "lowerdir=$WORK/lower,upperdir=$WORK/upper,workdir=$WORK/upper/work" \
+			"$WORK/ovl" || exit 1
 		t1=$(now)
-		echo "mount_ready_ms,$((t1 - t0))" >> "$rd/result.csv"
-		time_cmd scan bash -c "find '$WORK/ovl' -type f -print0 | xargs -0 -r cat > /dev/null"
-		umount "$WORK/ovl"
-		umount "$WORK/erofs-lower"
+		metric mount_ready_ms "$(ms "$t0" "$t1")"
+		time_step first_access cat "$(first_file "$WORK/ovl")"
+		time_step scan bash -c "find '$WORK/ovl' -type f -print0 | xargs -0 -r cat > /dev/null"
+		time_step update bash -c "f=\$(find '$WORK/ovl' -type f | head -1); echo update >> \$f; mkdir -p '$WORK/ovl/newdir'; for i in \$(seq 1 100); do echo x > '$WORK/ovl/newdir/n\$i'; done"
+		finish
+		umount "$WORK/lower"
 		;;
 	rustfs-checkpoint)
 		CKPT=$WORK/rustfs.ckpt
 		BACK=$WORK/rustfs.backing
 		insmod "$RUSTFS_KO" rustfs_mem_blocks=0 rustfs_checkpoint="$CKPT" || exit 1
 		if [ ! -s "$CKPT" ]; then
-			# Prepare once: populate the FS, then unmount writes the image.
-			p0=0
-			p1=0
 			p0=$(now)
 			rm -f "$BACK"
 			truncate -s 3G "$BACK"
 			mount -t rustfs "$BACK" "$MNT" || exit 1
-			tar -cf - -C "$SRC" . | tar -xf - -C "$MNT" || true
+			tar -cf - -C "$SRC" . | tar -xf - -C "$MNT"
+			sync
 			umount "$MNT"
 			p1=$(now)
-			echo "prepare_ms,$((p1 - p0))" >> "$rd/result.csv"
+			metric prepare_ms "$(ms "$p0" "$p1")"
 			cp "$CKPT" "$CKPT.orig"
 		fi
 		# Every measured mount starts from the same prepared image.
-		cp "$CKPT.orig" "$CKPT"
-			t0=$(now)
+		if [ -f "$CKPT.orig" ]; then cp "$CKPT.orig" "$CKPT"; fi
+		metric image_bytes "$(stat -c %s "$CKPT")"
+		metric backing_bytes "$(du -s --block-size=1 "$BACK" | cut -f1)"
+		t0=$(now)
 		mount -t rustfs "$BACK" "$MNT" || exit 1
 		t1=$(now)
-		echo "mount_ready_ms,$((t1 - t0))" >> "$rd/result.csv"
-		echo "image_bytes,$(stat -c %s "$CKPT")" >> "$rd/result.csv"
-		t0=$(now)
-		time_cmd first_access cat "$MNT/$(cd "$MNT" && find . -type f | head -1)"
-		t1=$(now)
-		echo "first_access_ms,$((t1 - t0))" >> "$rd/result.csv"
-		t0=$(now)
-		time_cmd scan bash -c "find '$MNT' -type f -print0 | xargs -0 -r cat > /dev/null"
-		t1=$(now)
-		echo "scan_ms,$((t1 - t0))" >> "$rd/result.csv"
-		t0=$(now)
-		time_cmd update bash -c "echo update >> '$MNT/$(cd "$MNT" && find . -type f | head -1)'; mkdir -p '$MNT/newdir'; for i in \$(seq 1 100); do echo x > '$MNT/newdir/n\$i'; done"
-		t1=$(now)
-		echo "update_ms,$((t1 - t0))" >> "$rd/result.csv"
-		umount "$MNT"
+		metric mount_ready_ms "$(ms "$t0" "$t1")"
+		time_step first_access cat "$(first_file "$MNT")"
+		time_step scan bash -c "find '$MNT' -type f -print0 | xargs -0 -r cat > /dev/null"
+		time_step update bash -c "f=\$(find '$MNT' -type f | head -1); echo update >> \$f; mkdir -p '$MNT/newdir'; for i in \$(seq 1 100); do echo x > '$MNT/newdir/n\$i'; done"
+		finish
 		rmmod rustfs_probe
 		;;
 	*)
@@ -204,7 +201,7 @@ METHODS=${METHODS:-ext4-tar ext4-zstd erofs erofs-overlay rustfs-checkpoint}
 {
 	echo "date=$(date -u)"
 	uname -a
-	rustc --version 2>/dev/null || true
+	rustc --version 2> /dev/null || true
 	echo "n_files=$N_FILES mem_limit=$MEM_LIMIT"
 } > "$OUT/meta.txt" 2>&1
 for m in $METHODS; do
@@ -232,7 +229,7 @@ done
 		if [ -f "$d/$m.time" ]; then
 			while IFS= read -r line; do
 				case $line in
-				peak_kb=*|oom_kill=*) echo "$m,${line%%=*},${line#*=}" ;;
+				peak_kb=* | oom_kill=*) echo "$m,${line%%=*},${line#*=}" ;;
 				esac
 			done < "$d/$m.time"
 		fi
