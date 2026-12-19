@@ -1062,19 +1062,19 @@ pub extern "C" fn rustfs_checkpoint(dst: *mut u8, cap: usize) -> isize {
     off += 16;
 
     if files.image_write(tail(out, off)) != flen {
-        return -5;
+        return -11;
     }
     let foff = off;
     off += flen;
 
     if ff.image_write(tail(out, off)) != qlen {
-        return -5;
+        return -12;
     }
     let qoff = off;
     off += qlen;
 
     if a.mem.image_write(tail(out, off)) != a.mem.image_len() {
-        return -5;
+        return -13;
     }
     let mut p = off + a.mem.image_len();
     for v in a.free.iter() {
@@ -1087,7 +1087,7 @@ pub extern "C" fn rustfs_checkpoint(dst: *mut u8, cap: usize) -> isize {
     off = p + 16;
 
     if ns.image_write(tail(out, off)) != nlen {
-        return -5;
+        return -14;
     }
     let noff = off;
     off += nlen;

@@ -174,10 +174,15 @@ static void rustfs_save_checkpoint(void)
 	buf = vmalloc(need);
 	if (!buf)
 		return;
-	if (rustfs_checkpoint(buf, (size_t)need) != need) {
-		pr_info("rustfs: checkpoint serialize failed\n");
-		vfree(buf);
-		return;
+	{
+		ssize_t got = rustfs_checkpoint(buf, (size_t)need);
+
+		if (got != need) {
+			pr_info("rustfs: checkpoint serialize failed: %zd != %zd\n",
+				got, need);
+			vfree(buf);
+			return;
+		}
 	}
 	f = filp_open(rustfs_ckpt, O_WRONLY | O_CREAT | O_TRUNC, 0600);
 	if (IS_ERR(f)) {
