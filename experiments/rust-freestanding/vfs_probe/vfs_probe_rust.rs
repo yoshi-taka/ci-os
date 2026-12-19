@@ -127,24 +127,6 @@ const MAX_EXTENT_ORDER: u8 = 20;
 const FILES_INLINE: usize = 8;
 const FILES_INDEX: usize = 32;
 
-/// Serializes engine/store calls. The kernel can enter the VFS concurrently;
-/// this is a correctness lock, not the final design (contention is not yet
-/// measured). It is never held across a VFS wait such as iget_locked().
-struct Guard;
-
-impl Guard {
-    fn new() -> Self {
-        unsafe { kfs_lock() };
-        Guard
-    }
-}
-
-impl Drop for Guard {
-    fn drop(&mut self) {
-        unsafe { kfs_unlock() };
-    }
-}
-
 #[derive(Clone, Copy)]
 struct KernelSource;
 
@@ -321,10 +303,18 @@ impl SharedExtents {
     }
 }
 
+static mut CURRENT_ARENA: *mut SharedExtents = core::ptr::null_mut();
+
+fn arena() -> Option<&'static mut SharedExtents> {
+    unsafe { CURRENT_ARENA.as_mut() }
+}
+
+fn arena_ref() -> Option<&'static SharedExtents> {
+    unsafe { CURRENT_ARENA.as_ref() }
+}
+
 /// Per-file extent storage: inline array first, shared arena range after.
 struct FileExtents {
-    /// Mount context owning the arena this file spills into.
-    ctx: u32,
     len: u32,
     off: u32,
     /// 0 = inline; otherwise the arena range capacity (a power of two).
@@ -335,9 +325,8 @@ struct FileExtents {
 }
 
 impl FileExtents {
-    const fn new(ctx: u32) -> Self {
+    const fn new() -> Self {
         Self {
-            ctx,
             len: 0,
             off: 0,
             cap: 0,
@@ -383,7 +372,7 @@ impl FileExtents {
     /// Return a spilled range to the arena.
     fn release(&mut self) {
         if self.cap != 0 {
-            if let Some(a) = arena_of(self.ctx) {
+            if let Some(a) = arena() {
                 a.free(self.cap.trailing_zeros() as u8, self.off);
             }
         }
@@ -402,12 +391,12 @@ impl extent::ExtentStore for FileExtents {
         if i >= self.len as usize {
             return None;
         }
-        self.get_in(arena_ref_of(self.ctx), i)
+        self.get_in(arena_ref(), i)
     }
 
     fn set(&mut self, i: usize, e: extent::Extent) {
         if i < self.len as usize {
-            self.set_in(arena_of(self.ctx), i, e);
+            self.set_in(arena(), i, e);
         }
     }
 
@@ -418,14 +407,14 @@ impl extent::ExtentStore for FileExtents {
         }
         let ncap = need.next_power_of_two().max(4);
         let order = ncap.trailing_zeros() as u8;
-        let Some(a) = arena_of(self.ctx) else {
-            unsafe { kfs_trace(4, self.ctx as u64, need as u64) };
+        let Some(a) = arena() else {
+            unsafe { kfs_trace(4, need as u64, 0) };
             return Err(Error::NoMem);
         };
         let noff = match a.alloc(order) {
             Ok(off) => off,
             Err(e) => {
-                unsafe { kfs_trace(5, self.ctx as u64, order as u64) };
+                unsafe { kfs_trace(5, order as u64, 0) };
                 return Err(e);
             }
         };
@@ -443,7 +432,7 @@ impl extent::ExtentStore for FileExtents {
     }
 
     fn insert(&mut self, i: usize, e: extent::Extent) {
-        let mut a = arena_of(self.ctx);
+        let mut a = arena();
         let mut j = self.len as usize;
         while j > i {
             if let Some(x) = self.get_in(a.as_deref(), j - 1) {
@@ -459,7 +448,7 @@ impl extent::ExtentStore for FileExtents {
     }
 
     fn remove(&mut self, i: usize) {
-        let mut a = arena_of(self.ctx);
+        let mut a = arena();
         let mut j = i;
         while j + 1 < self.len as usize {
             if let Some(x) = self.get_in(a.as_deref(), j + 1) {
@@ -480,9 +469,9 @@ struct FileData {
 }
 
 impl FileData {
-    fn new(ctx: u32) -> Self {
+    fn new() -> Self {
         Self {
-            map: extent::ExtentMap::from_store(FileExtents::new(ctx)),
+            map: extent::ExtentMap::from_store(FileExtents::new()),
         }
     }
 }
@@ -535,6 +524,35 @@ macro_rules! ctx_field {
             None => None,
         }
     }};
+}
+
+/// Serializes engine/store calls. The kernel can enter the VFS concurrently;
+/// this is a correctness lock, not the final design (contention is not yet
+/// measured). It is never held across a VFS wait such as iget_locked().
+///
+/// Entering a context also publishes its extent arena for the duration of the
+/// call. The lock is global, so this transient handle is unambiguous; it is
+/// deliberately not stored in per-file state, which is checkpointed and would
+/// otherwise carry the creating mount's id into every clone.
+struct Guard;
+
+impl Guard {
+    fn new(ctx: u32) -> Self {
+        unsafe {
+            kfs_lock();
+            CURRENT_ARENA = match ctx_field!(ctx, arena) {
+                Some(p) => p,
+                None => core::ptr::null_mut(),
+            };
+        }
+        Guard
+    }
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        unsafe { kfs_unlock() };
+    }
 }
 
 fn files_of(id: u32) -> Option<&'static mut FileVec> {
@@ -692,7 +710,7 @@ pub extern "C" fn rustfs_ns_lookup(
     name: *const u8,
     len: usize,
 ) -> u64 {
-    let _g = Guard::new();
+    let _g = Guard::new(ctx);
     let Some(ns) = ns_of(ctx) else { return 0 };
     match ns.lookup(parent, unsafe { name_at(name, len) }) {
         Ok(Some(ino)) => ino,
@@ -708,7 +726,7 @@ pub extern "C" fn rustfs_ns_create(
     len: usize,
     dir: bool,
 ) -> i64 {
-    let _g = Guard::new();
+    let _g = Guard::new(ctx);
     let Some(ns) = ns_of(ctx) else { return -5 };
     let name = unsafe { name_at(name, len) };
     let r = if dir {
@@ -730,7 +748,7 @@ pub extern "C" fn rustfs_ns_unlink(
     len: usize,
     dir: bool,
 ) -> i64 {
-    let _g = Guard::new();
+    let _g = Guard::new(ctx);
     let Some(ns) = ns_of(ctx) else { return -5 };
     let name = unsafe { name_at(name, len) };
     let r = if dir {
@@ -754,7 +772,7 @@ pub extern "C" fn rustfs_ns_rename(
     new_name: *const u8,
     new_len: usize,
 ) -> i64 {
-    let _g = Guard::new();
+    let _g = Guard::new(ctx);
     let Some(ns) = ns_of(ctx) else { return -5 };
     let old = unsafe { name_at(old_name, old_len) };
     let new = unsafe { name_at(new_name, new_len) };
@@ -773,7 +791,7 @@ pub extern "C" fn rustfs_ns_stat(
     size: *mut u64,
     mode: *mut u32,
 ) -> i64 {
-    let _g = Guard::new();
+    let _g = Guard::new(ctx);
     let Some(ns) = ns_of(ctx) else { return -5 };
     match ns.stat(ino) {
         Some(st) => {
@@ -799,7 +817,7 @@ pub extern "C" fn rustfs_ns_stat(
 
 #[no_mangle]
 pub extern "C" fn rustfs_ns_set_mode(ctx: u32, ino: u64, mode: u32) -> i64 {
-    let _g = Guard::new();
+    let _g = Guard::new(ctx);
     let Some(ns) = ns_of(ctx) else { return -5 };
     match ns.set_mode(ino, (mode & 0o7777) as u16) {
         Ok(()) => 0,
@@ -815,7 +833,7 @@ pub extern "C" fn rustfs_ns_link(
     len: usize,
     ino: u64,
 ) -> i64 {
-    let _g = Guard::new();
+    let _g = Guard::new(ctx);
     let Some(ns) = ns_of(ctx) else { return -5 };
     match ns.link(ino, parent, unsafe { name_at(name, len) }) {
         Ok(()) => 0,
@@ -830,7 +848,7 @@ pub extern "C" fn rustfs_ns_symlink(
     name: *const u8,
     len: usize,
 ) -> i64 {
-    let _g = Guard::new();
+    let _g = Guard::new(ctx);
     let Some(ns) = ns_of(ctx) else { return -5 };
     match ns.create(parent, unsafe { name_at(name, len) }, namespace::Kind::Symlink) {
         Ok(ino) => ino as i64,
@@ -840,7 +858,7 @@ pub extern "C" fn rustfs_ns_symlink(
 
 #[no_mangle]
 pub extern "C" fn rustfs_ns_set_size(ctx: u32, ino: u64, size: u64) -> i64 {
-    let _g = Guard::new();
+    let _g = Guard::new(ctx);
     let Some(ns) = ns_of(ctx) else { return -5 };
     match ns.set_size(ino, size) {
         Ok(()) => 0,
@@ -850,7 +868,7 @@ pub extern "C" fn rustfs_ns_set_size(ctx: u32, ino: u64, size: u64) -> i64 {
 
 #[no_mangle]
 pub extern "C" fn rustfs_ns_open(ctx: u32, ino: u64) -> i64 {
-    let _g = Guard::new();
+    let _g = Guard::new(ctx);
     let Some(ns) = ns_of(ctx) else { return -5 };
     match ns.open(ino) {
         Ok(()) => 0,
@@ -860,7 +878,7 @@ pub extern "C" fn rustfs_ns_open(ctx: u32, ino: u64) -> i64 {
 
 #[no_mangle]
 pub extern "C" fn rustfs_ns_close(ctx: u32, ino: u64) -> i64 {
-    let _g = Guard::new();
+    let _g = Guard::new(ctx);
     let Some(ns) = ns_of(ctx) else { return -5 };
     match ns.close(ino) {
         Ok(()) => 0,
@@ -870,7 +888,7 @@ pub extern "C" fn rustfs_ns_close(ctx: u32, ino: u64) -> i64 {
 
 #[no_mangle]
 pub extern "C" fn rustfs_ns_set_aux(ctx: u32, ino: u64, aux: u64) -> i64 {
-    let _g = Guard::new();
+    let _g = Guard::new(ctx);
     let Some(ns) = ns_of(ctx) else { return -5 };
     match ns.set_aux(ino, aux) {
         Ok(()) => 0,
@@ -880,7 +898,7 @@ pub extern "C" fn rustfs_ns_set_aux(ctx: u32, ino: u64, aux: u64) -> i64 {
 
 #[no_mangle]
 pub extern "C" fn rustfs_ns_aux(ctx: u32, ino: u64) -> u64 {
-    let _g = Guard::new();
+    let _g = Guard::new(ctx);
     let Some(ns) = ns_of(ctx) else { return 0 };
     ns.aux(ino).unwrap_or(0)
 }
@@ -895,7 +913,7 @@ pub extern "C" fn rustfs_ns_readdir(
     emit_ctx: *mut core::ffi::c_void,
     emit: EmitFn,
 ) -> i64 {
-    let _g = Guard::new();
+    let _g = Guard::new(ctx);
     let Some(ns) = ns_of(ctx) else { return -5 };
     let nsr: &Ns = ns;
     let mut buf = [0u8; 255];
@@ -924,7 +942,7 @@ pub extern "C" fn rustfs_ns_readdir(
 /// the LRU path does read-modify-write per block and would write base data.
 #[no_mangle]
 pub extern "C" fn rustfs_ctx_create(id: u32, mem_blocks: u64, clone: bool) -> bool {
-    let _g = Guard::new();
+    let _g = Guard::new(id);
     if ctx_base(id).is_some() || (clone && mem_blocks != 0) {
         return false;
     }
@@ -980,7 +998,7 @@ pub extern "C" fn rustfs_ctx_max() -> u64 {
 /// by `ChunkedVec`'s drop.
 #[no_mangle]
 pub extern "C" fn rustfs_ctx_destroy(id: u32) {
-    let _g = Guard::new();
+    let _g = Guard::new(id);
     {
         if let Some(st) = store_of(id) {
             let _ = st.flush();
@@ -1019,6 +1037,7 @@ pub extern "C" fn rustfs_ctx_destroy(id: u32) {
                 let c = (core::ptr::addr_of_mut!(CTX) as *mut Ctx).add(i);
                 core::ptr::drop_in_place(c);
             }
+            CURRENT_ARENA = core::ptr::null_mut();
         }
     }
 }
@@ -1068,7 +1087,7 @@ fn arena_image_len(a: &SharedExtents) -> usize {
 /// otherwise writes the image and returns its length (negative on error).
 #[no_mangle]
 pub extern "C" fn rustfs_checkpoint(ctx: u32, dst: *mut u8, cap: usize) -> isize {
-    let _g = Guard::new();
+    let _g = Guard::new(ctx);
     if clone_of(ctx) {
         return -1;
     }
@@ -1158,7 +1177,7 @@ pub extern "C" fn rustfs_checkpoint(ctx: u32, dst: *mut u8, cap: usize) -> isize
 /// Every store points into the shared image and copies on first change.
 #[no_mangle]
 pub extern "C" fn rustfs_restore(ctx: u32, src: *const u8, len: usize) -> u32 {
-    let _g = Guard::new();
+    let _g = Guard::new(ctx);
     if src.is_null() || len < CK_PAYLOAD {
         return 1;
     }
@@ -1271,7 +1290,7 @@ pub extern "C" fn rustfs_restore(ctx: u32, src: *const u8, len: usize) -> u32 {
 
 #[no_mangle]
 pub extern "C" fn rustfs_new_file(ctx: u32) -> u32 {
-    let _g = Guard::new();
+    let _g = Guard::new(ctx);
     let Some(files) = files_of(ctx) else {
         return u32::MAX;
     };
@@ -1286,13 +1305,13 @@ pub extern "C" fn rustfs_new_file(ctx: u32) -> u32 {
     match reused {
         Some(h) => {
             if let Some(s) = files.get_mut(h as usize) {
-                *s = FileData::new(ctx);
+                *s = FileData::new();
             }
             h
         }
         None => {
             let h = files.len();
-            if files.push(FileData::new(ctx)).is_err() {
+            if files.push(FileData::new()).is_err() {
                 return u32::MAX;
             }
             u32::try_from(h).unwrap_or(u32::MAX)
@@ -1320,13 +1339,13 @@ fn record(ctx: u32, h: u32, size: u64) {
 /// Record an evicted regular inode; its data stays while it is still linked.
 #[no_mangle]
 pub extern "C" fn rustfs_record_file(ctx: u32, h: u32, size: u64) {
-    let _g = Guard::new();
+    let _g = Guard::new(ctx);
     record(ctx, h, size);
 }
 
 #[no_mangle]
 pub extern "C" fn rustfs_drop_file(ctx: u32, h: u32, size: u64) {
-    let _g = Guard::new();
+    let _g = Guard::new(ctx);
     record(ctx, h, size);
     let Some(files) = files_of(ctx) else { return };
     let Some(fd) = files.get_mut(h as usize) else {
@@ -1348,7 +1367,7 @@ fn fill_zeros(buf: *mut u8, from: usize, len: usize) {
 
 #[no_mangle]
 pub extern "C" fn rustfs_read(ctx: u32, h: u32, buf: *mut u8, n: usize, pos: u64) -> isize {
-    let _g = Guard::new();
+    let _g = Guard::new(ctx);
     if buf.is_null() {
         return -22;
     }
@@ -1413,7 +1432,7 @@ pub extern "C" fn rustfs_read(ctx: u32, h: u32, buf: *mut u8, n: usize, pos: u64
 
 #[no_mangle]
 pub extern "C" fn rustfs_truncate_file(ctx: u32, h: u32, size: u64) {
-    let _g = Guard::new();
+    let _g = Guard::new(ctx);
     let Some(files) = files_of(ctx) else { return };
     let Some(fd) = files.get_mut(h as usize) else {
         return;
@@ -1482,7 +1501,7 @@ pub extern "C" fn rustfs_write(
     n: usize,
     pos: u64,
 ) -> isize {
-    let _g = Guard::new();
+    let _g = Guard::new(ctx);
     if buf.is_null() {
         return -22;
     }
