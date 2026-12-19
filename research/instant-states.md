@@ -169,3 +169,41 @@ rename は clone 間と base に隔離され、image の digest は不変。COW 
   別枠で報告し、複数回利用の償却効果と混ぜない。
 - 比較: ext4、OverlayFS、reflink、tar/EROFS image。
 - 指標: 経過時間、成功数、peak memory、物理 I/O、CPU、PSI。
+
+## 7. 実カーネル Instant Clone の設計（次に実装する）
+
+現 probe は 1 module = 1 namespace なので、複数 mount を隔離できない。以下の順で
+per-mount 化する（全面再設計ではなく、グローバル状態の移動）。
+
+1. **per-mount context**: `struct Ctx { files, file_free, store, arena, ns,
+   next_block, data_next, image, private }` を固定長配列に置き、`rustfs_*` は
+   ctx id を受け取る。C 側は `sb->s_fs_info` に mount 状態を持ち、各 call site で
+   inode/sb から ctx を渡す。ctx あふれは mount 失敗（明示）。
+2. **共有 base image**: checkpoint image は 1 つだけ vmalloc し、mount ごとに
+   refcount。最後の ctx 破棄後に vfree。base は書き換えない。
+3. **データ COW**: extent の doff 空間を分割する。base は `[0, PART)`、private は
+   `[PART, PART + private_len)`（PART = 1 TiB）。extent にタグを足さずに読み書き先を
+   決められる。dense write は base extent を絶対に再利用せず、必ず private に
+   新しい extent を割り当てる（部分上書きは extent map の split で old 部分が base に
+   残るので、ファイル全体のコピーは不要）。LRU モードは block 単位の read-modify-
+   write が base を壊しうるので、clone mount では direct のみ許可する。
+4. **private backing**: mount ごとに 1 ファイル（例: `<source>.priv.<n>`）。
+   unmount で close して削除し、private state を一括破棄する。
+5. **checkpoint の扱い**: clone mount は base を書き換えない（restore 元が既存なら
+   umount 時に保存しない）。workspace の更新は private に閉じ、破棄で消える。
+   単一 mount の従来動作は、checkpoint が存在しない場合の作成 mount で維持する。
+
+**正当性の検証（複数 mount 同時）**: read/write、mmap、truncate、rename/unlink、
+hardlink、COW allocation failure、異なる順序の unmount、base image の不変性。
+COW 失敗時は extent map を変更せず、その write だけを失敗させる。
+
+**性能評価**: Workspace 1/4/16/64、files 10k/100k/1M、変更率 0/1/10/100%、
+集中型とランダム分散型。比較は ext4 + full copy、EROFS + OverlayFS、reflink、
+Rust FS + shared image。測定は VFS inode/dentry、page cache、backing cache を含む
+mount からの総時間、peak memory、追加ディスク、COW コピー増幅、物理 I/O、
+並行 Agent 実行時間、破棄時間。
+
+**反証条件**: clone 生成が index chunk の割当より重い（ファイル数比例が残る）、
+共有 page cache が実現せずメモリが workspace 数に比例、COW の断片化で
+書き込み増幅が full copy を上回る、または既存方式に勝てない。
+
