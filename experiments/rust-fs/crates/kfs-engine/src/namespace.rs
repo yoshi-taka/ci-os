@@ -119,6 +119,18 @@ pub trait NodeStore {
     fn get(&self, h: u32) -> Option<&Node>;
     fn get_mut(&mut self, h: u32) -> Option<&mut Node>;
     fn free(&mut self, h: u32);
+
+    /// Checkpoint image support; stores that cannot be imaged keep the
+    /// defaults and `NamespaceOver::image_read` fails.
+    fn image_len(&self) -> usize {
+        0
+    }
+    fn image_write(&self, _dst: &mut [u8]) -> usize {
+        0
+    }
+    fn image_read(&mut self, _raw: &mut &'static mut [u8], _off: usize) -> Result<usize> {
+        Err(Error::Invalid)
+    }
 }
 
 /// Per-directory hash tables. A token is opaque to the namespace; 0 is
@@ -130,6 +142,17 @@ pub trait TableStore {
     fn get(&self, t: u64, i: usize) -> Option<Child>;
     fn set(&mut self, t: u64, i: usize, c: Child);
     fn free(&mut self, t: u64);
+
+    /// Checkpoint image support (see [\`NodeStore\`]).
+    fn image_len(&self) -> usize {
+        0
+    }
+    fn image_write(&self, _dst: &mut [u8]) -> usize {
+        0
+    }
+    fn image_read(&mut self, _raw: &mut &'static mut [u8], _off: usize) -> Result<usize> {
+        Err(Error::Invalid)
+    }
 }
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
@@ -227,6 +250,87 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
             slots: self.counters.slots.get(),
             entries: self.counters.entries.get(),
         }
+    }
+
+    /// Bytes of the namespace checkpoint image (nodes, tables, names,
+    /// counters).
+    pub fn image_len(&self) -> usize {
+        self.nodes.image_len()
+            + self.tables.image_len()
+            + self.names.image_len()
+            + 10 * 8
+    }
+
+    fn counter_words(&self) -> [u64; 10] {
+        [
+            self.counters.lookups.get(),
+            self.counters.probes.get(),
+            self.counters.inserts.get(),
+            self.counters.rehashes.get(),
+            self.counters.node_allocs.get(),
+            self.counters.removes.get(),
+            self.counters.rehash_moves.get(),
+            self.counters.probes_max.get(),
+            self.counters.slots.get(),
+            self.counters.entries.get(),
+        ]
+    }
+
+    fn set_counter_words(&mut self, w: [u64; 10]) {
+        self.counters.lookups.set(w[0]);
+        self.counters.probes.set(w[1]);
+        self.counters.inserts.set(w[2]);
+        self.counters.rehashes.set(w[3]);
+        self.counters.node_allocs.set(w[4]);
+        self.counters.removes.set(w[5]);
+        self.counters.rehash_moves.set(w[6]);
+        self.counters.probes_max.set(w[7]);
+        self.counters.slots.set(w[8]);
+        self.counters.entries.set(w[9]);
+    }
+
+    pub fn image_write(&self, dst: &mut [u8]) -> usize {
+        if dst.len() < self.image_len() {
+            return 0;
+        }
+        let a = self.nodes.image_write(dst);
+        if a == 0 {
+            return 0;
+        }
+        let b = self.tables.image_write(&mut dst[a..]);
+        if b == 0 {
+            return 0;
+        }
+        let c = self.names.image_write(&mut dst[a + b..]);
+        if c == 0 {
+            return 0;
+        }
+        for (i, v) in self.counter_words().iter().enumerate() {
+            let o = a + b + c + i * 8;
+            dst[o..o + 8].copy_from_slice(&v.to_le_bytes());
+        }
+        a + b + c + 10 * 8
+    }
+
+    /// Restore from an image written by [\`image_write\`]. Stores point into
+    /// \`raw\`, which must outlive the namespace.
+    pub fn image_read(&mut self, raw: &mut &'static mut [u8]) -> Result<usize> {
+        let a = self.nodes.image_read(raw, 0)?;
+        let b = self.tables.image_read(raw, a)?;
+        let c = self.names.image_read(raw, a + b)?;
+        let off = a + b + c;
+
+        if raw.len() < off + 10 * 8 {
+            return Err(Error::Invalid);
+        }
+        let mut w = [0u64; 10];
+        for (i, v) in w.iter_mut().enumerate() {
+            let mut b = [0u8; 8];
+            b.copy_from_slice(&raw[off + i * 8..off + i * 8 + 8]);
+            *v = u64::from_le_bytes(b);
+        }
+        self.set_counter_words(w);
+        Ok(off + 10 * 8)
     }
 
     pub fn stat(&self, ino: Ino) -> Option<Stat> {

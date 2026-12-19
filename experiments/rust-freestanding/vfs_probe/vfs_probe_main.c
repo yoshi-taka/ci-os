@@ -20,6 +20,7 @@
 #include <linux/types.h>
 #include <linux/uaccess.h>
 #include <linux/uio.h>
+#include <linux/vmalloc.h>
 #include <linux/writeback.h>
 
 extern bool rustfs_init(u64 mem_blocks);
@@ -28,6 +29,8 @@ extern void rustfs_stats(void);
 extern u32 rustfs_new_file(void);
 extern void rustfs_drop_file(u32 h, u64 size);
 extern void rustfs_record_file(u32 h, u64 size);
+extern ssize_t rustfs_checkpoint(u8 *dst, size_t cap);
+extern bool rustfs_restore(const u8 *src, size_t len);
 extern ssize_t rustfs_read(u32 h, u8 *buf, size_t n, u64 pos);
 extern ssize_t rustfs_write(u32 h, const u8 *buf, size_t n, u64 pos);
 extern void rustfs_truncate_file(u32 h, u64 size);
@@ -96,6 +99,87 @@ static u64 t_inval_pages, t_inval_busy;
 static int rustfs_mem_blocks = 64;
 module_param(rustfs_mem_blocks, int, 0444);
 MODULE_PARM_DESC(rustfs_mem_blocks, "resident data blocks in memory");
+
+#define RUSTFS_CHECKPOINT_MAX (1UL << 30)
+
+static char *rustfs_ckpt;
+module_param_named(rustfs_checkpoint, rustfs_ckpt, charp, 0444);
+MODULE_PARM_DESC(rustfs_checkpoint,
+		 "namespace checkpoint file: restored on mount, saved on unmount");
+/* The restored namespace points into this image until the module exits. */
+static u8 *rustfs_image;
+static size_t rustfs_image_len;
+
+static int rustfs_load_checkpoint(void)
+{
+	struct file *f;
+	loff_t pos = 0;
+	loff_t size;
+	ssize_t n;
+	int err = 0;
+
+	if (!rustfs_ckpt)
+		return 0;
+	f = filp_open(rustfs_ckpt, O_RDONLY, 0);
+	if (IS_ERR(f)) {
+		if (PTR_ERR(f) == -ENOENT)
+			return 0;
+		return PTR_ERR(f);
+	}
+	size = i_size_read(file_inode(f));
+	if (size < 32 || size > (loff_t)RUSTFS_CHECKPOINT_MAX) {
+		err = -EINVAL;
+		goto out;
+	}
+	rustfs_image = vmalloc((size_t)size);
+	if (!rustfs_image) {
+		err = -ENOMEM;
+		goto out;
+	}
+	n = kernel_read(f, rustfs_image, size, &pos);
+	if (n != size) {
+		err = -EIO;
+		goto fail;
+	}
+	rustfs_image_len = size;
+	if (!rustfs_restore(rustfs_image, rustfs_image_len)) {
+		err = -EINVAL;
+		goto fail;
+	}
+out:
+	filp_close(f, NULL);
+	return err;
+fail:
+	vfree(rustfs_image);
+	rustfs_image = NULL;
+	rustfs_image_len = 0;
+	goto out;
+}
+
+static void rustfs_save_checkpoint(void)
+{
+	struct file *f;
+	loff_t pos = 0;
+	isize need;
+	u8 *buf;
+
+	if (!rustfs_ckpt)
+		return;
+	need = rustfs_checkpoint(NULL, 0);
+	if (need <= 0 || need > (isize)RUSTFS_CHECKPOINT_MAX)
+		return;
+	buf = vmalloc(need);
+	if (!buf)
+		return;
+	if (rustfs_checkpoint(buf, (size_t)need) == need) {
+		f = filp_open(rustfs_ckpt, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+		if (!IS_ERR(f)) {
+			kernel_write(f, buf, need, &pos);
+			filp_close(f, NULL);
+		}
+	}
+	vfree(buf);
+}
 
 u64 kfs_backing_len(void)
 {
@@ -898,6 +982,7 @@ static const struct inode_operations rustfs_symlink_inode_operations = {
 static void rustfs_put_super(struct super_block *sb)
 {
 	(void)sb;
+	rustfs_save_checkpoint();
 	if (rustfs_backing) {
 		filp_close(rustfs_backing, NULL);
 		rustfs_backing = NULL;
@@ -934,6 +1019,9 @@ static int rustfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	 * dirty mmap pages would never reach the data path.
 	 */
 	err = super_setup_bdi(sb);
+	if (err)
+		return err;
+	err = rustfs_load_checkpoint();
 	if (err)
 		return err;
 	rustfs_backing = filp_open(fc->source, O_RDWR | O_CREAT | O_LARGEFILE, 0600);
@@ -1000,6 +1088,9 @@ static void __exit rustfs_probe_exit(void)
 	unregister_filesystem(&rustfs_fs_type);
 	rustfs_stats();
 	rustfs_exit();
+	if (rustfs_image)
+		vfree(rustfs_image);
+	rustfs_image = NULL;
 	for (i = 0; i < rustfs_nchunks; i++)
 		kfree(rustfs_chunks[i]);
 	rustfs_nchunks = 0;

@@ -37,6 +37,15 @@ pub trait ChunkSource {
 /// Pointers per index chunk (thin `usize` entries).
 const INDEX_SLOTS: usize = CHUNK_BYTES / core::mem::size_of::<usize>();
 
+/// Reborrow a subrange of a leaked image as `'static`.
+///
+/// # Safety
+/// `off + len` must be in bounds of the image at `base` and the result must
+/// not overlap another live reference into it.
+pub unsafe fn image_part(base: *mut u8, off: usize, len: usize) -> &'static mut [u8] {
+    core::slice::from_raw_parts_mut(base.add(off), len)
+}
+
 /// Dense, chunk-backed vector. Elements live in kernel chunks.
 ///
 /// The first `INLINE` chunks are addressed directly; the next
@@ -309,6 +318,12 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
         let elem = core::mem::size_of::<T>();
         let per = slots.checked_mul(elem).ok_or(Error::Overflow)?;
 
+        if n_chunks == 0 {
+            if slots != 0 || len != 0 {
+                return Err(Error::Invalid);
+            }
+            return Ok(Self::new(src));
+        }
         if per == 0 || per > CHUNK_BYTES {
             return Err(Error::Invalid);
         }
@@ -343,6 +358,99 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
             v.n_chunks += 1;
         }
         Ok(v)
+    }
+
+    /// Clone of the chunk source (sources are small handles).
+    pub fn source(&self) -> S
+    where
+        S: Clone,
+    {
+        self.src.clone()
+    }
+
+    /// Bytes of a self-describing store image: 3 u64 of metadata plus chunks.
+    pub fn image_len(&self) -> usize {
+        24 + self.n_chunks * self.chunk_data_bytes()
+    }
+
+    /// Write metadata and chunk data; returns bytes written or 0.
+    pub fn image_write(&self, dst: &mut [u8]) -> usize {
+        if dst.len() < self.image_len() {
+            return 0;
+        }
+        for (i, v) in [self.n_chunks, self.slots, self.len].iter().enumerate() {
+            dst[i * 8..i * 8 + 8].copy_from_slice(&(*v as u64).to_le_bytes());
+        }
+        let n = self.export_chunks(&mut dst[24..]);
+        if self.n_chunks != 0 && n == 0 {
+            return 0;
+        }
+        24 + n
+    }
+
+    /// Length of the image written by [`image_write`], read from its header
+    /// and validated against `raw`.
+    pub fn image_span(raw: &[u8]) -> Result<usize, Error> {
+        fn word(raw: &[u8], i: usize) -> u64 {
+            let mut b = [0u8; 8];
+            b.copy_from_slice(&raw[i * 8..i * 8 + 8]);
+            u64::from_le_bytes(b)
+        }
+        if raw.len() < 24 {
+            return Err(Error::Invalid);
+        }
+        let n = usize::try_from(word(raw, 0)).map_err(|_| Error::Overflow)?;
+        let slots = usize::try_from(word(raw, 1)).map_err(|_| Error::Overflow)?;
+        let per = slots
+            .checked_mul(core::mem::size_of::<T>())
+            .ok_or(Error::Overflow)?;
+        let bytes = n.checked_mul(per).ok_or(Error::Overflow)?;
+        if raw.len() < 24 + bytes {
+            return Err(Error::Invalid);
+        }
+        Ok(24 + bytes)
+    }
+
+    /// Restore from an image written by [`image_write`], starting at `off`.
+    /// Chunks point into `raw` and are copy-on-write afterwards. Returns the
+    /// bytes consumed.
+    pub fn image_read(
+        &mut self,
+        raw: &mut &'static mut [u8],
+        off: usize,
+    ) -> Result<usize, Error>
+    where
+        S: Clone,
+    {
+        fn word(raw: &[u8], i: usize) -> u64 {
+            let mut b = [0u8; 8];
+            b.copy_from_slice(&raw[i * 8..i * 8 + 8]);
+            u64::from_le_bytes(b)
+        }
+        if raw.len() < off + 24 {
+            return Err(Error::Invalid);
+        }
+        let head = &raw[off..];
+        let n = usize::try_from(word(head, 0)).map_err(|_| Error::Overflow)?;
+        let slots = usize::try_from(word(head, 1)).map_err(|_| Error::Overflow)?;
+        let len = usize::try_from(word(head, 2)).map_err(|_| Error::Overflow)?;
+        let per = slots
+            .checked_mul(core::mem::size_of::<T>())
+            .ok_or(Error::Overflow)?;
+        let bytes = n.checked_mul(per).ok_or(Error::Overflow)?;
+        if raw.len() < off + 24 + bytes {
+            return Err(Error::Invalid);
+        }
+        let src = self.source();
+        // Safety: raw is unique and outlives the store; the range is inside
+        // it and disjoint from every other store's range.
+        let data = unsafe {
+            let base = raw.as_mut_ptr();
+            core::slice::from_raw_parts_mut(base.add(off + 24), bytes)
+        };
+        let new = Self::import_image(src, data, n, slots, len)?;
+        *self = new;
+        Ok(24 + bytes)
     }
 
     /// Whether `p` points into the shared image.
@@ -561,7 +669,7 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize> Drop
     }
 }
 
-impl<S: ChunkSource, const INLINE: usize, const INDEX: usize>
+impl<S: ChunkSource + Clone, const INLINE: usize, const INDEX: usize>
     kfs_engine::name_arena::ByteStorage for ChunkedVec<S, u8, INLINE, INDEX>
 {
     fn len(&self) -> usize {
@@ -592,6 +700,18 @@ impl<S: ChunkSource, const INLINE: usize, const INDEX: usize>
         if let Some(s) = ChunkedVec::get_mut(self, off) {
             *s = value;
         }
+    }
+
+    fn image_len(&self) -> usize {
+        ChunkedVec::image_len(self)
+    }
+
+    fn image_write(&self, dst: &mut [u8]) -> usize {
+        ChunkedVec::image_write(self, dst)
+    }
+
+    fn image_read(&mut self, raw: &mut &'static mut [u8], off: usize) -> Result<usize, Error> {
+        ChunkedVec::image_read(self, raw, off)
     }
 }
 

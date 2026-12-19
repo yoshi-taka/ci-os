@@ -243,6 +243,44 @@ for mode in ${MODES:-direct lru4 lru16}; do
 	esac
 done
 
+# Checkpoint: mount 1 creates and saves, mount 2 restores, mount 3 sees the
+# updates made after the restore.
+stamp "== checkpoint: mount 1 (create) =="
+CIMG=/tmp/rustfs-ckpt.img
+CKBACK=/tmp/rustfs-ckpt-backing.img
+rm -f "$CIMG" "$CKBACK"
+truncate -s 256M "$CKBACK"
+insmod "$HERE/rustfs_probe.ko" rustfs_mem_blocks=0 rustfs_checkpoint="$CIMG" || fail "checkpoint insmod"
+mount -t rustfs "$CKBACK" "$MNT" || fail "checkpoint mount1"
+mkdir -p "$MNT/d/e" || fail "checkpoint mkdir"
+printf 'hello checkpoint\n' > "$MNT/d/e/f" || fail "checkpoint write f"
+printf 'second\n' > "$MNT/g" || fail "checkpoint write g"
+ln -s ../d/e/f "$MNT/s" || fail "checkpoint symlink"
+ln "$MNT/g" "$MNT/g2" || fail "checkpoint link"
+chmod 640 "$MNT/g" || fail "checkpoint chmod"
+[ "$(cat "$MNT/s")" = "hello checkpoint" ] || fail "checkpoint pre-read"
+umount "$MNT" || fail "checkpoint umount1"
+[ -s "$CIMG" ] || fail "checkpoint file not written"
+stamp "== checkpoint: mount 2 (restore) =="
+mount -t rustfs "$CKBACK" "$MNT" || fail "checkpoint mount2"
+[ "$(cat "$MNT/d/e/f")" = "hello checkpoint" ] || fail "checkpoint restored content"
+[ "$(cat "$MNT/s")" = "hello checkpoint" ] || fail "checkpoint restored symlink"
+[ "$(stat -c %a "$MNT/g")" = 640 ] || fail "checkpoint restored mode"
+[ "$(stat -c %h "$MNT/g")" = 2 ] || fail "checkpoint restored nlink"
+printf 'updated\n' >> "$MNT/d/e/f" || fail "checkpoint update"
+rm "$MNT/g2" || fail "checkpoint unlink"
+printf 'new\n' > "$MNT/new" || fail "checkpoint create"
+umount "$MNT" || fail "checkpoint umount2"
+stamp "== checkpoint: mount 3 (verify) =="
+mount -t rustfs "$CKBACK" "$MNT" || fail "checkpoint mount3"
+[ "$(cat "$MNT/d/e/f")" = "$(printf 'hello checkpoint\nupdated')" ] || fail "checkpoint updated content"
+[ ! -e "$MNT/g2" ] || fail "checkpoint deleted entry"
+[ "$(cat "$MNT/new")" = new ] || fail "checkpoint new file"
+[ "$(stat -c %h "$MNT/g")" = 1 ] || fail "checkpoint nlink after unlink"
+umount "$MNT" || fail "checkpoint umount3"
+rmmod rustfs_probe || fail "checkpoint rmmod"
+rm -f "$CIMG" "$CKBACK"
+
 ev=$(dmesg | grep -o 'evictions=[0-9]*' | tail -1 | cut -d= -f2)
 [ "${ev:-0}" -gt 0 ] || fail "no cache evictions in LRU mode"
 cat "$CSV"

@@ -989,6 +989,196 @@ pub extern "C" fn rustfs_truncate_file(h: u32, size: u64) {
     fd.map.truncate(size);
 }
 
+// ---------------- checkpoint image ----------------
+
+const CK_MAGIC: u64 = 0x3147_4d49_5346_5252; // "RRFSIMG1"
+const CK_VERSION: u64 = 1;
+const CK_NSEC: usize = 4;
+const CK_HDR: usize = 32;
+const CK_SEC: usize = 24;
+const CK_PAYLOAD: usize = CK_HDR + CK_NSEC * CK_SEC;
+const CK_SCALARS: u64 = 1;
+const CK_FILES: u64 = 2;
+const CK_FILE_FREE: u64 = 3;
+const CK_ARENA: u64 = 4;
+
+fn put64(dst: &mut [u8], off: usize, v: u64) {
+    let b = v.to_le_bytes();
+    let mut i = 0;
+    while i < 8 {
+        dst[off + i] = b[i];
+        i += 1;
+    }
+}
+
+fn get64(src: &[u8], off: usize) -> u64 {
+    let mut b = [0u8; 8];
+    b.copy_from_slice(&src[off..off + 8]);
+    u64::from_le_bytes(b)
+}
+
+fn arena_image_len(a: &SharedExtents) -> usize {
+    a.mem.image_len() + 4 * (MAX_EXTENT_ORDER as usize + 1) + 16
+}
+
+/// Serialize the engine state. With `dst == NULL` returns the required size;
+/// otherwise writes the image and returns its length (negative on error).
+#[no_mangle]
+pub extern "C" fn rustfs_checkpoint(dst: *mut u8, cap: usize) -> isize {
+    let _g = Guard::new();
+    let Some(files) = files() else { return -5 };
+    let Some(ff) = file_free() else { return -5 };
+    let Some(a) = arena() else { return -5 };
+
+    let flen = files.image_len();
+    let qlen = ff.image_len();
+    let alen = arena_image_len(a);
+    let need = CK_PAYLOAD + 16 + flen + qlen + alen;
+
+    if dst.is_null() {
+        return need as isize;
+    }
+    if cap < need {
+        return -12;
+    }
+    let out = unsafe { core::slice::from_raw_parts_mut(dst, cap) };
+    let mut off = CK_PAYLOAD;
+
+    let (next_block, data_next) = unsafe { (NEXT_BLOCK, DATA_NEXT) };
+    put64(out, off, next_block);
+    put64(out, off + 8, data_next);
+    let scalars = off;
+    off += 16;
+
+    if files.image_write(&mut out[off..]) != flen {
+        return -5;
+    }
+    let foff = off;
+    off += flen;
+
+    if ff.image_write(&mut out[off..]) != qlen {
+        return -5;
+    }
+    let qoff = off;
+    off += qlen;
+
+    if a.mem.image_write(&mut out[off..]) != a.mem.image_len() {
+        return -5;
+    }
+    let mut p = off + a.mem.image_len();
+    for v in a.free.iter() {
+        put64(out, p, *v as u64);
+        p += 8;
+    }
+    put64(out, p, a.bump as u64);
+    put64(out, p + 8, a.live as u64);
+    let aoff = off;
+    off = p + 16;
+
+    put64(out, 0, CK_MAGIC);
+    put64(out, 8, CK_VERSION);
+    put64(out, 16, off as u64);
+    put64(out, 24, CK_NSEC as u64);
+    let secs = [
+        (CK_SCALARS, scalars, 16),
+        (CK_FILES, foff, flen),
+        (CK_FILE_FREE, qoff, qlen),
+        (CK_ARENA, aoff, alen),
+    ];
+    for (i, (t, o, l)) in secs.iter().enumerate() {
+        let b = CK_HDR + i * CK_SEC;
+        put64(out, b, *t);
+        put64(out, b + 8, *o as u64);
+        put64(out, b + 16, *l as u64);
+    }
+    off as isize
+}
+
+/// Restore the engine state from an image that must outlive the mount.
+#[no_mangle]
+pub extern "C" fn rustfs_restore(src: *const u8, len: usize) -> bool {
+    let _g = Guard::new();
+    if src.is_null() || len < CK_PAYLOAD {
+        return false;
+    }
+    let raw: &'static mut [u8] = unsafe { core::slice::from_raw_parts_mut(src as *mut u8, len) };
+    let base = raw.as_mut_ptr();
+
+    if get64(raw, 0) != CK_MAGIC || get64(raw, 8) != CK_VERSION {
+        return false;
+    }
+    let total = get64(raw, 16) as usize;
+    if get64(raw, 24) as usize != CK_NSEC || total > len {
+        return false;
+    }
+    let tags = [CK_SCALARS, CK_FILES, CK_FILE_FREE, CK_ARENA];
+    let mut sec = [(0usize, 0usize); CK_NSEC];
+    for i in 0..CK_NSEC {
+        let b = CK_HDR + i * CK_SEC;
+        let o = get64(raw, b + 8) as usize;
+        let l = get64(raw, b + 16) as usize;
+        if get64(raw, b) != tags[i]
+            || o < CK_PAYLOAD
+            || o.checked_add(l).map_or(true, |e| e > total)
+        {
+            return false;
+        }
+        sec[i] = (o, l);
+    }
+
+    let (so, sl) = sec[0];
+    if sl != 16 {
+        return false;
+    }
+    let next_block = get64(raw, so);
+    let data_next = get64(raw, so + 8);
+
+    // Arena tail: the slot image's span comes from its metadata.
+    let (ao, al) = sec[3];
+    let Ok(amem) = ExtentVec::image_span(&raw[ao..]) else {
+        return false;
+    };
+    let tail = 4 * (MAX_EXTENT_ORDER as usize + 1) + 16;
+    if amem + tail > al {
+        return false;
+    }
+    let mut free = [0u32; MAX_EXTENT_ORDER as usize + 1];
+    for (i, v) in free.iter_mut().enumerate() {
+        *v = get64(raw, ao + amem + i * 8) as u32;
+    }
+    let bump = get64(raw, ao + amem + 4 * free.len()) as usize;
+    let live = get64(raw, ao + amem + 4 * free.len() + 8) as usize;
+
+    // Everything below writes through `base`; `raw` is not used again.
+    let Some(files) = files() else { return false };
+    let Some(ff) = file_free() else { return false };
+    let Some(a) = arena() else { return false };
+
+    let mut part = unsafe { chunked::image_part(base, sec[1].0, sec[1].1) };
+    if files.image_read(&mut part, 0).is_err() {
+        return false;
+    }
+    let mut part = unsafe { chunked::image_part(base, sec[2].0, sec[2].1) };
+    if ff.image_read(&mut part, 0).is_err() {
+        return false;
+    }
+    let mut part = unsafe { chunked::image_part(base, ao, amem) };
+    if a.mem.image_read(&mut part, 0).is_err() {
+        return false;
+    }
+    if bump > a.mem.len() {
+        return false;
+    }
+    a.free = free;
+    a.bump = bump;
+    a.live = live;
+    unsafe {
+        NEXT_BLOCK = next_block;
+        DATA_NEXT = data_next;
+    }
+    true
+}
+
 #[no_mangle]
 pub extern "C" fn rustfs_write(h: u32, buf: *const u8, n: usize, pos: u64) -> isize {
     let _g = Guard::new();

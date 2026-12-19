@@ -41,6 +41,18 @@ pub trait ByteStorage {
     fn resize(&mut self, new_len: usize, value: u8);
     fn get(&self, off: usize) -> Option<u8>;
     fn set(&mut self, off: usize, value: u8);
+
+    /// Checkpoint image support. Stores that cannot be imaged keep the
+    /// defaults and the arena reports `Invalid`.
+    fn image_len(&self) -> usize {
+        0
+    }
+    fn image_write(&self, _dst: &mut [u8]) -> usize {
+        0
+    }
+    fn image_read(&mut self, _raw: &mut &'static mut [u8], _off: usize) -> Result<usize> {
+        Err(Error::Invalid)
+    }
 }
 
 #[cfg(not(kernel_build))]
@@ -87,6 +99,43 @@ impl<S: ByteStorage> NameArena<S> {
 
     pub fn storage_mut(&mut self) -> &mut S {
         &mut self.store
+    }
+
+    /// Image: byte store followed by the per-class free-list heads.
+    pub fn image_len(&self) -> usize {
+        self.store.image_len() + NCLASS * 4
+    }
+
+    pub fn image_write(&self, dst: &mut [u8]) -> usize {
+        let n = self.store.image_write(dst);
+
+        if n == 0 || dst.len() < n + NCLASS * 4 {
+            return 0;
+        }
+        for (i, h) in self.free_head.iter().enumerate() {
+            dst[n + i * 4..n + i * 4 + 4].copy_from_slice(&h.to_le_bytes());
+        }
+        n + NCLASS * 4
+    }
+
+    pub fn image_read(
+        &mut self,
+        raw: &mut &'static mut [u8],
+        off: usize,
+    ) -> Result<usize> {
+        let span = self.store.image_read(raw, off)?;
+        let tail = NCLASS * 4;
+
+        if raw.len() < off + span + tail {
+            return Err(Error::Invalid);
+        }
+        let tail = &raw[off + span..off + span + tail];
+        for (i, h) in self.free_head.iter_mut().enumerate() {
+            let mut b = [0u8; 4];
+            b.copy_from_slice(&tail[i * 4..i * 4 + 4]);
+            *h = u32::from_le_bytes(b);
+        }
+        Ok(span + NCLASS * 4)
     }
 
     /// Copy `name` into the arena, reusing a free range when possible.

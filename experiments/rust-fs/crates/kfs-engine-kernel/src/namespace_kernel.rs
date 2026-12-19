@@ -19,6 +19,16 @@ use kfs_engine::{Error, Result};
 
 use crate::chunked::{ChunkSource, ChunkedVec};
 
+fn get_u64(raw: &[u8], off: usize) -> u64 {
+    let mut b = [0u8; 8];
+    b.copy_from_slice(&raw[off..off + 8]);
+    u64::from_le_bytes(b)
+}
+
+fn put_u64(dst: &mut [u8], off: usize, v: u64) {
+    dst[off..off + 8].copy_from_slice(&v.to_le_bytes());
+}
+
 /// Free buddy block headers encode their order: `name_len` is
 /// `FREE_BASE | order`, distinct from empty (0), tombstone (`u16::MAX`) and
 /// any live name length (<= 255). Storing the order is what makes a merge
@@ -275,9 +285,43 @@ impl<S: ChunkSource + Clone, const INLINE: usize, const INDEX: usize>
     pub fn chunks(&self) -> usize {
         self.nodes.chunks()
     }
+
+    /// Image: reuse flag, node store, free-list store.
+    pub fn image_len(&self) -> usize {
+        8 + self.nodes.image_len() + self.free.image_len()
+    }
+
+    pub fn image_write(&self, dst: &mut [u8]) -> usize {
+        if dst.len() < self.image_len() {
+            return 0;
+        }
+        put_u64(dst, 0, self.reuse as u64);
+        let a = self.nodes.image_write(&mut dst[8..]);
+        let b = self.free.image_write(&mut dst[8 + a..]);
+        if a == 0 || b == 0 {
+            return 0;
+        }
+        8 + a + b
+    }
+
+    pub fn image_read(
+        &mut self,
+        raw: &mut &'static mut [u8],
+        off: usize,
+    ) -> Result<usize> {
+        if raw.len() < off + 8 {
+            return Err(Error::Invalid);
+        }
+        let reuse = get_u64(&raw[off..], 0) != 0;
+        let span = ChunkedVec::<S, Node, INLINE, INDEX>::image_span(&raw[off + 8..])?;
+        self.nodes.image_read(raw, off + 8)?;
+        let used = self.free.image_read(raw, off + 8 + span)?;
+        self.reuse = reuse;
+        Ok(8 + span + used)
+    }
 }
 
-impl<S: ChunkSource, const INLINE: usize, const INDEX: usize> NodeStore
+impl<S: ChunkSource + Clone, const INLINE: usize, const INDEX: usize> NodeStore
     for ChunkedNodes<S, INLINE, INDEX>
 {
     fn alloc(&mut self, node: Node) -> Result<u32> {
@@ -314,6 +358,18 @@ impl<S: ChunkSource, const INLINE: usize, const INDEX: usize> NodeStore
         // Best effort: a failed push leaks the slot, never the data.
         let _ = self.free.push(h);
     }
+
+    fn image_len(&self) -> usize {
+        ChunkedNodes::image_len(self)
+    }
+
+    fn image_write(&self, dst: &mut [u8]) -> usize {
+        ChunkedNodes::image_write(self, dst)
+    }
+
+    fn image_read(&mut self, raw: &mut &'static mut [u8], off: usize) -> Result<usize> {
+        ChunkedNodes::image_read(self, raw, off)
+    }
 }
 
 /// Directory tables carved out of one chunked child array.
@@ -322,7 +378,7 @@ pub struct ChunkedTables<S: ChunkSource, const INLINE: usize, const INDEX: usize
     buddy: Buddy,
 }
 
-impl<S: ChunkSource, const INLINE: usize, const INDEX: usize>
+impl<S: ChunkSource + Clone, const INLINE: usize, const INDEX: usize>
     ChunkedTables<S, INLINE, INDEX>
 {
     pub const fn new(src: S) -> Self {
@@ -340,9 +396,58 @@ impl<S: ChunkSource, const INLINE: usize, const INDEX: usize>
     pub fn arena(&self) -> (usize, usize) {
         (self.buddy.total(), self.buddy.free_slots(&self.mem))
     }
+
+    /// Image: table slots, buddy total and per-order free heads. Free-block
+    /// chains live inside the slots, so no extra table is needed.
+    pub fn image_len(&self) -> usize {
+        self.mem.image_len() + 8 * (1 + MAX_ORDER as usize + 1)
+    }
+
+    pub fn image_write(&self, dst: &mut [u8]) -> usize {
+        if dst.len() < self.image_len() {
+            return 0;
+        }
+        let n = self.mem.image_write(dst);
+        if n == 0 {
+            return 0;
+        }
+        put_u64(dst, n, self.buddy.total as u64);
+        for (o, v) in self.buddy.free.iter().enumerate() {
+            put_u64(dst, n + 8 * (o + 1), *v);
+        }
+        self.image_len()
+    }
+
+    pub fn image_read(
+        &mut self,
+        raw: &mut &'static mut [u8],
+        off: usize,
+    ) -> Result<usize> {
+        let span = ChunkedVec::<S, Child, INLINE, INDEX>::image_span(&raw[off..])?;
+        let tail = 8 * (1 + MAX_ORDER as usize + 1);
+        if raw.len() < off + span + tail {
+            return Err(Error::Invalid);
+        }
+        self.mem.image_read(raw, off)?;
+        let total =
+            usize::try_from(get_u64(&raw[off..], span)).map_err(|_| Error::Overflow)?;
+        if total % (1 << MIN_ORDER) != 0 {
+            return Err(Error::Invalid);
+        }
+        let mut free = [0u64; MAX_ORDER as usize + 1];
+        for (o, v) in free.iter_mut().enumerate() {
+            *v = get_u64(&raw[off..], span + 8 * (o + 1));
+            if *v > total as u64 {
+                return Err(Error::Invalid);
+            }
+        }
+        self.buddy.total = total;
+        self.buddy.free = free;
+        Ok(span + tail)
+    }
 }
 
-impl<S: ChunkSource, const INLINE: usize, const INDEX: usize> TableStore
+impl<S: ChunkSource + Clone, const INLINE: usize, const INDEX: usize> TableStore
     for ChunkedTables<S, INLINE, INDEX>
 {
     fn alloc(&mut self, min: usize) -> Result<u64> {
@@ -380,6 +485,18 @@ impl<S: ChunkSource, const INLINE: usize, const INDEX: usize> TableStore
             return;
         }
         let _ = self.buddy.free(&mut self.mem, order_of(t), off_of(t));
+    }
+
+    fn image_len(&self) -> usize {
+        ChunkedTables::image_len(self)
+    }
+
+    fn image_write(&self, dst: &mut [u8]) -> usize {
+        ChunkedTables::image_write(self, dst)
+    }
+
+    fn image_read(&mut self, raw: &mut &'static mut [u8], off: usize) -> Result<usize> {
+        ChunkedTables::image_read(self, raw, off)
     }
 }
 
