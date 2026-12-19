@@ -226,3 +226,34 @@ mount からの総時間、peak memory、追加ディスク、COW コピー増�
 共有 page cache が実現せずメモリが workspace 数に比例、COW の断片化で
 書き込み増幅が full copy を上回る、または既存方式に勝てない。
 
+
+## 8. Instant clone の実測（2026-12-19/20）
+
+GitHub `ubuntu-24.04` runner（Linux 7.0、4 vCPU、16 GiB、ext4）で、
+10k/100k/1M files、W workspace、変更率 10%・集中型を比較した。`ext4-copy` は
+workspace ごとに全コピー、`erofs-overlay` は EROFS lower + workspace ごとの
+OverlayFS upper、`rustfs` は 1 つの checkpoint image を共有する clone。
+単位は ms と MiB（peak は cgroup memory.peak、disk は方法が持つ書き込み領域）。
+
+| files | W | method | gen | agent | teardown | peak | disk |
+|---|---|---|---|---|---|---|---|
+| 10k | 16 | rustfs | 43 | 569 | 450 | 226.1 | 28.2 |
+| 10k | 16 | erofs-overlay | 44 | 2405 | 2357 | 353.5 | 60.1 |
+| 10k | 16 | ext4-copy | 7421 | 411 | 3311 | 1277.6 | 647.5 |
+| 100k | 4 | rustfs | 12 | 705 | 704 | 495.0 | 72.9 |
+| 100k | 4 | erofs-overlay | 9 | 4146 | 1063 | 883.1 | 161.9 |
+| 100k | 4 | ext4-copy | 12263 | 794 | 4167 | 3055.5 | 1629.6 |
+| 1M | 4 | rustfs | 31 | 9566 | 10684 | 4150.9 | 127.6 |
+| 1M | 4 | erofs-overlay | 16 | 71396 | 53954 | 7388.7 | 127.6 |
+
+- 10k W=16: 生成は full copy の 173×、peak は 5.6×、disk は 23×少ない。
+  OverlayFS 比では peak 1.6×、disk 2.1×少ない。
+- 100k W=4: 生成は full copy の約 1000×。
+- 1M W=4: agent 7.5×、teardown 5×、peak 1.8×、物理 write 20×少ない。
+  1M は小ファイル中心なので OverlayFS の copy-up もほぼ変更バイトと同じ。
+- COW 増幅（private bytes / changed bytes）は 1.00×。OverlayFS upper は
+  10k/100k で 2.1–2.2×（4 KiB 変更でもファイル全体を copy-up する）。
+- ext4 の agent 時間が速いのは並列 I/O。RustFS は module 全体で 1 lock なので
+  ここは直列化する（生成・メモリ・ディスクの優位とは別の軸）。
+- reflink は CI の ext4 で使えず未測定。1 run per point の共有 runner なので
+  1.5× 未満の差はノイズとして扱う。
