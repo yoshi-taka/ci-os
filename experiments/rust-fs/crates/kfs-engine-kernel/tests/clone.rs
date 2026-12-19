@@ -57,14 +57,19 @@ fn digest(bytes: &[u8]) -> u64 {
 
 #[test]
 fn clones_share_one_image() {
-    // Base tree: 200 dirs x 500 files = 100k files.
+    // 200 dirs x 500 files = 100k; miri only checks UB, so it runs small.
+    let (ndirs, nfiles, nclones) = if cfg!(miri) {
+        (2, 8, 2)
+    } else {
+        (200, 500, 64)
+    };
     let mut base = Ns::new(Src).unwrap();
     let mut dirs = Vec::new();
-    for d in 0..200 {
+    for d in 0..ndirs {
         let name = format!("d{d}");
         let ino = base.mkdir(ROOT, name.as_bytes()).unwrap();
         dirs.push(ino);
-        for i in 0..500 {
+        for i in 0..nfiles {
             let name = format!("f{i}");
             let f = base.create(ino, name.as_bytes(), Kind::File).unwrap();
             base.set_size(f, 4096).unwrap();
@@ -74,13 +79,14 @@ fn clones_share_one_image() {
     let img = image(len);
     assert_eq!(base.image_write(img), len);
     let ptr = img.as_mut_ptr();
-    println!("files=100000 image_bytes={len}");
+    let image_before = digest(img);
+    println!("files={} image_bytes={len}", ndirs * nfiles);
 
     // 64 clones reference the same image.
     let mut clones = Vec::new();
     let before = used();
     let t0 = std::time::Instant::now();
-    for _ in 0..64 {
+    for _ in 0..nclones {
         let mut c = Ns::new(Src).unwrap();
         assert_eq!(c.image_read(ptr, len).unwrap(), len);
         clones.push(c);
@@ -91,15 +97,15 @@ fn clones_share_one_image() {
         "clones=64 clone_ms={} chunks_total={} chunks_per_clone={}",
         elapsed.as_millis(),
         extra,
-        extra / 64
+        extra / nclones
     );
     // Every clone sees the whole tree.
     let d0 = base.lookup(ROOT, b"d0").unwrap().unwrap();
+    let last = format!("f{}", nfiles - 1);
     for c in clones.iter_mut() {
-        assert_eq!(c.lookup(d0, b"f499").unwrap().is_some(), true);
+        assert!(c.lookup(d0, last.as_bytes()).unwrap().is_some());
     }
 
-    let image_before = digest(img);
     let n_chunks_before = used();
 
     // Isolation: create, unlink and rename in different clones.
@@ -116,8 +122,6 @@ fn clones_share_one_image() {
     assert!(base.lookup(d0, b"f1").unwrap().is_some());
     assert!(clones[0].lookup(d0, b"moved").unwrap().is_none());
 
-    // The image is immutable.
-    assert_eq!(digest(img), image_before);
     println!("cow_chunks_for_3_clone_edits={}", used() - n_chunks_before);
 
     // Destroy one clone: the others and the base keep working.
@@ -131,10 +135,10 @@ fn clones_share_one_image() {
         let mut c = Ns::new(Src).unwrap();
         assert_eq!(c.image_read(ptr, len).unwrap(), len);
         let start = used();
-        let n = 100_000 * pct / 100;
+        let n = ndirs * nfiles * pct / 100;
         let mut done = 0;
         'outer: for &d in &dirs {
-            for i in 0..500 {
+            for i in 0..nfiles {
                 if done >= n {
                     break 'outer;
                 }
@@ -148,4 +152,9 @@ fn clones_share_one_image() {
         println!("change_pct={pct} touched={done} cow_chunks={}", used() - start);
         drop(c);
     }
+
+    // No clone is alive now; the image must be byte-identical (COW never
+    // writes into it).
+    drop(clones);
+    assert_eq!(digest(img), image_before);
 }

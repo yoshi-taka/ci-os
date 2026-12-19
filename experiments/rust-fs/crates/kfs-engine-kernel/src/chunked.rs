@@ -57,7 +57,10 @@ pub struct ChunkedVec<
     const INLINE: usize,
     const INDEX: usize,
 > {
-    inline: [Option<&'static mut [MaybeUninit<T>]>; INLINE],
+    /// Raw chunk pointers (0 = absent). Raw on purpose: clones share image
+    /// chunks, so storing &mut here would alias across namespaces and is UB
+    /// under stacked borrows. References are made per access.
+    inline: [usize; INLINE],
     index: [Option<&'static mut [usize]>; INDEX],
     n_chunks: usize,
     slots: usize,
@@ -67,6 +70,7 @@ pub struct ChunkedVec<
     image_base: usize,
     image_len: usize,
     src: S,
+    marker: core::marker::PhantomData<T>,
 }
 
 impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
@@ -74,7 +78,7 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
 {
     pub const fn new(src: S) -> Self {
         Self {
-            inline: [const { None }; INLINE],
+            inline: [0; INLINE],
             index: [const { None }; INDEX],
             n_chunks: 0,
             slots: 0,
@@ -82,6 +86,7 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
             image_base: 0,
             image_len: 0,
             src,
+            marker: core::marker::PhantomData,
         }
     }
 
@@ -583,7 +588,7 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
     fn store(&mut self, c: usize, chunk: &'static mut [MaybeUninit<T>]) -> Result<(), Error> {
         if c < INLINE {
             if let Some(s) = self.inline.get_mut(c) {
-                *s = Some(chunk);
+                *s = chunk.as_mut_ptr() as usize;
                 return Ok(());
             }
             return Err(Error::NoMem);
@@ -605,7 +610,15 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
     /// Chunk `c` as a raw slice.
     fn data(&self, c: usize) -> Option<&[MaybeUninit<T>]> {
         if c < INLINE {
-            return self.inline.get(c)?.as_deref();
+            let p = *self.inline.get(c)?;
+            if p == 0 {
+                return None;
+            }
+            // Safety: the pointer is a unique chunk of slots elements that
+            // lives as long as the store; a shared view is valid here.
+            return Some(unsafe {
+                core::slice::from_raw_parts(p as *const MaybeUninit<T>, self.slots)
+            });
         }
         let j = c - INLINE;
         let node = j / INDEX_SLOTS;
@@ -624,7 +637,15 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
             return None;
         }
         if c < INLINE {
-            return self.inline.get_mut(c)?.as_deref_mut();
+            let p = *self.inline.get(c)?;
+            if p == 0 {
+                return None;
+            }
+            // Safety: unshare() made this chunk private and &mut self gives
+            // unique access for the returned borrow.
+            return Some(unsafe {
+                core::slice::from_raw_parts_mut(p as *mut MaybeUninit<T>, self.slots)
+            });
         }
         let j = c - INLINE;
         let node = j / INDEX_SLOTS;
