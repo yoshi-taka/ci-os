@@ -352,3 +352,38 @@ anon 1343 / file 869 / kernel 56 / slab 39。共有 image はこの repo で
 57 KiB しかなく、差は page cache（private backing の dirty pages）にある。
 1M files の共有 image 164 MiB は vmalloc で cgroup 外なので、評価では
 cgroup peak に加えて別掲する。
+
+## 10. GitHub cache save/restore（2026-12-20）
+
+10k files、約 125 MB のランダムデータ tree を tar / EROFS / RustFS
+checkpoint+backing にし、`actions/cache`（Azure Blob  backed の GitHub cache
+service）と `fast-cache-action` で save job → 別 runner の restore job へ
+転送した。数値は 1 run、step の秒は 1 s 解像度。
+
+| 方式 | image 生成 ms | 転送量 | upload step | download step | restore+利用 ms |
+|---|---|---|---|---|---|
+| tar + actions/cache | 297（tar 168 + zstd 129） | 121.2 MB | 4 s | 2 s | 620（extract 372 + scan 248） |
+| EROFS + OverlayFS | 290 | 121.1 MB | 4 s | 3 s | 686（mount 69 + overlay 11 + scan 606） |
+| RustFS + actions/cache | 491（VFS 458 + save 33） | 121.1 MB | 3 s | 3 s | 352（insmod 13 + mount 13 + first 3 + scan 285 + umount 38） |
+| RustFS + fast-cache-action | 同上 | 121.1 MB | 3 s | 7 s | 同上 |
+
+転送は 64–69 MB/s。3 方式とも payload は約 121 MB（tree のデータが同じだけ
+必要）なので、転送量そのものでは差がつかない。差は生成と restore+利用にある。
+
+再利用回数 N の総費用（秒、1 回の生成 + upload + N ×（download + restore+利用））:
+
+| 方式 | N=1 | N=10 | N=100 |
+|---|---|---|---|
+| tar + actions/cache | 6.9 | 26.5 | 262 |
+| EROFS + OverlayFS | 8.0 | 41.0 | 373 |
+| RustFS + actions/cache | 6.8 | 36.8 | 337 |
+| RustFS + fast-cache-action | 10.8 | 73.8 | 735 |
+
+N が大きいと転送が支配し、方式差は数秒の step 解像度に埋もれる。RustFS の
+優位は restore の計算（mount 13 ms、first access 3 ms）と image 生成にあり、
+転送を含めた総費用では N=1 で僅差、N>=10 では tar と同程度である。
+fast-cache の restore step 7 s は action 起動を含む step 時間で、転送自体は
+actions/cache と同じ 121 MB を 64 MB/s 前後で受信している。
+
+CI 全体は workflow 1m7s（save job 46 s、restore job 37 s、module build 8 s、
+install 11–13 s を含む）。
