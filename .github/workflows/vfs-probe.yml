@@ -7,15 +7,9 @@ on:
       clones:
         description: "simultaneous clone mounts in the isolation test"
         default: "4"
-      sections:
-        description: "modes/checkpoint/clone/cow or all"
-        default: "all"
-      stop_after:
-        description: "debug: stop after cp1, cp2 or cp3"
-        default: ""
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   vfs-probe:
@@ -37,38 +31,10 @@ jobs:
 
       - name: build/mount/io/unlink/umount
         run: |
-          OUT="vfs-probe-x86_64"
-          mkdir -p "$OUT"
           sudo env "PATH=$PATH" "HOME=$HOME" \
             CLONES="${{ github.event.inputs.clones || '4' }}" \
-            SECTIONS="${{ github.event.inputs.sections || 'all' }}" \
-            STOP_AFTER="${{ github.event.inputs.stop_after || '' }}" \
-            bash experiments/rust-freestanding/vfs_probe/run.sh "$OUT" &
-          pid=$!
-          hung=1
-          for _ in $(seq 1 30); do
-            if ! kill -0 "$pid" 2> /dev/null; then hung=0; break; fi
-            sleep 5
-          done
-          if [ "$hung" = 1 ]; then
-            echo "watchdog: run.sh still alive; last progress:" >&2
-            cat "$OUT/progress.txt" 2> /dev/null || true
-            {
-              echo "sections=${{ github.event.inputs.sections || 'all' }} stop=${{ github.event.inputs.stop_after || '' }}"
-              cat "$OUT/progress.txt" 2> /dev/null
-              sudo dmesg | tail -60
-            } > /tmp/hang.txt 2>&1
-            git config user.email ci@local
-            git config user.name ci
-            git checkout -q -B "debug-hang-$GITHUB_RUN_ID"
-            cp /tmp/hang.txt debug-hang.txt
-            git add debug-hang.txt
-            git commit -qm "debug: hung run $GITHUB_RUN_ID" || true
-            git push -q origin "debug-hang-$GITHUB_RUN_ID" || true
-            exit 1
-          fi
-          wait "$pid"
-          sudo chown -R "$(id -u):$(id -g)" "$OUT"
+            timeout -k 10 300 bash experiments/rust-freestanding/vfs_probe/run.sh "vfs-probe-x86_64"
+          sudo chown -R "$(id -u):$(id -g)" "vfs-probe-x86_64"
 
       - name: kernel log
         if: always()

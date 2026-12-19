@@ -64,7 +64,7 @@ jobs:
                       break
                   size = rnd.choice([0, 64, 256, 1024, 4096, 16384, 65536])
                   with open(os.path.join(dp, f"f{i:04d}.bin"), "wb") as f:
-                      f.write((f"{d}-{i}-".encode() * 512)[:size].ljust(size, b"x"))
+                      f.write(rnd.randbytes(size))
                   made += 1
           PY
           t0=$(date +%s%N)
