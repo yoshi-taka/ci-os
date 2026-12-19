@@ -92,6 +92,7 @@ extern "C" {
     );
     fn kfs_lock();
     fn kfs_unlock();
+    fn kfs_trace(step: u32, a: u64, b: u64);
     fn kfs_report_extents(
         files: u64,
         extents: u64,
@@ -149,11 +150,19 @@ struct KernelSource;
 
 impl chunked::ChunkSource for KernelSource {
     fn chunk(&mut self, bytes: usize) -> Option<NonNull<u8>> {
-        NonNull::new(unsafe { kfs_chunk_alloc(bytes) })
+        let p = unsafe { kfs_chunk_alloc(bytes) };
+        if p.is_null() {
+            unsafe { kfs_trace(6, bytes as u64, 0) };
+        }
+        NonNull::new(p)
     }
 
     fn index_chunk(&mut self) -> Option<NonNull<u8>> {
-        NonNull::new(unsafe { kfs_chunk_alloc(CHUNK) })
+        let p = unsafe { kfs_chunk_alloc(CHUNK) };
+        if p.is_null() {
+            unsafe { kfs_trace(7, CHUNK as u64, 0) };
+        }
+        NonNull::new(p)
     }
 
     fn free(&mut self, ptr: NonNull<u8>, bytes: usize) {
@@ -410,9 +419,16 @@ impl extent::ExtentStore for FileExtents {
         let ncap = need.next_power_of_two().max(4);
         let order = ncap.trailing_zeros() as u8;
         let Some(a) = arena_of(self.ctx) else {
+            unsafe { kfs_trace(4, self.ctx as u64, need as u64) };
             return Err(Error::NoMem);
         };
-        let noff = a.alloc(order)?;
+        let noff = match a.alloc(order) {
+            Ok(off) => off,
+            Err(e) => {
+                unsafe { kfs_trace(5, self.ctx as u64, order as u64) };
+                return Err(e);
+            }
+        };
         for i in 0..self.len as usize {
             if let Some(e) = self.get_in(Some(a), i) {
                 a.set(noff + i as u32, e);
@@ -1432,6 +1448,7 @@ fn dense_write(ctx: u32, h: u32, buf: *const u8, n: usize, pos: u64) -> isize {
     }
 
     let Some(d) = dense_alloc(ctx, want) else {
+        unsafe { kfs_trace(1, ctx as u64, want) };
         return -12;
     };
     // Write first: if the backing write fails the old mapping is untouched.
@@ -1443,6 +1460,7 @@ fn dense_write(ctx: u32, h: u32, buf: *const u8, n: usize, pos: u64) -> isize {
         }
     }
     if r != n as isize {
+        unsafe { kfs_trace(2, ctx as u64, r as u64) };
         return -5;
     }
     let Some(files) = files_of(ctx) else { return -5 };
@@ -1450,7 +1468,8 @@ fn dense_write(ctx: u32, h: u32, buf: *const u8, n: usize, pos: u64) -> isize {
         return -5;
     };
     if fd.map.insert(pos, d, want).is_err() {
-        return -12;
+        unsafe { kfs_trace(3, ctx as u64, want) };
+        return -28;
     }
     n as isize
 }

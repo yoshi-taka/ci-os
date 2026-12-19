@@ -126,6 +126,12 @@ void kfs_report_data(u64 write_calls, u64 write_bytes, u64 read_calls,
 void kfs_report_extents(u64 files, u64 extents, u64 spilled, u64 arena_used,
 			u64 arena_live, const u64 *hist, u32 n,
 			const u64 *size_hist, u32 sn);
+void kfs_trace(u32 step, u64 a, u64 b);
+
+void kfs_trace(u32 step, u64 a, u64 b)
+{
+	pr_info("rustfs: trace step=%u a=%llu b=%llu\n", step, a, b);
+}
 
 /* Serializes the Rust engine/store; see the Guard in vfs_probe_rust.rs. */
 static DEFINE_MUTEX(rustfs_engine_lock);
