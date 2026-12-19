@@ -379,9 +379,21 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
             return 0;
         }
         for (i, v) in [self.n_chunks, self.slots, self.len].iter().enumerate() {
-            dst[i * 8..i * 8 + 8].copy_from_slice(&(*v as u64).to_le_bytes());
+            debug_assert!(i * 8 + 8 <= dst.len());
+            // Safety: checked above; a raw store keeps the panic symbols out
+            // of the kernel build.
+            unsafe {
+                core::ptr::write_unaligned(
+                    dst.as_mut_ptr().add(i * 8) as *mut u64,
+                    (*v as u64).to_le(),
+                )
+            };
         }
-        let n = self.export_chunks(&mut dst[24..]);
+        let rest = match dst.get_mut(24..) {
+            Some(r) => r,
+            None => return 0,
+        };
+        let n = self.export_chunks(rest);
         if self.n_chunks != 0 && n == 0 {
             return 0;
         }

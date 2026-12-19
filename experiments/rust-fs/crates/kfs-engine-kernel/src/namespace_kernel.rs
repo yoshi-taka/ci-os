@@ -20,28 +20,16 @@ use kfs_engine::{Error, Result};
 use crate::chunked::{ChunkSource, ChunkedVec};
 
 fn get_u64(raw: &[u8], off: usize) -> u64 {
-    let mut b = [0u8; 8];
-    let mut i = 0;
-    while i < 8 {
-        b[i] = match raw.get(off + i) {
-            Some(v) => *v,
-            None => return 0,
-        };
-        i += 1;
-    }
-    u64::from_le_bytes(b)
+    debug_assert!(off + 8 <= raw.len());
+    // Safety: callers bound the source; the kernel build has no panic
+    // handlers, so this is a raw load rather than a checked slice.
+    u64::from_le(unsafe { core::ptr::read_unaligned(raw.as_ptr().add(off) as *const u64) })
 }
 
 fn put_u64(dst: &mut [u8], off: usize, v: u64) {
-    let b = v.to_le_bytes();
-    let mut i = 0;
-    while i < 8 {
-        match dst.get_mut(off + i) {
-            Some(s) => *s = b[i],
-            None => return,
-        }
-        i += 1;
-    }
+    debug_assert!(off + 8 <= dst.len());
+    // Safety: see get_u64.
+    unsafe { core::ptr::write_unaligned(dst.as_mut_ptr().add(off) as *mut u64, v.to_le()) }
 }
 
 /// Free buddy block headers encode their order: `name_len` is

@@ -1003,28 +1003,18 @@ const CK_FILE_FREE: u64 = 3;
 const CK_ARENA: u64 = 4;
 
 fn put64(dst: &mut [u8], off: usize, v: u64) {
-    let b = v.to_le_bytes();
-    let mut i = 0;
-    while i < 8 {
-        match dst.get_mut(off + i) {
-            Some(s) => *s = b[i],
-            None => return,
-        }
-        i += 1;
+    debug_assert!(off + 8 <= dst.len());
+    // Safety: callers bound the destination; the kernel build has no panic
+    // handlers, so this is a raw store rather than a checked slice.
+    unsafe {
+        core::ptr::write_unaligned(dst.as_mut_ptr().add(off) as *mut u64, v.to_le());
     }
 }
 
 fn get64(src: &[u8], off: usize) -> u64 {
-    let mut b = [0u8; 8];
-    let mut i = 0;
-    while i < 8 {
-        b[i] = match src.get(off + i) {
-            Some(v) => *v,
-            None => return 0,
-        };
-        i += 1;
-    }
-    u64::from_le_bytes(b)
+    debug_assert!(off + 8 <= src.len());
+    // Safety: callers bound the source; see put64.
+    u64::from_le(unsafe { core::ptr::read_unaligned(src.as_ptr().add(off) as *const u64) })
 }
 
 /// Remaining bytes from off, or an empty slice (no panic path).
@@ -1153,7 +1143,8 @@ pub extern "C" fn rustfs_restore(src: *const u8, len: usize) -> bool {
 
     // Arena tail: the slot image's span comes from its metadata.
     let (ao, al) = sec[3];
-    let Ok(amem) = ExtentVec::image_span(&raw[ao..]) else {
+    let Some(slots) = raw.get(ao..) else { return false };
+    let Ok(amem) = ExtentVec::image_span(slots) else {
         return false;
     };
     let tail = 4 * (MAX_EXTENT_ORDER as usize + 1) + 16;
