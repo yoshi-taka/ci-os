@@ -199,13 +199,20 @@ def main():
                 pass
 
     total = sum(accessed.values())
+    t_end = max((v[0] for v in first.values()), default=t0)
     items = sorted(first.items(), key=lambda kv: kv[1][0])
-    hist = [0] * 10
+    share = [0] * 10
     for p, _ in items:
         b = accessed.get(p, 0)
         if total:
-            dec = min(9, int(b * 10 / total)) if b else 0
-            hist[dec] += 1
+            share[min(9, int(b * 10 / total))] += 1
+    # First-access time distribution: when was each accessed file first read.
+    timeline = [{"files": 0, "bytes": 0} for _ in range(10)]
+    span = max(t_end - t0, 1e-9)
+    for p, (t, _) in items:
+        b = min(9, int((t - t0) / span * 10))
+        timeline[b]["files"] += 1
+        timeline[b]["bytes"] += accessed.get(p, 0)
     result = {
         "cache_root": root,
         "cache_files": cache_files,
@@ -222,7 +229,9 @@ def main():
             for p, _ in items[:32]
         ],
         "first_access_count": len(items),
-        "first_access_histogram": hist,
+        "first_access_timeline": timeline,
+        "access_byte_share_histogram": share,
+        "trace_span_ms": span * 1000,
         "events": events,
     }
     with open(out_json, "w") as f:

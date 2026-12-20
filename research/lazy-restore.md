@@ -1,0 +1,91 @@
+# Lazy restore: access reality, feasibility, and the CAS decision
+
+日付: 2026-12-20
+関連: `research/instant-states.md`（Instant Restore/Clone 本体）
+
+## 1. 実測（Phase 1）
+
+方法: `experiments/bench/cache_access.sh` で実際のパッケージキャッシュを作り、
+そのキャッシュを使う build を `strace -f -y` で追跡した。
+`experiments/bench/cache_access.py` が fd→path を復元し、read/pread の戻り値から
+ファイル別のユニークアクセス範囲を求める。CI は GitHub `ubuntu-24.04`。
+
+| cache | 全体 | files | access files | access bytes | 未使用 byte | 別 job との重複 |
+|---|---|---|---|---|---|---|
+| Cargo（ripgrep build） | 66.9 MB | 3139 | 496 (15.8%) | 14.5 MB (21.7%) | 78.3% | build vs test: path 79.4% |
+| pnpm store（2 project） | 26.1 MB | 1745 | 5 / 3 | 0.42 / 0.27 MB (1.6%) | 98.4 / 99.0% | 内容 99.97% |
+| Go module cache（2 module） | 4.0 / 5.7 MB | 499 / 620 | 148 / 133 | 1.53 / 1.50 MB (26–38%) | 62 / 74% | path 13.8% |
+
+初回アクセスの時間分布（trace を 10 分割した各区間で、初めて読まれた
+ファイル数とバイト数）:
+
+- Cargo: 9.1 s の build 全体に分散。最初の 10% で 157 files / 4.8 MB。
+- pnpm: 241 ms のうち 155–241 ms に 5 files / 0.44 MB が集中。残りは未読。
+- Go: 16.7 s の最初の 10% に 139 files / 1.5 MB。残りはほぼ終盤。
+
+読み込みの重複（read_bytes / accessed_bytes）は Cargo 1.00、Go 1.02、
+pnpm は index.db の再読で約 7 倍。ユニーク範囲で見れば 1 回の restore で
+必要なのはキャッシュの 2–38% だけである。
+
+## 2. Lazy restore の実現可能性（Phase 2）
+
+### 既存の部品
+
+- GitHub cache service は `$ACTIONS_CACHE_URL` と
+  `$ACTIONS_RUNTIME_TOKEN` で参照し、復元 URL（Azure Blob の SAS 付き
+  `signed_download_url`）を返す。`fast-cache-action` の実装
+  (`src/cache/v2.ts`, `src/cache/ranges.ts`) がすでに Azure Blob に対する
+  HTTP Range の並列取得と、独立 zstd frame の framed archive を扱う。
+- Azure Blob は `Range` ヘッダに 206 Partial Content を返す。GitHub の
+  cache entry は不変で、同じ SAS URL から何度でも範囲取得できる。
+- 本 FS の checkpoint は namespace と extent map だけを持ち、payload は
+  backing file にある。extent map が「どのファイルが backing のどこか」を
+  すでに索引にしている。
+
+### 方式の候補
+
+1. **FUSE backing（userspace のみ）**: rustfs の mount source を、1 つの
+   backing file を提供する FUSE daemon にする。daemon が HTTP Range、
+   chunk index、prefetch、ローカル chunk cache、整合性検査を持つ。
+   カーネル FS は無変更。欠点は 4 KiB read ごとの FUSE 往復。
+2. **カーネル demand インターフェース**: FS の read が未取得 range で
+   wait queue に入り、misc device 経由で userspace fetcher に要求を出す。
+   fetcher が HTTP Range で取得して backing に書き、完了を通知する。
+   FUSE 往復はないが、blocking、timeout、error、同時取得の設計が必要。
+
+第一段は (1) で機構を実証し、遅延が問題なら (2) へ移すのが妥当。
+
+### 正しさの要件
+
+- 未取得範囲をゼロや短い read として返さない。取得失敗は `-EIO` を
+  read まで伝播させる（timeout も同じ）。
+- chunk は SHA-256 を検証してから公開する。manifest にない chunk は error。
+- chunk ごとに missing/fetching/ready/failed の状態機械を持ち、同一 chunk の
+  取得は 1 回にまとめる。待ち手は condvar で待ち、failed は全員に error。
+- ローカル再利用は内容アドレスの chunk file。load 時にも hash を検証する。
+- prefetch は有界（例: 前後 1–4 chunk）とし、外れた分は破棄できる。
+
+### 索引
+
+checkpoint の extent map（file offset → backing offset）から、1 MiB などの
+chunk がどの file に必要かを逆引きできる。chunk の並びは backing のオフセット
+順に保ち、アクセス局所性（Go のように起動直後に集中、Cargo のように分散）に
+合わせて prefetch 幅を変える。
+
+## 3. CAS の必要性（Phase 3）
+
+- Lazy restore だけで「読まれないデータを転送しない」効果は得られる
+  （pnpm 98%、Cargo 78%、Go 62–74% の byte が未使用）。
+- CAS が追加で効くのは別 job 間の重複。実測では Cargo 79%、pnpm 99.97%、
+  Go 14%。ただし lazy restore 後のアクセス集合はすでに小さいので、
+  CAS の上積みはその集合の重複分に限られる。
+- 分散 CAS と GC はこの測定では正当化されない。**lazy restore のみ**を
+  まず採用候補とし、CAS は cross-job の再利用が支配的だと再測定できた場合に
+  再検討する。「両方」は今は採らない。
+
+## 4. 残っている測定
+
+- FUSE backing の試作で、転送量・request 数・初回アクセス遅延・CI 時間・
+  メモリを full restore と比較する。
+- 全量アクセス時に既存方式へ退行がないこと。
+- 実際の GitHub Actions cache（Azure Blob）の SAS URL を使った範囲取得。
