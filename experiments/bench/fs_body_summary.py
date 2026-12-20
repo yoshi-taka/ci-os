@@ -313,6 +313,99 @@ def summarize_memory(root, out):
                "cycles_per_op"])
 
 
+def _parse_series_max(path):
+    best = None
+    peak = 0
+    anon = ""
+    for line in open(path, errors="replace"):
+        toks = line.split()
+        if len(toks) < 2:
+            continue
+        try:
+            cur = int(toks[1])
+        except ValueError:
+            continue
+        if cur > peak:
+            peak = cur
+            best = toks
+    if best is None:
+        return {}, peak
+    vals = {}
+    for t in best[2:]:
+        if "=" in t:
+            k, v = t.split("=", 1)
+            try:
+                vals[k] = int(v)
+            except ValueError:
+                pass
+    return vals, peak
+
+
+def _parse_mem_sections(path):
+    sec = {}
+    if not os.path.exists(path):
+        return sec
+    key = None
+    for line in open(path, errors="replace"):
+        line = line.strip()
+        if line.startswith("# "):
+            key = line[2:]
+            continue
+        if key is None:
+            continue
+        if key in ("cgroup memory.current before", "cgroup memory.current after",
+                   "root memory.current before", "root memory.current after"):
+            try:
+                sec[key] = int(line)
+            except ValueError:
+                pass
+    return sec
+
+
+def summarize_memory_breakdown(root, out):
+    cells = os.path.join(root, "memory", "cells")
+    if not os.path.isdir(cells):
+        return
+    records = {}
+    for p in sorted(glob.glob(os.path.join(cells, "*", "*.series"))):
+        label = os.path.basename(p)[:-len(".series")]
+        parts = label.split("-")
+        # label = mem-<fs>-<limit>-r<rep>
+        if len(parts) < 4:
+            continue
+        fsname = parts[1]
+        limit = parts[2]
+        vals, peak = _parse_series_max(p)
+        memp = os.path.join(os.path.dirname(p), label + ".mem")
+        sec = _parse_mem_sections(memp)
+        rec = {
+            "peak_sample_kb": peak / 1024.0,
+            "file_kb": vals.get("file", 0) / 1024.0,
+            "kernel_kb": vals.get("kernel", 0) / 1024.0,
+            "slab_kb": vals.get("slab", 0) / 1024.0,
+            "shmem_kb": vals.get("shmem", 0) / 1024.0,
+            "anon_kb": vals.get("anon", 0) / 1024.0,
+            "file_dirty_kb": vals.get("file_dirty", 0) / 1024.0,
+            "file_writeback_kb": vals.get("file_writeback", 0) / 1024.0,
+            "cg_before_kb": sec.get("cgroup memory.current before", 0) / 1024.0,
+            "root_before_kb": sec.get("root memory.current before", 0) / 1024.0,
+            "root_after_kb": sec.get("root memory.current after", 0) / 1024.0,
+        }
+        records.setdefault((fsname, limit), []).append(rec)
+    res = []
+    fields = ["peak_sample_kb", "file_kb", "kernel_kb", "slab_kb",
+              "shmem_kb", "anon_kb", "file_dirty_kb", "file_writeback_kb",
+              "cg_before_kb", "root_before_kb", "root_after_kb"]
+    for (fsname, limit) in sorted(records):
+        g = records[(fsname, limit)]
+        row = {"fs": fsname, "limit": limit, "runs": len(g)}
+        for k in fields:
+            row[k] = round(med([r[k] for r in g]), 0)
+        res.append(row)
+    write_csv(os.path.join(out, "memory-breakdown.csv"), res,
+              ["fs", "limit", "runs"] + fields)
+
+
 def summarize_disk(root, out):
     rows = parse_csv(os.path.join(root, "disk", "results.csv"))
     res = []
@@ -326,6 +419,7 @@ def summarize_disk(root, out):
             logical = m("logical_bytes")
             img_delta = m("img_create") - m("img_before")
             write_bytes = m("disk_write_create")
+            fs_alloc = img_delta if fs == "rustfs" else m("used_create")
             res.append({
                 "fs": fs, "pattern": pat, "n": int(m("n")), "size": int(m("size")),
                 "logical_bytes": int(logical),
@@ -335,6 +429,9 @@ def summarize_disk(root, out):
                 "img_create": int(m("img_create")),
                 "img_unlink": int(m("img_unlink")),
                 "img_delta": int(img_delta),
+                "fs_alloc_create": int(fs_alloc),
+                "fs_alloc_amp": round(fs_alloc / logical, 3) if logical else "",
+                "img_amp": round(img_delta / logical, 3) if logical else "",
                 "disk_write_create": int(write_bytes),
                 "write_amp": round(write_bytes / logical, 3) if logical else "",
                 "disk_write_unlink": int(m("disk_write_unlink")),
@@ -344,8 +441,9 @@ def summarize_disk(root, out):
     write_csv(os.path.join(out, "disk.csv"), res,
               ["fs", "pattern", "n", "size", "logical_bytes", "df_used_create",
                "df_used_unlink", "img_before", "img_create", "img_unlink",
-               "img_delta", "disk_write_create", "write_amp",
-               "disk_write_unlink", "create_ms", "unlink_ms"])
+               "img_delta", "fs_alloc_create", "fs_alloc_amp", "img_amp",
+               "disk_write_create", "write_amp", "disk_write_unlink",
+               "create_ms", "unlink_ms"])
 
 
 def summarize_counters(root, out):
@@ -700,6 +798,7 @@ def main():
         summarize_scale(root, out)
     if os.path.isdir(os.path.join(root, "memory")):
         summarize_memory(root, out)
+        summarize_memory_breakdown(root, out)
     if os.path.isdir(os.path.join(root, "disk")):
         summarize_disk(root, out)
     if os.path.isdir(os.path.join(root, "workloads")):

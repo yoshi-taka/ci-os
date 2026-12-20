@@ -420,6 +420,23 @@ suite_scale() {
 }
 
 # ---------------------------------------------------------------- memory
+memory_cell_exec() { # fs rep label rd npt t sz dirs ops
+	local fs=$1 rep=$2 label=$3 rd=$4 npt=$5 t=$6 sz=$7 dirs=$8 ops=$9
+
+	cleanup_fs
+	if ! mount_fs "$fs" "memory-$label"; then
+		echo "mount failed memory $fs $label" >&2
+		return 1
+	fi
+	trap 'cleanup_fs' EXIT
+	timeout 600 "$BENCH" -d "$MNT" -n "$npt" -t "$t" -s "$sz" \
+		--dirs "$dirs" --ops "$ops"
+	local rc=$?
+	cleanup_fs
+	trap - EXIT
+	return $rc
+}
+
 suite_memory() {
 	mkdir -p "$OUT/memory/cells"
 	local limits=${MEM_LIMITS:-"128M 256M 512M 1G 4G"}
@@ -453,13 +470,10 @@ PY
 		local rd="$OUT/memory/cells/$label"
 		mkdir -p "$rd"
 		log "memory $fs limit=$lim r$rep"
-		if ! mount_fs "$fs" "memory-$lim-$fs-r$rep"; then
-			echo "$fs,$lim,$rep,$label,mount_failed,,,,,,,," >> "$OUT/memory/runs.csv"
-			echo "mount failed memory $fs $lim r$rep" >> "$OUT/errors.log"
-			continue
-		fi
+		export WORK MNT KO BENCH MEMRUN FS_LIST
 		bash "$MEMRUN" "$lim" "$label" "$rd" -- \
-			"$BENCH" -d "$MNT" -n "$npt" -t "$t" -s "$sz" --dirs "$dirs" --ops "$ops" \
+			bash "$SELF" --memory-cell "$fs" "$rep" "$label" "$rd" \
+			"$npt" "$t" "$sz" "$dirs" "$ops" \
 			> "$rd/bench.csv" 2> "$rd/bench.err"
 		local rc=$?
 		append_bench_file "$OUT/memory/bench.csv" "$rd/bench.csv" \
@@ -939,6 +953,11 @@ suite_pnpmprobe() {
 if [ "${1:-}" = "--workload-cell" ]; then
 	shift
 	workload_cell_exec "$@"
+	exit $?
+fi
+if [ "${1:-}" = "--memory-cell" ]; then
+	shift
+	memory_cell_exec "$@"
 	exit $?
 fi
 ulimit -n 65536 2>/dev/null || true
