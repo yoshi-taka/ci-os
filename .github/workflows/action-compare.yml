@@ -1,0 +1,109 @@
+name: action-compare
+
+# Real CI comparison of ext4 vs RustFS on one runner via the workspace action's
+# prebuilt auto-fetch path: same inputs, randomized order, multiple repeats,
+# setup through cleanup inside a per-cycle cgroup memory limit.
+on:
+  workflow_dispatch:
+    inputs:
+      reps:
+        description: "repetitions per (workload, filesystem)"
+        default: "5"
+      seed:
+        description: "shuffle seed"
+        default: "1"
+      workloads:
+        description: "workloads (pnpm cache oss)"
+        default: "pnpm cache oss"
+      mem_limit:
+        description: "cgroup memory limit per cycle"
+        default: "8G"
+      n_files:
+        description: "files in the cache restore tree"
+        default: "10000"
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    name: action-compare-x86_64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: install tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential "linux-headers-$(uname -r)" \
+            time python3 git ripgrep zstd curl kmod
+          sudo env "PATH=$PATH" npm install -g pnpm
+          node --version
+          pnpm --version
+          gh --version
+          cargo --version
+
+      - name: build module for checkpoint prep
+        run: make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
+
+      - name: run action comparison
+        run: |
+          set +e
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            "REPS=${{ github.event.inputs.reps || '5' }}" \
+            "SEED=${{ github.event.inputs.seed || '1' }}" \
+            "WORKLOADS=${{ github.event.inputs.workloads || 'pnpm cache oss' }}" \
+            "MEM_LIMIT=${{ github.event.inputs.mem_limit || '8G' }}" \
+            "N_FILES=${{ github.event.inputs.n_files || '10000' }}" \
+            "WORK_ROOT=/tmp/action-compare-work-${{ github.run_id }}" \
+            "GITHUB_TOKEN=${{ github.token }}" \
+            bash experiments/bench/action_compare.sh action-compare-results
+          rc=$?
+          sudo chown -R "$(id -u):$(id -g)" action-compare-results || true
+          exit $rc
+
+      - name: assert RustFS cycles used the prebuilt module
+        if: always()
+        run: |
+          python3 - action-compare-results/summary.csv <<'PY'
+          import csv, sys
+          try:
+              rows = list(csv.DictReader(open(sys.argv[1], newline="")))
+          except OSError as e:
+              sys.exit(f"cannot read summary: {e}")
+          rustfs = [r for r in rows if r.get("fs") == "rustfs"]
+          if not rustfs:
+              sys.exit("no RustFS cycles in summary")
+          bad = [(r.get("label", ""), r.get("module_source", ""), r.get("success", ""))
+                 for r in rustfs if r.get("module_source") != "prebuilt"]
+          if bad:
+              print("RustFS cycles not using the prebuilt module:", bad)
+              sys.exit(1)
+          print(f"all {len(rustfs)} RustFS cycles used module-source=prebuilt")
+          PY
+
+      - name: kernel log
+        if: always()
+        run: |
+          sudo mkdir -p action-compare-results
+          sudo sh -c 'dmesg > action-compare-results/dmesg-runner.txt' || true
+          sudo chown -R "$(id -u):$(id -g)" action-compare-results || true
+
+      - name: upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: action-compare
+          path: action-compare-results/
+          retention-days: 30
+          if-no-files-found: warn

@@ -1,0 +1,105 @@
+name: lifecycle-sweep
+
+# Workspace lifecycle sweep (0 / 10k / 100k / 1M files) plus reference-lifetime
+# and rollback tests for rustfs_probe. Needs root for insmod/mount/umount.
+on:
+  workflow_dispatch:
+    inputs:
+      sizes:
+        description: "requested file counts (matrix is fixed to 0 10000 100000 1000000)"
+        default: "0 10000 100000 1000000"
+
+permissions:
+  contents: read
+
+jobs:
+  sweep:
+    name: lifecycle-sweep-${{ matrix.size }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        size: [0, 10000, 100000, 1000000]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+
+      - name: install headers and tools
+        run: |
+          sudo timeout 300 apt-get update -qq || true
+          sudo timeout 300 apt-get install -y -qq build-essential python3 time || true
+          sudo timeout 300 apt-get install -y -qq "linux-headers-$(uname -r)" || true
+
+      - name: build module
+        run: make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
+
+      - name: run lifecycle sweep
+        run: |
+          echo "requested sizes: ${{ github.event.inputs.sizes || '0 10000 100000 1000000' }}"
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            bash experiments/bench/lifecycle_sweep.sh "${{ matrix.size }}" "lifecycle-${{ matrix.size }}"
+
+      - name: kernel log
+        if: always()
+        run: |
+          sudo sh -c 'mkdir -p "lifecycle-${{ matrix.size }}" && dmesg > "lifecycle-${{ matrix.size }}/dmesg-runner.txt"' || true
+
+      - name: own results
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "lifecycle-${{ matrix.size }}" || true
+
+      - name: upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lifecycle-${{ matrix.size }}
+          path: lifecycle-${{ matrix.size }}/
+          retention-days: 30
+          if-no-files-found: warn
+
+  refs:
+    name: lifecycle-refs-x86_64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+
+      - name: install headers and tools
+        run: |
+          sudo timeout 300 apt-get update -qq || true
+          sudo timeout 300 apt-get install -y -qq build-essential python3 time || true
+          sudo timeout 300 apt-get install -y -qq "linux-headers-$(uname -r)" || true
+
+      - name: build module
+        run: make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
+
+      - name: run lifecycle refs
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            bash experiments/bench/lifecycle_refs.sh "lifecycle-refs"
+
+      - name: kernel log
+        if: always()
+        run: |
+          sudo sh -c 'mkdir -p "lifecycle-refs" && dmesg > "lifecycle-refs/dmesg-runner.txt"' || true
+
+      - name: own results
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "lifecycle-refs" || true
+
+      - name: upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lifecycle-refs
+          path: lifecycle-refs/
+          retention-days: 30
+          if-no-files-found: warn
