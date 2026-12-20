@@ -42,6 +42,40 @@ pub trait ByteStorage {
     fn get(&self, off: usize) -> Option<u8>;
     fn set(&mut self, off: usize, value: u8);
 
+    /// Bulk byte access; defaults preserve the per-byte behavior.
+    fn read_bytes(&self, off: usize, dst: &mut [u8]) -> bool {
+        for (i, slot) in dst.iter_mut().enumerate() {
+            match self.get(off + i) {
+                Some(b) => *slot = b,
+                None => return false,
+            }
+        }
+        true
+    }
+
+    fn write_bytes(&mut self, off: usize, src: &[u8]) -> bool {
+        for (i, b) in src.iter().enumerate() {
+            if self.get(off + i).is_none() {
+                return false;
+            }
+            self.set(off + i, *b);
+        }
+        true
+    }
+
+    fn append_bytes(&mut self, src: &[u8]) -> bool {
+        if self.try_reserve(src.len()).is_err() {
+            return false;
+        }
+        let off = self.len();
+        self.resize(off + src.len(), 0);
+        self.write_bytes(off, src)
+    }
+
+    fn slice_bytes(&self, _off: usize, _len: usize) -> Option<&[u8]> {
+        None
+    }
+
     /// Checkpoint image support. Stores that cannot be imaged keep the
     /// defaults and the arena reports `Invalid`.
     fn image_len(&self) -> usize {
@@ -82,6 +116,31 @@ impl ByteStorage for alloc::vec::Vec<u8> {
         if let Some(s) = <[u8]>::get_mut(self, off) {
             *s = value;
         }
+    }
+
+    fn read_bytes(&self, off: usize, dst: &mut [u8]) -> bool {
+        let Some(src) = <[u8]>::get(self, off..off.saturating_add(dst.len())) else {
+            return false;
+        };
+        dst.copy_from_slice(src);
+        true
+    }
+
+    fn write_bytes(&mut self, off: usize, src: &[u8]) -> bool {
+        let Some(dst) = <[u8]>::get_mut(self, off..off.saturating_add(src.len())) else {
+            return false;
+        };
+        dst.copy_from_slice(src);
+        true
+    }
+
+    fn append_bytes(&mut self, src: &[u8]) -> bool {
+        alloc::vec::Vec::extend_from_slice(self, src);
+        true
+    }
+
+    fn slice_bytes(&self, off: usize, len: usize) -> Option<&[u8]> {
+        <[u8]>::get(self, off..off.checked_add(len)?)
     }
 }
 
@@ -175,7 +234,9 @@ impl<S: ByteStorage> NameArena<S> {
                         self.write_header(roff, rhead, rest);
                         self.free_head[rc] = roff;
                     }
-                    self.write(cur as usize, name)?;
+                    if !self.write(cur as usize, name) {
+                        return Err(Error::NoMem);
+                    }
                     return Ok(NameRange {
                         off: cur,
                         len: need,
@@ -190,8 +251,9 @@ impl<S: ByteStorage> NameArena<S> {
         let end = usize::try_from(off.checked_add(need).ok_or(Error::NoMem)?)
             .map_err(|_| Error::NoMem)?;
         self.store.try_reserve(need as usize)?;
-        self.store.resize(end, 0);
-        self.write(off as usize, name)?;
+        if !self.store.append_bytes(name) || self.store.len() != end {
+            return Err(Error::NoMem);
+        }
         Ok(NameRange { off, len: need })
     }
 
@@ -208,8 +270,15 @@ impl<S: ByteStorage> NameArena<S> {
 
     /// Compare a stored name with `name` (binary-search friendly).
     pub fn cmp(&self, r: NameRange, name: &[u8]) -> Ordering {
-        let n = core::cmp::min(r.len as usize, name.len());
-        for i in 0..n {
+        let n = r.len as usize;
+        if n <= 256 {
+            let mut buf = [0u8; 256];
+            if self.store.read_bytes(r.off as usize, &mut buf[..n]) {
+                return buf[..n].cmp(name);
+            }
+        }
+        let m = core::cmp::min(n, name.len());
+        for i in 0..m {
             let (Some(a), Some(&b)) = (self.store.get(r.off as usize + i), name.get(i)) else {
                 break;
             };
@@ -218,13 +287,24 @@ impl<S: ByteStorage> NameArena<S> {
                 o => return o,
             }
         }
-        (r.len as usize).cmp(&name.len())
+        n.cmp(&name.len())
     }
 
     /// Compare two stored names.
     pub fn cmp_range(&self, a: NameRange, b: NameRange) -> Ordering {
-        let n = core::cmp::min(a.len, b.len);
-        for i in 0..n as usize {
+        let an = a.len as usize;
+        let bn = b.len as usize;
+        if an <= 256 && bn <= 256 {
+            let mut sa = [0u8; 256];
+            let mut sb = [0u8; 256];
+            if self.store.read_bytes(a.off as usize, &mut sa[..an])
+                && self.store.read_bytes(b.off as usize, &mut sb[..bn])
+            {
+                return sa[..an].cmp(&sb[..bn]);
+            }
+        }
+        let n = core::cmp::min(an, bn);
+        for i in 0..n {
             let (Some(x), Some(y)) = (
                 self.store.get(a.off as usize + i),
                 self.store.get(b.off as usize + i),
@@ -236,7 +316,7 @@ impl<S: ByteStorage> NameArena<S> {
                 o => return o,
             }
         }
-        a.len.cmp(&b.len)
+        an.cmp(&bn)
     }
 
     /// Copy a stored name into `out`.
@@ -244,47 +324,67 @@ impl<S: ByteStorage> NameArena<S> {
         if out.len() < r.len as usize {
             return false;
         }
-        for (i, slot) in out.iter_mut().enumerate().take(r.len as usize) {
-            match self.store.get(r.off as usize + i) {
-                Some(b) => *slot = b,
-                None => return false,
+        self.store
+            .read_bytes(r.off as usize, &mut out[..r.len as usize])
+    }
+
+    /// Zero-copy view into a stored name when it lies in one chunk.
+    pub fn slice_ref(&self, r: NameRange) -> Option<&[u8]> {
+        self.store.slice_bytes(r.off as usize, r.len as usize)
+    }
+
+    /// FNV-1a hash of a stored name without per-byte storage dispatch.
+    pub fn hash(&self, r: NameRange) -> u64 {
+        let n = r.len as usize;
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        if n <= 256 {
+            let mut buf = [0u8; 256];
+            if self.store.read_bytes(r.off as usize, &mut buf[..n]) {
+                for &b in &buf[..n] {
+                    h ^= b as u64;
+                    h = h.wrapping_mul(0x100_0000_01b3);
+                }
+                return h;
             }
         }
-        true
+        for i in 0..n {
+            if let Some(b) = self.store.get(r.off as usize + i) {
+                h ^= b as u64;
+                h = h.wrapping_mul(0x100_0000_01b3);
+            }
+        }
+        h
     }
 
     fn header(&self, off: u32) -> (u32, u32) {
-        let mut next = [0u8; 4];
-        let mut len = [0u8; 4];
-        for i in 0..4 {
-            next[i] = self.store.get(off as usize + i).unwrap_or(0);
-            len[i] = self.store.get(off as usize + 4 + i).unwrap_or(0);
+        let mut raw = [0u8; 8];
+        let ok = self.store.read_bytes(off as usize, &mut raw);
+        if !ok {
+            return (0, 0);
         }
-        (u32::from_le_bytes(next), u32::from_le_bytes(len))
+        let next = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
+        let len = u32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]);
+        (next, len)
     }
 
     fn set_next(&mut self, off: u32, next: u32) {
-        for (i, b) in next.to_le_bytes().iter().enumerate() {
-            self.store.set(off as usize + i, *b);
+        if !self
+            .store
+            .write_bytes(off as usize, &next.to_le_bytes())
+        {
+            self.store.set(off as usize, next as u8);
         }
     }
 
     fn write_header(&mut self, off: u32, next: u32, len: u32) {
-        for (i, b) in next.to_le_bytes().iter().enumerate() {
-            self.store.set(off as usize + i, *b);
-        }
-        for (i, b) in len.to_le_bytes().iter().enumerate() {
-            self.store.set(off as usize + 4 + i, *b);
-        }
+        let mut raw = [0u8; 8];
+        raw[..4].copy_from_slice(&next.to_le_bytes());
+        raw[4..].copy_from_slice(&len.to_le_bytes());
+        let _ = self.store.write_bytes(off as usize, &raw);
     }
 
-
-
-    fn write(&mut self, off: usize, data: &[u8]) -> Result<()> {
-        for (i, b) in data.iter().enumerate() {
-            self.store.set(off + i, *b);
-        }
-        Ok(())
+    fn write(&mut self, off: usize, data: &[u8]) -> bool {
+        self.store.write_bytes(off, data)
     }
 }
 

@@ -144,6 +144,30 @@ impl<S: ExtentStore> ExtentMap<S> {
         let end = foff.checked_add(len).ok_or(Error::Overflow)?;
         doff.checked_add(len).ok_or(Error::Overflow)?;
 
+        let n = self.extents.len();
+        if n > 0 {
+            if let Some(last) = self.extents.get(n - 1, ctx) {
+                if foff >= last.end() {
+                    // Append/contiguous extension fast path: no scan across
+                    // existing extents and no split search.
+                    self.extents.try_reserve(1, ctx)?;
+                    if foff == last.end() && doff == last.doff + last.len {
+                        self.extents.set(
+                            n - 1,
+                            Extent {
+                                len: last.len + len,
+                                ..last
+                            },
+                            ctx,
+                        );
+                    } else {
+                        self.extents.insert(n, Extent { foff, doff, len }, ctx);
+                    }
+                    return Ok(());
+                }
+            }
+        }
+
         // At most one new extent plus at most one split of an extent that
         // strictly contains the range. Reserve both before mutating.
         let split = (0..self.extents.len())

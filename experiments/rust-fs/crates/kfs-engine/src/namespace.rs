@@ -334,10 +334,23 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
     pub fn readdir_ranges(
         &self,
         dir: Ino,
+        visit: impl FnMut(usize, Ino, Kind, NameRange) -> bool,
+    ) -> Result<()> {
+        self.readdir_ranges_from(dir, 0, visit)
+    }
+
+    /// Visit live entries starting at a saved table slot. The slot is the
+    /// stable cursor passed back to the caller between getdents calls.
+    pub fn readdir_ranges_from(
+        &self,
+        dir: Ino,
+        start: usize,
         mut visit: impl FnMut(usize, Ino, Kind, NameRange) -> bool,
     ) -> Result<()> {
         let n = self.dir(dir)?;
-        for i in 0..self.cap(n) {
+        let cap = self.cap(n);
+        let first = start.min(cap);
+        for i in first..cap {
             let Some(c) = self.table_get(n, i) else {
                 continue;
             };
@@ -359,6 +372,11 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
     /// Copy a stored name into `out`.
     pub fn name(&self, r: NameRange, out: &mut [u8]) -> bool {
         self.names.get(r, out)
+    }
+
+    /// Zero-copy stored-name view when the arena has it contiguous.
+    pub fn name_slice(&self, r: NameRange) -> Option<&[u8]> {
+        self.names.slice_ref(r)
     }
 
     /// Caller payload attached to a node (the engine never interprets it).
@@ -393,17 +411,19 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
     }
 
     pub fn unlink(&mut self, dir: Ino, name: &[u8]) -> Result<()> {
-        let ino = self.child(dir, name)?;
+        let (at, c) = self.child_slot(dir, name)?;
+        let ino = c.ino as Ino + 1;
         if self.node(ino)?.kind == Kind::Dir {
             return Err(Error::IsDir);
         }
-        self.remove_child(dir, name, ino);
+        self.remove_child_at(dir, at, c);
         self.drop_link(ino);
         Ok(())
     }
 
     pub fn rmdir(&mut self, dir: Ino, name: &[u8]) -> Result<()> {
-        let ino = self.child(dir, name)?;
+        let (at, c) = self.child_slot(dir, name)?;
+        let ino = c.ino as Ino + 1;
         let n = self.node(ino)?;
         if n.kind != Kind::Dir {
             return Err(Error::NotDir);
@@ -411,7 +431,7 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
         if n.children_len > 0 {
             return Err(Error::NotEmpty);
         }
-        self.remove_child(dir, name, ino);
+        self.remove_child_at(dir, at, c);
         if let Some(p) = self.nodes.get_mut(Self::handle(dir)?) {
             p.nlink -= 1;
         }
@@ -442,7 +462,9 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
         new_name: &[u8],
     ) -> Result<()> {
         check_name(new_name)?;
-        let ino = self.child(old_dir, old_name)?;
+        let new_hash = self.hash_name(new_name);
+        let (old_at, old_c) = self.child_slot(old_dir, old_name)?;
+        let ino = old_c.ino as Ino + 1;
         let kind = self.node(ino)?.kind;
         if old_dir == new_dir && same_bytes(old_name, new_name) {
             return Ok(());
@@ -481,7 +503,20 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
         let name = self.names.alloc(new_name)?;
 
         if let Some(t) = target {
-            self.remove_child(new_dir, new_name, t);
+            // Target lookup may have shifted if old_dir == new_dir only after
+            // removing old; remove old first when same dir? Removing old
+            // shifts slots, so remove target by name before old slot shift if
+            // different dirs; recompute old slot after target removal when
+            // same dir is avoided by removing old first and finding target
+            // again only if needed.
+            if old_dir != new_dir {
+                self.remove_child(new_dir, new_name, t);
+                self.remove_child_at(old_dir, old_at, old_c);
+            } else {
+                // Remove old first; target slot may shift.
+                self.remove_child_at(old_dir, old_at, old_c);
+                self.remove_child(new_dir, new_name, t);
+            }
             if kind == Kind::Dir {
                 if let Some(p) = self.nodes.get_mut(Self::handle(new_dir)?) {
                     p.nlink -= 1;
@@ -490,8 +525,11 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
             } else {
                 self.drop_link(t);
             }
+        } else if old_dir != new_dir {
+            self.remove_child_at(old_dir, old_at, old_c);
+        } else {
+            self.remove_child_at(old_dir, old_at, old_c);
         }
-        self.remove_child(old_dir, old_name, ino);
         if kind == Kind::Dir {
             if let Some(p) = self.nodes.get_mut(Self::handle(old_dir)?) {
                 p.nlink -= 1;
@@ -508,7 +546,7 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
             name_len: name.len as u16,
             ino: Self::handle(ino)?,
         };
-        self.child_insert(new_dir, child);
+        self.child_insert(new_dir, child, new_hash);
         Ok(())
     }
 
@@ -627,25 +665,20 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
     }
 
     fn hash_child(&self, c: &Child) -> u64 {
-        let mut h = 0xcbf2_9ce4_8422_2325u64;
-
-        for i in 0..c.name_len as usize {
-            if let Some(b) = self.names.storage().get(c.name_off as usize + i) {
-                h ^= b as u64;
-                h = h.wrapping_mul(0x100_0000_01b3);
-            }
-        }
-        h
+        self.names.hash(NameRange {
+            off: c.name_off,
+            len: c.name_len as u32,
+        })
     }
 
-    fn find(&self, n: &Node, name: &[u8]) -> Option<usize> {
+    fn find_with_hash(&self, n: &Node, name: &[u8], hash: u64) -> Option<usize> {
         self.counters.lookups.set(self.counters.lookups.get() + 1);
         let cap = self.cap(n);
         let mask = cap.checked_sub(1)?;
         if !cap.is_power_of_two() {
             return None;
         }
-        let mut i = (self.hash_name(name) as usize) & mask;
+        let mut i = (hash as usize) & mask;
         let mut run = 0u64;
         for _ in 0..cap {
             match self.table_get(n, i) {
@@ -674,18 +707,29 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
         None
     }
 
+    fn find(&self, n: &Node, name: &[u8]) -> Option<usize> {
+        let hash = self.hash_name(name);
+        self.find_with_hash(n, name, hash)
+    }
+
     fn child(&self, dir: Ino, name: &[u8]) -> Result<Ino> {
+        let (_, c) = self.child_slot(dir, name)?;
+        Ok(c.ino as Ino + 1)
+    }
+
+    fn child_slot(&self, dir: Ino, name: &[u8]) -> Result<(usize, Child)> {
         let n = self.dir(dir)?;
-        self.find(n, name)
-            .and_then(|i| self.table_get(n, i))
-            .map(|c| c.ino as Ino + 1)
-            .ok_or(Error::NotFound)
+        let hash = self.hash_name(name);
+        let at = self.find_with_hash(n, name, hash).ok_or(Error::NotFound)?;
+        let c = self.table_get(n, at).ok_or(Error::NotFound)?;
+        Ok((at, c))
     }
 
     fn insert_child(&mut self, dir: Ino, name: &[u8], kind: Kind) -> Result<Ino> {
+        let hash = self.hash_name(name);
         {
             let n = self.dir(dir)?;
-            if self.find(n, name).is_some() {
+            if self.find_with_hash(n, name, hash).is_some() {
                 return Err(Error::Exists);
             }
         }
@@ -707,7 +751,7 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
             name_len: nr.len as u16,
             ino: h,
         };
-        self.child_insert(dir, child);
+        self.child_insert(dir, child, hash);
         if kind == Kind::Dir {
             if let Some(n) = self.nodes.get_mut(Self::handle(dir)?) {
                 n.nlink += 1;
@@ -717,9 +761,10 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
     }
 
     fn insert_entry(&mut self, dir: Ino, name: &[u8], ino: Ino) -> Result<()> {
+        let hash = self.hash_name(name);
         {
             let n = self.dir(dir)?;
-            if self.find(n, name).is_some() {
+            if self.find_with_hash(n, name, hash).is_some() {
                 return Err(Error::Exists);
             }
         }
@@ -730,7 +775,7 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
             name_len: nr.len as u16,
             ino: Self::handle(ino)?,
         };
-        self.child_insert(dir, child);
+        self.child_insert(dir, child, hash);
         Ok(())
     }
 
@@ -802,7 +847,7 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
     }
 
     /// Insert into a table with spare capacity (no allocation).
-    fn child_insert(&mut self, dir: Ino, c: Child) {
+    fn child_insert(&mut self, dir: Ino, c: Child, hash: u64) {
         let Ok(h) = Self::handle(dir) else {
             return;
         };
@@ -817,7 +862,7 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
             return;
         }
         let mask = cap - 1;
-        let mut i = (self.hash_child(&c) as usize) & mask;
+        let mut i = (hash as usize) & mask;
 
         for _ in 0..cap {
             match self.tables.get(table, i) {
@@ -839,14 +884,11 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
         }
     }
 
-    /// Remove one entry and close the hole by shifting later entries back
-    /// (Knuth's algorithm R). This keeps every probe sequence intact without
-    /// tombstones, so remove-heavy workloads do not degrade.
     fn remove_child(&mut self, dir: Ino, name: &[u8], ino: Ino) {
         let Ok(h) = Self::handle(dir) else {
             return;
         };
-        let (table, at, c) = {
+        let (at, c) = {
             let Some(n) = self.nodes.get(h) else {
                 return;
             };
@@ -856,11 +898,21 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
             let Some(c) = self.table_get(n, i) else {
                 return;
             };
-            (n.table, i, c)
+            (i, c)
         };
         debug_assert_eq!(c.ino as Ino + 1, ino);
+        self.remove_child_at(dir, at, c);
+    }
+
+    fn remove_child_at(&mut self, dir: Ino, at: usize, c: Child) {
+        let Ok(h) = Self::handle(dir) else {
+            return;
+        };
+        let Some(table) = self.nodes.get(h).map(|n| n.table) else {
+            return;
+        };
         let cap = self.tables.cap(table);
-        if cap == 0 {
+        if cap == 0 || at >= cap {
             return;
         }
         let mask = cap - 1;

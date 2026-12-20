@@ -37,6 +37,9 @@
 #define RUSTFS_MAX_CTX 64
 #define RUSTFS_CHUNKS_MAX 131072
 #define RUSTFS_NO_HANDLE ((u32)~0U)
+/* Keep in sync with BASE_LIMIT in vfs_probe_rust.rs. */
+#define RUSTFS_BASE_LIMIT (1ULL << 40)
+#define RUSTFS_IO_SEGS 64
 
 extern bool rustfs_ctx_create(u32 id, u64 mem_blocks, bool clone);
 extern void rustfs_ctx_destroy(u32 id);
@@ -52,6 +55,12 @@ extern void rustfs_drop_file(u32 ctx, u32 h, u64 size);
 extern void rustfs_record_file(u32 ctx, u32 h, u64 size);
 extern ssize_t rustfs_read(u32 ctx, u32 h, u8 *buf, size_t n, u64 pos);
 extern ssize_t rustfs_write(u32 ctx, u32 h, const u8 *buf, size_t n, u64 pos);
+extern s64 rustfs_read_segments(u32 ctx, u32 h, u64 pos, u64 len,
+				u64 *doffs, u64 *lens, u32 max, u32 *count);
+extern s64 rustfs_write_prepare(u32 ctx, u32 h, u64 pos, u64 len,
+				u64 *doffs, u64 *lens, u8 *is_new, u32 max,
+				u32 *count);
+extern s64 rustfs_write_commit(u32 ctx, u32 h, u64 pos, u64 doff, u64 len);
 extern void rustfs_truncate_file(u32 ctx, u32 h, u64 size);
 
 extern u64 rustfs_ns_root(u32 ctx);
@@ -59,6 +68,8 @@ extern u64 rustfs_ns_lookup(u32 ctx, u64 parent, const u8 *name, size_t len);
 extern s64 rustfs_ns_create(u32 ctx, u64 parent, const u8 *name, size_t len,
 			   bool dir);
 extern s64 rustfs_ns_symlink(u32 ctx, u64 parent, const u8 *name, size_t len);
+extern s64 rustfs_ns_create_file(u32 ctx, u64 parent, const u8 *name,
+				 size_t len, u32 mode, u64 *out_aux);
 extern s64 rustfs_ns_unlink(u32 ctx, u64 parent, const u8 *name, size_t len,
 			   bool dir);
 extern s64 rustfs_ns_rename(u32 ctx, u64 op, const u8 *on, size_t ol, u64 np,
@@ -76,7 +87,7 @@ extern u64 rustfs_ns_aux(u32 ctx, u64 ino);
 
 typedef bool (*rustfs_emit_fn)(void *ctx, u64 slot, u64 ino, u32 kind,
 			       const u8 *name, size_t len);
-extern s64 rustfs_ns_readdir(u32 ctx, u64 ino, void *emit_ctx,
+extern s64 rustfs_ns_readdir(u32 ctx, u64 ino, u64 start, void *emit_ctx,
 			    rustfs_emit_fn emit);
 
 /* namespace kinds, as returned by rustfs_ns_stat */
@@ -638,6 +649,143 @@ static int rustfs_flush_range(struct inode *inode, loff_t start, loff_t end)
 	return err > 0 ? -err : err;
 }
 
+static ssize_t rustfs_backing_read(struct rustfs_mount *m, u64 doff,
+				   struct iov_iter *to, size_t len)
+{
+	struct file *f;
+	struct iov_iter sub;
+	loff_t off;
+	ssize_t n;
+
+	if (doff >= RUSTFS_BASE_LIMIT) {
+		if (!m || !m->priv)
+			return -EIO;
+		f = m->priv;
+		off = doff - RUSTFS_BASE_LIMIT;
+	} else {
+		if (!m || !m->base)
+			return -EIO;
+		f = m->base;
+		off = doff;
+	}
+	sub = *to;
+	iov_iter_truncate(&sub, len);
+	kfs_stat_backing_call();
+	n = vfs_iter_read(f, &sub, &off, 0);
+	if (n > 0) {
+		kfs_stat_copy(1, (unsigned long)n);
+		iov_iter_advance(to, n);
+	}
+	return n;
+}
+
+static ssize_t rustfs_backing_write(struct rustfs_mount *m, u64 doff,
+				    struct iov_iter *from, size_t len)
+{
+	struct file *f;
+	struct iov_iter sub;
+	loff_t off;
+	ssize_t n;
+
+	if (doff >= RUSTFS_BASE_LIMIT) {
+		if (!m || !m->priv)
+			return -EIO;
+		f = m->priv;
+		off = doff - RUSTFS_BASE_LIMIT;
+	} else {
+		if (!m || !m->base)
+			return -EIO;
+		f = m->base;
+		off = doff;
+	}
+	sub = *from;
+	iov_iter_truncate(&sub, len);
+	kfs_stat_backing_call();
+	n = vfs_iter_write(f, &sub, &off, 0);
+	if (n > 0) {
+		kfs_stat_copy(1, (unsigned long)n);
+		iov_iter_advance(from, n);
+	}
+	return n;
+}
+
+/*
+ * Direct range read: take a segment snapshot under the ctx lock, then copy
+ * directly from the backing file page cache into the caller's iov without a
+ * bounce buffer or lock held across I/O. Returns -EOPNOTSUPP before any data
+ * is consumed when the mount uses the legacy LRU path.
+ */
+static ssize_t rustfs_read_iter_direct(struct inode *inode,
+				       struct iov_iter *to, loff_t *ppos,
+				       size_t left)
+{
+	struct rustfs_mount *m = inode->i_sb->s_fs_info;
+	u32 ctx = rustfs_ctx(inode->i_sb);
+	u32 h = rustfs_handle(inode);
+	loff_t pos = *ppos;
+	ssize_t done = 0;
+
+	while (left) {
+		u64 doffs[RUSTFS_IO_SEGS], lens[RUSTFS_IO_SEGS];
+		u32 cnt = 0, i;
+		s64 cov;
+
+		cov = rustfs_read_segments(ctx, h, (u64)pos, (u64)left,
+					   doffs, lens, RUSTFS_IO_SEGS, &cnt);
+		if (cov == -95)
+			return done ? done : -EOPNOTSUPP;
+		if (cov < 0) {
+			if (!done)
+				return cov;
+			break;
+		}
+		if (!cnt)
+			break;
+		for (i = 0; i < cnt && left; i++) {
+			u64 l = lens[i];
+			u64 d = doffs[i];
+			ssize_t n;
+
+			if (l > left)
+				l = left;
+			if (d == ~0ULL) {
+				size_t z = iov_iter_zero(l, to);
+
+				if (z != l) {
+					pos += z;
+					done += z;
+					left -= z;
+					goto out;
+				}
+			} else {
+				n = rustfs_backing_read(m, d, to, l);
+				if (n < 0) {
+					if (!done) {
+						*ppos = pos;
+						return n;
+					}
+					goto out;
+				}
+				if ((u64)n < l) {
+					size_t z = iov_iter_zero(l - (u64)n, to);
+
+					if (z != l - (u64)n) {
+						done += n + z;
+						pos += n + z;
+						goto out;
+					}
+				}
+			}
+			pos += l;
+			done += l;
+			left -= l;
+		}
+	}
+out:
+	*ppos = pos;
+	return done;
+}
+
 static ssize_t rustfs_read_iter(struct kiocb *iocb, struct iov_iter *to)
 {
 	struct inode *inode = file_inode(iocb->ki_filp);
@@ -657,6 +805,14 @@ static ssize_t rustfs_read_iter(struct kiocb *iocb, struct iov_iter *to)
 
 		if (err)
 			return err;
+	}
+	if (left) {
+		ssize_t d = rustfs_read_iter_direct(inode, to, &pos, left);
+
+		if (d != -EOPNOTSUPP) {
+			iocb->ki_pos = pos;
+			return d;
+		}
 	}
 	while (left) {
 		size_t chunk = min_t(size_t, left, sizeof(kbuf));
@@ -680,6 +836,85 @@ static ssize_t rustfs_read_iter(struct kiocb *iocb, struct iov_iter *to)
 	return done;
 }
 
+static ssize_t rustfs_write_iter_direct(struct kiocb *iocb,
+					struct iov_iter *from, loff_t *ppos,
+					size_t *leftp, ssize_t *done_out,
+					ssize_t *err_out)
+{
+	struct inode *inode = file_inode(iocb->ki_filp);
+	struct rustfs_mount *m = inode->i_sb->s_fs_info;
+	u32 ctx = rustfs_ctx(inode->i_sb);
+	u32 h = rustfs_handle(inode);
+	loff_t pos = *ppos;
+	ssize_t done = *done_out;
+	size_t left = *leftp;
+
+	while (left) {
+		u64 doffs[RUSTFS_IO_SEGS], lens[RUSTFS_IO_SEGS];
+		u8 is_new[RUSTFS_IO_SEGS];
+		u32 cnt = 0, i;
+		s64 cov;
+
+		cov = rustfs_write_prepare(ctx, h, (u64)pos, (u64)left,
+					   doffs, lens, is_new, RUSTFS_IO_SEGS,
+					   &cnt);
+		if (cov == -95) {
+			if (done)
+				break;
+			*leftp = left;
+			*ppos = pos;
+			*done_out = done;
+			*err_out = -EOPNOTSUPP;
+			return -EOPNOTSUPP;
+		}
+		if (cov < 0) {
+			*err_out = cov;
+			break;
+		}
+		if (!cnt)
+			break;
+		for (i = 0; i < cnt && left; i++) {
+			u64 l = lens[i];
+			ssize_t n, cr;
+
+			if (l > left)
+				l = left;
+			n = rustfs_backing_write(m, doffs[i], from, l);
+			if (n < 0) {
+				*err_out = n;
+				*ppos = pos;
+				*done_out = done;
+				*leftp = left;
+				return n;
+			}
+			if (is_new[i] && n > 0) {
+				cr = rustfs_write_commit(ctx, h, (u64)pos,
+							 doffs[i], (u64)n);
+				if (cr < 0) {
+					*err_out = cr;
+					*ppos = pos;
+					*done_out = done;
+					*leftp = left;
+					return cr;
+				}
+			}
+			pos += n;
+			done += n;
+			left -= (size_t)n;
+			if ((u64)n < l) {
+				*ppos = pos;
+				*done_out = done;
+				*leftp = left;
+				return 0;
+			}
+		}
+	}
+	*ppos = pos;
+	*done_out = done;
+	*leftp = left;
+	return 0;
+}
+
 static ssize_t rustfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 {
 	struct inode *inode = file_inode(iocb->ki_filp);
@@ -690,6 +925,7 @@ static ssize_t rustfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	loff_t pos = iocb->ki_pos;
 	ssize_t done = 0;
 	size_t left;
+	bool legacy = false;
 
 	if (ret <= 0)
 		return ret;
@@ -708,25 +944,40 @@ static ssize_t rustfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 			return err;
 	}
 	while (left) {
-		size_t chunk = min_t(size_t, left, sizeof(kbuf));
-		size_t got = copy_from_iter(kbuf, chunk, from);
-		ssize_t n;
+		if (!legacy) {
+			ssize_t derr = 0, r;
 
-		if (!got)
-			break;
-		kfs_stat_copy(1, (unsigned long)got);
-		kfs_stat_bounce(got);
-		n = rustfs_write(ctx, rustfs_handle(inode),
-				 kbuf, got, (u64)pos);
-		if (n <= 0) {
-			ret = n;
-			break;
+			r = rustfs_write_iter_direct(iocb, from, &pos, &left,
+						     &done, &derr);
+			if (r != -EOPNOTSUPP) {
+				if (derr < 0)
+					ret = derr;
+				break;
+			}
+			legacy = true;
+			continue;
 		}
-		pos += n;
-		done += n;
-		left -= n;
-		if ((size_t)n < got)
-			break;
+		{
+			size_t chunk = min_t(size_t, left, sizeof(kbuf));
+			size_t got = copy_from_iter(kbuf, chunk, from);
+			ssize_t n;
+
+			if (!got)
+				break;
+			kfs_stat_copy(1, (unsigned long)got);
+			kfs_stat_bounce(got);
+			n = rustfs_write(ctx, rustfs_handle(inode),
+					 kbuf, got, (u64)pos);
+			if (n <= 0) {
+				ret = n;
+				break;
+			}
+			pos += n;
+			done += n;
+			left -= n;
+			if ((size_t)n < got)
+				break;
+		}
 	}
 	if (pos > i_size_read(inode)) {
 		i_size_write(inode, pos);
@@ -1013,6 +1264,30 @@ static struct dentry *rustfs_lookup(struct inode *dir, struct dentry *dentry,
 	return d_splice_alias(inode, dentry);
 }
 
+static struct inode *rustfs_new_file_inode(struct super_block *sb, u64 ino,
+					   umode_t mode, u64 aux)
+{
+	struct inode *inode = iget_locked(sb, ino);
+
+	if (!inode)
+		return ERR_PTR(-ENOMEM);
+	if (!(inode_state_read_once(inode) & I_NEW))
+		return inode;
+	inode->i_mode = S_IFREG | (mode & 07777);
+	set_nlink(inode, 1);
+	i_size_write(inode, 0);
+	inode->i_blocks = 0;
+	simple_inode_init_ts(inode);
+	inode->i_uid = current_fsuid();
+	inode->i_gid = current_fsgid();
+	inode->i_op = &rustfs_file_inode_operations;
+	inode->i_fop = &rustfs_file_operations;
+	inode->i_mapping->a_ops = &rustfs_aops;
+	inode->i_private = (void *)(unsigned long)aux;
+	unlock_new_inode(inode);
+	return inode;
+}
+
 static int rustfs_create(struct mnt_idmap *idmap, struct inode *dir,
 			 struct dentry *dentry, umode_t mode, bool excl)
 {
@@ -1020,36 +1295,23 @@ static int rustfs_create(struct mnt_idmap *idmap, struct inode *dir,
 	size_t len = dentry->d_name.len;
 	struct inode *inode;
 	u32 ctx = rustfs_ctx(dir->i_sb);
-	s64 ino, err;
-	u32 fh;
+	u64 aux = 0;
+	s64 ino;
 
 	(void)idmap;
 	(void)excl;
-	ino = rustfs_ns_create(ctx, dir->i_ino, name, len, false);
+	ino = rustfs_ns_create_file(ctx, dir->i_ino, name, len, mode, &aux);
 	if (ino < 0)
 		return (int)ino;
-	err = rustfs_ns_set_mode(ctx, ino, mode);
-	if (err) {
-		rustfs_ns_unlink(ctx, dir->i_ino, name, len, false);
-		return (int)err;
-	}
-	fh = rustfs_new_file(ctx);
-	if (fh == RUSTFS_NO_HANDLE) {
-		rustfs_ns_unlink(ctx, dir->i_ino, name, len, false);
-		return -ENOMEM;
-	}
-	/* aux = fh + 1: 0 means "no data handle". */
-	err = rustfs_ns_set_aux(ctx, ino, (u64)fh + 1);
-	if (err) {
-		rustfs_drop_file(ctx, fh, 0);
-		rustfs_ns_unlink(ctx, dir->i_ino, name, len, false);
-		return (int)err;
-	}
-	inode = rustfs_iget(dir->i_sb, ino);
+	inode = rustfs_new_file_inode(dir->i_sb, (u64)ino, mode, aux);
 	if (IS_ERR(inode)) {
-		rustfs_drop_file(ctx, fh, 0);
+		u32 h = (u32)aux - 1;
+		s64 err = PTR_ERR(inode);
+
+		rustfs_drop_file(ctx, h, 0);
+		rustfs_ns_close(ctx, (u64)ino);
 		rustfs_ns_unlink(ctx, dir->i_ino, name, len, false);
-		return PTR_ERR(inode);
+		return (int)err;
 	}
 	d_instantiate(dentry, inode);
 	return 0;
@@ -1264,6 +1526,7 @@ static bool rustfs_dir_emit(void *ctx, u64 slot, u64 ino, u32 kind,
 static int rustfs_iterate_shared(struct file *file, struct dir_context *ctx)
 {
 	struct inode *inode = file_inode(file);
+	u64 start;
 	s64 err;
 
 	if (ctx->pos == 0) {
@@ -1276,8 +1539,11 @@ static int rustfs_iterate_shared(struct file *file, struct dir_context *ctx)
 			return 0;
 		ctx->pos = 2;
 	}
-	err = rustfs_ns_readdir(rustfs_ctx(inode->i_sb), inode->i_ino, ctx,
-				rustfs_dir_emit);
+	/* dctx->pos = 2 + slot + 1 after an entry, or 2 + slot while an
+	 * entry did not fit. Resume at that slot instead of rescanning 0. */
+	start = ctx->pos > 2 ? ctx->pos - 2 : 0;
+	err = rustfs_ns_readdir(rustfs_ctx(inode->i_sb), inode->i_ino, start,
+				ctx, rustfs_dir_emit);
 	return err < 0 ? (int)err : 0;
 }
 

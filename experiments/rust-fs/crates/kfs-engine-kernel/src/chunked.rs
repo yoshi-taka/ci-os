@@ -262,6 +262,105 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
         self.data_mut(c)
     }
 
+    // ---------------- byte-range helpers (u8 storage) ----------------
+
+    pub fn read_bytes(&self, off: usize, dst: &mut [u8]) -> bool {
+        let end = match off.checked_add(dst.len()) {
+            Some(e) => e,
+            None => return false,
+        };
+        if end > self.len || self.slots == 0 {
+            return false;
+        }
+        let mut done = 0usize;
+        while done < dst.len() {
+            let pos = off + done;
+            let c = pos / self.slots;
+            let co = pos % self.slots;
+            let take = core::cmp::min(self.slots - co, dst.len() - done);
+            let Some(chunk) = self.chunk(c) else { return false };
+            // Safety: the range is inside `len`; every byte up to len was
+            // initialized by push/resize/append (u8 has no invalid patterns).
+            unsafe {
+                let base = chunk.as_ptr() as *const u8;
+                core::ptr::copy_nonoverlapping(base.add(co), dst.as_mut_ptr().add(done), take);
+            }
+            done += take;
+        }
+        true
+    }
+
+    pub fn write_bytes(&mut self, off: usize, src: &[u8]) -> bool {
+        let end = match off.checked_add(src.len()) {
+            Some(e) => e,
+            None => return false,
+        };
+        if end > self.len || self.slots == 0 {
+            return false;
+        }
+        let mut done = 0usize;
+        while done < src.len() {
+            let pos = off + done;
+            let c = pos / self.slots;
+            let co = pos % self.slots;
+            let take = core::cmp::min(self.slots - co, src.len() - done);
+            let Some(chunk) = self.chunk_mut(c) else { return false };
+            // Safety: the range is inside the initialized logical length and
+            // each destination chunk is private (`chunk_mut` unshares).
+            unsafe {
+                let base = chunk.as_mut_ptr() as *mut u8;
+                core::ptr::copy_nonoverlapping(src.as_ptr().add(done), base.add(co), take);
+            }
+            done += take;
+        }
+        true
+    }
+
+    pub fn append_bytes(&mut self, src: &[u8]) -> bool {
+        if self.try_reserve(src.len()).is_err() {
+            return false;
+        }
+        let start = self.len;
+        let mut done = 0usize;
+        while done < src.len() {
+            let pos = start + done;
+            let c = pos / self.slots;
+            let co = pos % self.slots;
+            let take = core::cmp::min(self.slots - co, src.len() - done);
+            let Some(chunk) = self.chunk_mut(c) else { return false };
+            // Safety: byte is written at a newly reserved offset; u8 has no
+            // invalid bit patterns and the chunk is private.
+            unsafe {
+                let base = chunk.as_mut_ptr() as *mut u8;
+                core::ptr::copy_nonoverlapping(src.as_ptr().add(done), base.add(co), take);
+            }
+            done += take;
+        }
+        self.len = start + src.len();
+        true
+    }
+
+    pub fn slice_bytes(&self, off: usize, len: usize) -> Option<&[u8]> {
+        let end = off.checked_add(len)?;
+        if end > self.len || self.slots == 0 {
+            return None;
+        }
+        if len == 0 {
+            return Some(&[]);
+        }
+        let c = off / self.slots;
+        let co = off % self.slots;
+        if co + len > self.slots {
+            return None;
+        }
+        let chunk = self.chunk(c)?;
+        // Safety: range is within logical length; u8 bytes are initialized.
+        Some(unsafe {
+            let base = chunk.as_ptr() as *const u8;
+            core::slice::from_raw_parts(base.add(co), len)
+        })
+    }
+
     // ---------------- checkpoint images ----------------
 
     /// Metadata to rebuild this store from an image: (chunks, slots, len).
@@ -760,6 +859,22 @@ impl<S: ChunkSource + Clone, const INLINE: usize, const INDEX: usize>
         if let Some(s) = ChunkedVec::get_mut(self, off) {
             *s = value;
         }
+    }
+
+    fn read_bytes(&self, off: usize, dst: &mut [u8]) -> bool {
+        ChunkedVec::read_bytes(self, off, dst)
+    }
+
+    fn write_bytes(&mut self, off: usize, src: &[u8]) -> bool {
+        ChunkedVec::write_bytes(self, off, src)
+    }
+
+    fn append_bytes(&mut self, src: &[u8]) -> bool {
+        ChunkedVec::append_bytes(self, src)
+    }
+
+    fn slice_bytes(&self, off: usize, len: usize) -> Option<&[u8]> {
+        ChunkedVec::slice_bytes(self, off, len)
     }
 
     fn image_len(&self) -> usize {
