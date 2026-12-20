@@ -9,6 +9,10 @@
 // Each mount owns one Rust context (namespace, file table, extent arena and
 // data path). A checkpoint image is shared by every clone mount through a
 // module-wide refcount; clone writes go to a per-mount private backing file.
+#include <linux/kthread.h>
+#include <linux/delay.h>
+#include <linux/list.h>
+#include <linux/wait.h>
 #include <linux/cred.h>
 #include <linux/atomic.h>
 #include <linux/dcache.h>
@@ -86,9 +90,12 @@ struct rustfs_mount {
 	struct file *base;
 	struct file *priv;
 	char *priv_path;
+	struct list_head node;
 };
 
 static struct rustfs_mount *rustfs_mounts[RUSTFS_MAX_CTX];
+/* Context ids whose mount was cleared but not released yet. */
+static bool rustfs_reserved[RUSTFS_MAX_CTX];
 
 static struct rustfs_mount *rustfs_mount_of(u32 ctx)
 {
@@ -1669,14 +1676,101 @@ static void rustfs_remove_private(struct rustfs_mount *m)
 	m->priv_path = NULL;
 }
 
+/*
+ * Workspace lifecycle: Allocate/Restore/Clone are mounts; Clear is the
+ * logical detach in put_super; Release is the physical teardown. With
+ * rustfs_defer_release, Clear only moves the mount to a retired list (O(1))
+ * and a kthread does the file-proportional or chunk-proportional work later.
+ */
+static LIST_HEAD(rustfs_retired);
+static DEFINE_MUTEX(rustfs_retired_lock);
+static DECLARE_WAIT_QUEUE_HEAD(rustfs_release_wait);
+static struct task_struct *rustfs_release_task;
+
+static unsigned int rustfs_defer_release;
+module_param(rustfs_defer_release, uint, 0644);
+MODULE_PARM_DESC(rustfs_defer_release, "defer physical workspace release");
+static unsigned int rustfs_release_delay_ms;
+module_param(rustfs_release_delay_ms, uint, 0644);
+MODULE_PARM_DESC(rustfs_release_delay_ms, "delay before deferred release");
+static unsigned long rustfs_release_pending;
+module_param(rustfs_release_pending, ulong, 0444);
+static unsigned long long rustfs_release_total_ns;
+module_param(rustfs_release_total_ns, ullong, 0444);
+
+static void rustfs_release_one(struct rustfs_mount *m)
+{
+	u64 t0 = ktime_get_ns();
+
+	rustfs_ctx_destroy(m->ctx);
+	rustfs_remove_private(m);
+	if (m->base) {
+		filp_close(m->base, NULL);
+		m->base = NULL;
+	}
+	rustfs_detach_image(m->clone);
+	mutex_lock(&rustfs_global_lock);
+	rustfs_reserved[m->ctx] = false;
+	mutex_unlock(&rustfs_global_lock);
+	kfree(m);
+	mutex_lock(&rustfs_retired_lock);
+	WRITE_ONCE(rustfs_release_pending, rustfs_release_pending - 1);
+	WRITE_ONCE(rustfs_release_total_ns,
+		   rustfs_release_total_ns + (ktime_get_ns() - t0));
+	mutex_unlock(&rustfs_retired_lock);
+}
+
+static int rustfs_release_thread(void *unused)
+{
+	(void)unused;
+	while (!kthread_should_stop()) {
+		struct rustfs_mount *m;
+		bool empty;
+
+		wait_event(rustfs_release_wait,
+			   kthread_should_stop() ||
+				   !list_empty(&rustfs_retired));
+		if (kthread_should_stop() && list_empty(&rustfs_retired))
+			break;
+		if (rustfs_release_delay_ms)
+			msleep(rustfs_release_delay_ms);
+		mutex_lock(&rustfs_retired_lock);
+		empty = list_empty(&rustfs_retired);
+		m = empty ? NULL : list_first_entry(&rustfs_retired,
+						    struct rustfs_mount, node);
+		if (m)
+			list_del(&m->node);
+		mutex_unlock(&rustfs_retired_lock);
+		if (m)
+			rustfs_release_one(m);
+	}
+	return 0;
+}
+
 static void rustfs_put_super(struct super_block *sb)
 {
 	struct rustfs_mount *m = sb->s_fs_info;
+	u64 t0 = ktime_get_ns();
 
 	if (!m)
 		return;
 	if (!m->clone)
 		rustfs_save_checkpoint(m->ctx);
+	if (rustfs_defer_release) {
+		sb->s_fs_info = NULL;
+		mutex_lock(&rustfs_global_lock);
+		rustfs_mounts[m->ctx] = NULL;
+		rustfs_reserved[m->ctx] = true;
+		mutex_unlock(&rustfs_global_lock);
+		mutex_lock(&rustfs_retired_lock);
+		list_add_tail(&m->node, &rustfs_retired);
+		WRITE_ONCE(rustfs_release_pending, rustfs_release_pending + 1);
+		mutex_unlock(&rustfs_retired_lock);
+		wake_up(&rustfs_release_wait);
+		pr_info("rustfs: cleared ctx=%d in %llu ns (release deferred)\n",
+			m->ctx, ktime_get_ns() - t0);
+		return;
+	}
 	rustfs_ctx_destroy(m->ctx);
 	mutex_lock(&rustfs_global_lock);
 	rustfs_mounts[m->ctx] = NULL;
@@ -1792,7 +1886,7 @@ static int rustfs_fill_super(struct super_block *sb, struct fs_context *fc)
 
 	mutex_lock(&rustfs_global_lock);
 	for (ctx = 0; ctx < RUSTFS_MAX_CTX; ctx++)
-		if (!rustfs_mounts[ctx])
+		if (!rustfs_mounts[ctx] && !rustfs_reserved[ctx])
 			break;
 	if (ctx < RUSTFS_MAX_CTX) {
 		m->ctx = ctx;
@@ -1969,6 +2063,13 @@ static int __init rustfs_probe_init(void)
 
 	for (i = 0; i < RUSTFS_MAX_CTX; i++)
 		mutex_init(&rustfs_ctx_locks[i]);
+	rustfs_release_task = kthread_run(rustfs_release_thread, NULL,
+					  "rustfs-release");
+	if (IS_ERR(rustfs_release_task)) {
+		ret = PTR_ERR(rustfs_release_task);
+		rustfs_release_task = NULL;
+		return ret;
+	}
 	ret = register_filesystem(&rustfs_fs_type);
 	if (ret)
 		return ret;
@@ -1982,6 +2083,10 @@ static void __exit rustfs_probe_exit(void)
 	int i;
 
 	unregister_filesystem(&rustfs_fs_type);
+	if (rustfs_release_task) {
+		kthread_stop(rustfs_release_task);
+		rustfs_release_task = NULL;
+	}
 	rustfs_stats();
 	rustfs_exit();
 	rustfs_report_lock();

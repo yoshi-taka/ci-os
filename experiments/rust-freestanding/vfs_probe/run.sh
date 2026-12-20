@@ -417,6 +417,30 @@ fi
 [ "$(sha256sum "$CIMG" | cut -d' ' -f1)" = "$CKHASH" ] || fail "base image changed"
 [ "$(sha256sum "$CKBACK" | cut -d' ' -f1)" = "$CKBACKSUM" ] || fail "base backing changed"
 rm -rf "$CMNT"
+stamp "== lifecycle: deferred clear/release =="
+LP=/sys/module/rustfs_probe/parameters
+echo 1 > "$LP/rustfs_defer_release" || fail "lifecycle defer"
+echo 1000 > "$LP/rustfs_release_delay_ms" || fail "lifecycle delay"
+mkdir -p "$CMNT/l0" "$CMNT/l1"
+t0=$(date +%s%N)
+mount -t rustfs "$CKBACK" "$CMNT/l0" || fail "lifecycle mount0"
+t1=$(date +%s%N)
+umount "$CMNT/l0" || fail "lifecycle clear0"
+t2=$(date +%s%N)
+[ "$(cat "$LP/rustfs_release_pending")" -ge 1 ] || fail "lifecycle not pending"
+# A new workspace is usable while the old one is only logically cleared.
+mount -t rustfs "$CKBACK" "$CMNT/l1" || fail "lifecycle mount1"
+umount "$CMNT/l1" || fail "lifecycle clear1"
+[ "$(cat "$LP/rustfs_release_pending")" -ge 2 ] || fail "lifecycle pending growth"
+sleep 4
+[ "$(cat "$LP/rustfs_release_pending")" = 0 ] || fail "lifecycle release stuck"
+total=$(cat "$LP/rustfs_release_total_ns")
+echo "lifecycle allocate_ms=$(( (t1 - t0) / 1000000 )) clear_ms=$(( (t2 - t1) / 1000000 )) release_total_ns=$total"
+if compgen -G "$CKBACK.priv.*" > /dev/null; then
+	fail "lifecycle private backing left after release"
+fi
+echo 0 > "$LP/rustfs_defer_release"
+echo 0 > "$LP/rustfs_release_delay_ms"
 rmmod rustfs_probe || fail "checkpoint rmmod"
 rm -f "$CIMG" "$CKBACK"
 
