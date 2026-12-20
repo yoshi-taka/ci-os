@@ -100,11 +100,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh release view modules > /dev/null 2>&1 || \
-            gh release create modules --title "RustFS modules" \
-              --notes "Kernel-matched prebuilt modules for the workspace action." || true
           cd /tmp/modules
+          gh release view modules -R "$GITHUB_REPOSITORY" > /dev/null 2>&1 || \
+            gh release create modules -R "$GITHUB_REPOSITORY" --title "RustFS modules" \
+              --notes "Kernel-matched prebuilt modules for the workspace action." || true
           for f in *.ko; do
-            gh release upload modules "$f" "$f.sha256" "$f.attestation.jsonl" --clobber
+            gh release upload modules "$f" "$f.sha256" "$f.attestation.jsonl" \
+              -R "$GITHUB_REPOSITORY" --clobber
             echo "published $f"
           done

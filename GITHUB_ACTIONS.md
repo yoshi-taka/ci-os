@@ -45,15 +45,17 @@ source when no verified module is available:
    (headers, `rustc`, rustup target) is not touched.
 2. Automatic release fetch: when the action itself is from
    `yoshi-taka/ci-os`, it fetches
-   `rustfs_probe-<uname -r>-<arch>-r<rev>.ko` and its `.sha256` from the
-   `modules` release. A matching `.sha256` from the same release is treated as
-   consistency checking, not as authenticity: the downloaded module must also
-   pass `gh attestation verify --repo yoshi-taka/ci-os --signer-workflow
-   yoshi-taka/ci-os/.github/workflows/module-release.yml
-   --deny-self-hosted-runners`. That binds the file digest to the GitHub OIDC
-   identity of the `module-release` workflow. The same `vermagic`, module name
-   and FS revision checks apply. This path needs neither kernel headers nor
-   `rustc`.
+   `rustfs_probe-<uname -r>-<arch>-r<rev>.ko`, its `.sha256` and its
+   `.attestation.jsonl` from the `modules` release in parallel. A matching
+   `.sha256` from the same release is treated as consistency checking, not as
+   authenticity: the downloaded module must also pass
+   `gh attestation verify` offline with the bundle, the pinned Sigstore trusted
+   root shipped in the action, `--repo yoshi-taka/ci-os`,
+   `--signer-workflow yoshi-taka/ci-os/.github/workflows/module-release.yml`
+   and `--deny-self-hosted-runners`. That binds the file digest to the GitHub
+   OIDC identity of the `module-release` workflow. The same `vermagic`, module
+   name and FS revision checks apply. This path needs neither kernel headers
+   nor `rustc`.
 3. Source build: installs headers if needed, requires `rustc`, adds the
    bare-metal target, and runs `make`. This is the only path that needs the
    Rust toolchain and kernel headers.
