@@ -181,3 +181,14 @@ ripgrep の依存を `CARGO_HOME=/tmp/lr-cargo`（66.9 MB、3139 files）に取�
 - pnpm / Go の実キャッシュを lazy 経由で動かすこと。
 - SAS 10 分期限の再解決（現状は期限切れで EIO、full restore へは手動切替）。
 - アクセス順に基づく chunk 配置の再評価。
+
+### prefetch の効果（Cargo 実キャッシュ、target 削除後）
+
+| config | full build ms | lazy build ms | transferred | chunks | fetch ms |
+|---|---|---|---|---|---|
+| c=4, prefetch 0 | 11387 | 11915 | 6.38 MB | 31 | 1122 |
+| c=4, prefetch 4 | 11570 | 11999 | 12.69 MB | 46 | 1407 |
+| c=8, prefetch 8 | 9673 | 10894 | 17.55 MB | 54 | 9098 |
+
+有界 prefetch は転送量を 2–3 倍に増やし、wall time は改善しなかった。
+demand fetch + 並行 worker（prefetch 0）が現状の最良点である。
