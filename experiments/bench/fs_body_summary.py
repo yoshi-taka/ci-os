@@ -104,7 +104,7 @@ def summarize_micro(root, out):
 
     rows = parse_series(os.path.join(root, "micro", "sizes.csv"))
     res = []
-    for fs in ("ext4", "tmpfs", "rustfs"):
+    for fs in ("ext4", "tmpfs", "rustfs", "rustfs_old"):
         for sz in sorted({r["file_size"] for r in rows}):
             for op in ("create", "stat", "open", "read", "write", "rename",
                        "unlink"):
@@ -127,7 +127,7 @@ def summarize_micro(root, out):
 
     rows = parse_series(os.path.join(root, "micro", "conc.csv"))
     res = []
-    for fs in ("ext4", "tmpfs", "rustfs"):
+    for fs in ("ext4", "tmpfs", "rustfs", "rustfs_old"):
         for op in ("create", "stat", "open", "read", "write", "rename",
                    "unlink"):
             t1 = None
@@ -156,7 +156,7 @@ def summarize_micro(root, out):
 def summarize_read(root, out):
     rows = parse_series(os.path.join(root, "read", "results.csv"))
     res = []
-    for fs in ("ext4", "tmpfs", "rustfs"):
+    for fs in ("ext4", "tmpfs", "rustfs", "rustfs_old"):
         for label in sorted({r["label"] for r in rows}):
             g = [r for r in rows if r["fs"] == fs and r["label"] == label]
             if not g:
@@ -231,7 +231,7 @@ def summarize_perf(root, out):
 def summarize_scale(root, out):
     rows = parse_series(os.path.join(root, "scale", "results.csv"))
     res = []
-    for fs in ("ext4", "tmpfs", "rustfs"):
+    for fs in ("ext4", "tmpfs", "rustfs", "rustfs_old"):
         for n in sorted({round(r["files_per_thread"]) for r in rows}):
             g_n = [r for r in rows if r["fs"] == fs and
                    round(r["files_per_thread"]) == n]
@@ -266,7 +266,7 @@ def summarize_scale(root, out):
 def summarize_memory(root, out):
     runs = parse_csv(os.path.join(root, "memory", "runs.csv"))
     res = []
-    for fs in ("ext4", "tmpfs", "rustfs"):
+    for fs in ("ext4", "tmpfs", "rustfs", "rustfs_old"):
         for lim in sorted({r["limit"] for r in runs}):
             g = [r for r in runs if r["fs"] == fs and r["limit"] == lim]
             if not g:
@@ -295,7 +295,7 @@ def summarize_memory(root, out):
                "user_s_median", "sys_s_median", "peak_kb_median", "fail_rc"])
     rows = parse_series(os.path.join(root, "memory", "bench.csv"))
     res = []
-    for fs in ("ext4", "tmpfs", "rustfs"):
+    for fs in ("ext4", "tmpfs", "rustfs", "rustfs_old"):
         for lim in sorted({r["limit"] for r in rows}):
             for op in ("create", "stat", "open", "read", "rename", "unlink"):
                 g = [r for r in rows if r["fs"] == fs and r["limit"] == lim
@@ -409,7 +409,7 @@ def summarize_memory_breakdown(root, out):
 def summarize_disk(root, out):
     rows = parse_csv(os.path.join(root, "disk", "results.csv"))
     res = []
-    for fs in ("ext4", "tmpfs", "rustfs"):
+    for fs in ("ext4", "tmpfs", "rustfs", "rustfs_old"):
         for pat in ("small64", "small4k", "large64m"):
             g = [r for r in rows if r["fs"] == fs and r["pattern"] == pat]
             if not g:
@@ -419,7 +419,7 @@ def summarize_disk(root, out):
             logical = m("logical_bytes")
             img_delta = m("img_create") - m("img_before")
             write_bytes = m("disk_write_create")
-            fs_alloc = img_delta if fs == "rustfs" else m("used_create")
+            fs_alloc = img_delta if fs.startswith("rustfs") else m("used_create")
             res.append({
                 "fs": fs, "pattern": pat, "n": int(m("n")), "size": int(m("size")),
                 "logical_bytes": int(logical),
@@ -570,7 +570,7 @@ def summarize_pnpmprobe(root, out):
     runs = parse_csv(os.path.join(root, "pnpmprobe", "runs.csv"))
     if runs:
         res = []
-        for fs in ("ext4", "tmpfs", "rustfs"):
+        for fs in ("ext4", "tmpfs", "rustfs", "rustfs_old"):
             for run in ("clean", "strace"):
                 g = [r for r in runs if r["fs"] == fs and r["run"] == run]
                 if not g:

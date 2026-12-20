@@ -11,6 +11,7 @@ SELF="$HERE/$(basename "$0")"
 SUITE=${1:-}
 OUT_ARG=${2:-}
 KO=${RUSTFS_KO:-$ROOT/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko}
+KO_OLD=${RUSTFS_KO_OLD:-}
 BENCH=${BENCH:-$HERE/fs_body_bench}
 PAR=${PAR:-$HERE/fs_body_par}
 MMAP=${MMAP:-$HERE/fs_body_mmap}
@@ -36,7 +37,7 @@ log() { echo "[$(date -u +%H:%M:%S)] $*"; }
 
 is_rustfs_fs() {
 	case "$1" in
-	rustfs|single|multi2|multi4|multi8|multi16|cpu4|mem|memvfs|mmapdirect|mmapdirect4) return 0 ;;
+	rustfs|rustfs_old|single|multi2|multi4|multi8|multi16|cpu4|mem|memvfs|mmapdirect|mmapdirect4) return 0 ;;
 	*) return 1 ;;
 	esac
 }
@@ -79,9 +80,12 @@ mount_fs() { # fs label [ext4_min_inodes]
 	tmpfs)
 		mount -t tmpfs -o size="$TMPFS_SIZE" tmpfs "$MNT" || return 1
 		;;
-	rustfs)
+	rustfs|rustfs_old)
 		# Normal writer mount: rustfs_mem_blocks=0, no rustfs_checkpoint=.
-		insmod "$KO" rustfs_mem_blocks=0 || return 1
+		local mod="$KO"
+		[ "$fs" = rustfs_old ] && mod="$KO_OLD"
+		[ -n "$mod" ] || return 1
+		insmod "$mod" rustfs_mem_blocks=0 || return 1
 		CUR_IMG="$WORK/rustfs-$label.img"
 		if [ -z "${RUSTFS_MOUNT_SOURCE:-}" ]; then
 			truncate -s "${IMG_MB}M" "$CUR_IMG" || return 1

@@ -483,7 +483,92 @@ jobs:
           retention-days: 30
           if-no-files-found: warn
 
+  final:
+    if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe engine arm64-pmu par mmap backend pnpm-ab final', 'final')
+    name: fs-body-final
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      WORK: /tmp/fs-body-work-final
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: build current and old RustFS and benches
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential python3 time git ripgrep zstd util-linux strace
+          sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
+          sudo env "PATH=$PATH" npm install -g pnpm
+          make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
+          OLD="$RUNNER_TEMP/rustfs-old"
+          git worktree add --detach "$OLD" "${{ inputs.old_ref || 'f24fded' }}"
+          make -j"$(nproc)" -C "$OLD/experiments/rust-freestanding/vfs_probe"
+          cp "$OLD/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" "$RUNNER_TEMP/rustfs_old.ko"
+          for b in fs_body_bench fs_body_par fs_body_mmap; do
+            cc -O2 -pthread -Wall -Wextra -o "experiments/bench/$b" "experiments/bench/$b.c"
+          done
+          RUSTFLAGS='--cfg kernel_build' cargo build --release \
+            --manifest-path experiments/rust-fs/Cargo.toml \
+            -p kfs-engine-kernel --example ns_engine
+      - name: run final same-runner FS-body suites (old/new RustFS, ext4, tmpfs)
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            "RUSTFS_KO_OLD=$RUNNER_TEMP/rustfs_old.ko" \
+            "FS_LIST=rustfs_old rustfs ext4 tmpfs" \
+            "BACKEND_CFGS=single multi4 mmapdirect memvfs direct ext4 tmpfs" \
+            "BACKEND_MMAP_READ_MEM=1" \
+            "SCALE_REPS=1" \
+            "MEM_REPS=1" \
+            SEED="${{ inputs.seed || '1' }}" \
+            REPS="${{ inputs.reps || '2' }}" \
+            WORKLOAD_REPS="${{ inputs.workload_reps || '2' }}" \
+            WORKLOAD_MMAP_STATS="1" \
+            BACKEND_REPS="1" \
+            bash -c '
+              set -uo pipefail
+              mkdir -p fs-body-final
+              for suite in micro read scale memory disk workloads mmap backend; do
+                echo "=== final suite $suite $(date -u) ==="
+                bash experiments/bench/fs_body_eval.sh "$suite" fs-body-final || \
+                  echo "$suite failed" >> fs-body-final/errors.log
+              done
+            '
+          sudo chown -R "$(id -u):$(id -g)" fs-body-final || true
+      - name: run Core Engine standalone bench (x86_64)
+        run: |
+          mkdir -p fs-body-final/engine
+          BIN=experiments/rust-fs/target/release/examples/ns_engine
+          for wk in npm pnpm cargo; do
+            for lay in fixed16 packed; do
+              for mode in build lookup readdir rename unlink churn; do
+                ops=2000000
+                [ "$mode" = churn ] && ops=100000
+                timeout 120 "$BIN" "$lay" "$mode" "$wk" 200000 "$ops" \
+                  results/fs-body/workloads-names.csv \
+                  > "fs-body-final/engine/out-${wk}-${lay}-${mode}.txt" 2>&1 || true
+              done
+            done
+          done
+      - name: kernel log
+        if: always()
+        run: sudo sh -c 'mkdir -p fs-body-final && dmesg > fs-body-final/dmesg-runner.txt' || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fs-body-final
+          path: fs-body-final/
+          retention-days: 30
+          if-no-files-found: warn
+
   engine:
+
     if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe engine arm64-pmu par mmap backend pnpm-ab', 'engine')
     name: fs-body-engine
     runs-on: ubuntu-24.04
