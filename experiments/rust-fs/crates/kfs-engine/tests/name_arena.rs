@@ -76,6 +76,27 @@ fn bulk_name_operations_and_hash_match() {
 }
 
 #[test]
+fn hash_avalanches_short_shared_prefix_names() {
+    // Sequential same-prefix directory names must spread across buckets.
+    let mut buckets = std::collections::HashSet::new();
+    let cap = 64usize;
+    for d in 0..32u32 {
+        let name = format!("d{d:05}");
+        let at = (hash_bytes(name.as_bytes()) as usize) & (cap - 1);
+        buckets.insert(at);
+    }
+    assert!(
+        buckets.len() >= 20,
+        "short shared-prefix names clustered into {} buckets",
+        buckets.len()
+    );
+    // Longer names with a shared 8-byte prefix also mix into low bits.
+    let a = hash_bytes(b"package-alpha-0001");
+    let b = hash_bytes(b"package-alpha-0002");
+    assert_ne!(a & 0xff, b & 0xff);
+}
+
+#[test]
 fn cmp_orders_names() {
     let mut a = NameArena::new(Vec::new());
     let r = a.alloc(b"abc").unwrap();

@@ -15,8 +15,11 @@ use crate::{Error, Result};
 pub const NIL: u32 = u32::MAX;
 
 /// Shared word-at-a-time hash for names. Processing 8-byte chunks cuts
-/// instructions and serial-multiply dependency versus byte-at-a-time FNV
-/// while keeping the same probe distribution on the CI name sets.
+/// instructions and serial-multiply dependency versus byte-at-a-time FNV.
+/// The final avalanche mixes high bits into the low bits used for table
+/// indexing; without it short names sharing their first bytes (e.g.
+/// `d00000`..`d03124`) all map to the same bucket and linear probing turns
+/// directory inserts quadratic.
 #[inline]
 pub fn hash_bytes(name: &[u8]) -> u64 {
     const K: u64 = 0x517c_c1b7_2722_0a95;
@@ -34,7 +37,12 @@ pub fn hash_bytes(name: &[u8]) -> u64 {
         b[..rem.len()].copy_from_slice(rem);
         h = (h ^ u64::from_le_bytes(b)).wrapping_mul(K);
     }
-    h
+    // MurmurHash3 fmix64 finalizer (two multiplies, short dependency chain).
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+    h ^ (h >> 33)
 }
 /// Size classes: 8, 16, 24, ..., 256 bytes (32 classes for names <= 255 B).
 const NCLASS: usize = 32;
