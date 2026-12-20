@@ -135,3 +135,49 @@ full wall は payload がすでにローカルにある場合。ネットワー�
   メモリを full restore と比較する。
 - 全量アクセス時に既存方式へ退行がないこと。
 - 実際の GitHub Actions cache（Azure Blob）の SAS URL を使った範囲取得。
+
+## 6. 並行取得・Range 結合・実 Cargo キャッシュ（2026-12-20）
+
+lazyfs を worker pool に変更した。chunk 状態は Missing/Fetching/Ready/Failed で、
+read は状態を確認して condvar で待つ。worker はネットワーク取得中に global
+mutex を持たない。同一 chunk の要求は状態機械で集約され、異なる chunk は
+独立した worker が並行処理する。in-flight は
+`min(LAZY_CONCURRENCY, LAZY_MEM_MIB / ((1 + merge) * chunk))` に制限し、
+取得済みデータはディスクの chunk cache に置く。
+
+10k files、1 MiB chunk、10% seq の単発 sweep（runner 間の分散が大きい）:
+
+| concurrency | chunks | transferred | fetch ms |
+|---|---|---|---|
+| 1 | 14 | 14.68 MB | 1960 |
+| 2 | 13 | 13.63 MB | 305 |
+| 8 | 14 | 14.68 MB | 1274 |
+| 16 | 13 | 13.63 MB | 2775 |
+| 4 + merge 2 | 13 | 13.63 MB | 520 |
+| 4 + merge 4 | 14 | 14.68 MB | 677 |
+
+1 run ずつで Azure の往復遅延の分散が支配的。並行度の優劣はこのデータでは
+決められない。merge は転送をほぼ増やさず request 数を約半分にできるが、
+同じく複数回の測定が必要。
+
+### 実 Cargo キャッシュ
+
+ripgrep の依存を `CARGO_HOME=/tmp/lr-cargo`（66.9 MB、3139 files）に取得し、
+その tree を RustFS checkpoint にして、`cargo build --offline` を
+`CARGO_HOME=<clone>` で実行した。target は毎回消す。
+
+| mode | build wall | 転送量 | chunk 数 | fetch 合計 | rg の SHA-256 |
+|---|---|---|---|---|---|
+| full restore | 11387 ms | payload はローカル | - | - | 107fc044… |
+| lazy restore | 11915 ms | 6.38 MB | 31 | 1122 ms | 107fc044…（一致） |
+
+67 MB の payload のうち 6.4 MB（9.5%）だけを Azure Blob から取得し、
+生成物は full restore と同一だった。build 時間の差は +4.6% で、これは
+コンパイル時間に比べて lazy の取得が小さいためである。転送量では 10×
+以上の差だが、CI 全体の時間ではまだ「勝ち」とは言えない。
+
+### 未完了
+
+- pnpm / Go の実キャッシュを lazy 経由で動かすこと。
+- SAS 10 分期限の再解決（現状は期限切れで EIO、full restore へは手動切替）。
+- アクセス順に基づく chunk 配置の再評価。
