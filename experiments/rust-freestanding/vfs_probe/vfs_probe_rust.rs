@@ -1234,6 +1234,51 @@ pub extern "C" fn rustfs_file_hist(ctx: u32, counts: *mut u64, n: u32) -> i64 {
     total
 }
 
+/// Backing-file data range of one file for range-scoped fsync. Returns
+/// -EOPNOTSUPP for the legacy LRU store (its backing blocks are not extents).
+#[no_mangle]
+pub extern "C" fn rustfs_file_fsync_range(
+    ctx: u32,
+    h: u32,
+    out_off: *mut u64,
+    out_len: *mut u64,
+) -> i64 {
+    let _g = Guard::new(ctx);
+    if out_off.is_null() || out_len.is_null() {
+        return -22;
+    }
+    if store_of(ctx).is_some() {
+        return -95;
+    }
+    let Some(files) = files_of(ctx) else { return -5 };
+    let Some(fd) = files.get(h as usize) else { return -5 };
+    let clone = clone_of(ctx);
+    let mut lo = u64::MAX;
+    let mut hi = 0u64;
+    for e in fd.map.extents_ctx(&ctx) {
+        if e.len == 0 || (clone && e.doff < BASE_LIMIT) {
+            continue;
+        }
+        if e.doff < lo {
+            lo = e.doff;
+        }
+        let end = e.doff.saturating_add(e.len);
+        if end > hi {
+            hi = end;
+        }
+    }
+    unsafe {
+        if hi <= lo {
+            *out_off = 0;
+            *out_len = 0;
+        } else {
+            *out_off = lo;
+            *out_len = hi - lo;
+        }
+    }
+    0
+}
+
 // ---------------- checkpoint image ----------------
 
 const CK_MAGIC: u64 = 0x3147_4d49_5346_5252; // "RRFSIMG1"

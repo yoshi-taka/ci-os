@@ -314,6 +314,7 @@ jobs:
         if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend pnpm-ab', 'workloads')
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            "WORKLOAD_MMAP_STATS=${{ inputs.workload_mmap_stats || '0' }}" \
             SEED="${{ inputs.seed || '1' }}" \
             WORKLOAD_REPS="${{ inputs.workload_reps || '3' }}" \
             bash experiments/bench/fs_body_eval.sh workloads fs-body-workloads

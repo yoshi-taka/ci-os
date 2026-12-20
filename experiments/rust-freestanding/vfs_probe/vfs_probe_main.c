@@ -68,6 +68,7 @@ extern s64 rustfs_write_prepare(u32 ctx, u32 h, u64 pos, u64 len,
 				u64 *doffs, u64 *lens, u8 *is_new, u32 max,
 				u32 *count);
 extern s64 rustfs_write_commit(u32 ctx, u32 h, u64 pos, u64 doff, u64 len);
+extern s64 rustfs_file_fsync_range(u32 ctx, u32 h, u64 *off, u64 *len);
 extern void rustfs_truncate_file(u32 ctx, u32 h, u64 size);
 
 extern u64 rustfs_ns_root(u32 ctx);
@@ -1425,6 +1426,32 @@ static void rustfs_be_evict_range(struct rustfs_mount *m, u64 doff, size_t len)
 	}
 }
 
+static int rustfs_be_fsync_range(struct rustfs_mount *m, bool priv, u64 off,
+				  size_t len, int datasync)
+{
+	struct rustfs_backend *be = m ? m->be : NULL;
+	int err = 0;
+
+	if (!be || be->kind == RUSTFS_BE_MEM)
+		return 0;
+	while (len) {
+		struct rustfs_be_dest d;
+		size_t l;
+		int r;
+
+		if (rustfs_be_resolve(m, priv, off, &d))
+			return err ? err : -EIO;
+		l = min_t(size_t, len, d.contig);
+		r = vfs_fsync_range(d.f, d.off, d.off + (loff_t)l - 1,
+				    datasync);
+		if (r && !err)
+			err = r;
+		off += l;
+		len -= l;
+	}
+	return err;
+}
+
 static int rustfs_be_fsync(struct rustfs_mount *m)
 {
 	struct rustfs_backend *be = m ? m->be : NULL;
@@ -2054,6 +2081,25 @@ static int rustfs_fsync(struct file *file, loff_t start, loff_t end, int datasyn
 		return err;
 	if (!m)
 		return 0;
+	if (m->be && m->be->kind != RUSTFS_BE_MEM &&
+	    rustfs_has_handle(file_inode(file))) {
+		u64 off = 0, len = 0;
+		s64 r = rustfs_file_fsync_range(rustfs_ctx(sb),
+					       rustfs_handle(file_inode(file)),
+					       &off, &len);
+
+		if (r == 0) {
+			bool priv = off >= RUSTFS_BASE_LIMIT;
+
+			if (!len)
+				return 0;
+			return rustfs_be_fsync_range(m, priv,
+						     priv ? off - RUSTFS_BASE_LIMIT : off,
+						     (size_t)len, datasync);
+		}
+		if (r != -95)
+			return (int)r;
+	}
 	return rustfs_be_fsync(m);
 }
 
