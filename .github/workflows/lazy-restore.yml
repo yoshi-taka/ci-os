@@ -17,6 +17,15 @@ on:
       chunk_bytes:
         description: "lazy chunk size (64K..16M)"
         default: "1048576"
+      concurrency:
+        description: "parallel chunk fetches"
+        default: "4"
+      merge:
+        description: "max chunks per HTTP request (0 = one per chunk)"
+        default: "0"
+      mem_mib:
+        description: "in-flight memory budget in MiB"
+        default: "256"
 
 permissions:
   contents: read
@@ -87,6 +96,9 @@ jobs:
             PATTERN="${{ github.event.inputs.pattern || 'seq' }}" \
             PREFETCH="${{ github.event.inputs.prefetch || '0' }}" \
             CHUNK_BYTES="${{ github.event.inputs.chunk_bytes || '1048576' }}" \
+            LAZY_CONCURRENCY="${{ github.event.inputs.concurrency || 4 }}" \
+            LAZY_MERGE="${{ github.event.inputs.merge || 0 }}" \
+            LAZY_MEM_MIB="${{ github.event.inputs.mem_mib || 256 }}" \
             LAZY_URL_FILE=/tmp/lazy-restore/url.txt \
             INDEX_FILE=/tmp/lazy-restore/index.txt \
             RUSTFS_KO="$PWD/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" \

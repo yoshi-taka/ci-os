@@ -2,23 +2,25 @@
 //!
 //! Serves one read-only file via FUSE from a local sparse cache. The remote
 //! blob is a concatenation of independent zstd frames; the index gives each
-//! chunk's compressed offset/length and SHA-256. A missing chunk is fetched
-//! with one HTTP Range request over a persistent connection, decompressed on
-//! its own, verified, and only then served. Failures become EIO, never zeros.
+//! chunk's compressed offset/length and SHA-256. Missing chunks are fetched by
+//! a worker pool over persistent HTTP connections, decompressed per frame,
+//! verified, and only then served. Failures become EIO, never zeros.
 //!
 //! Usage: lazyfs <mnt> <url> <index> <cache> <stats>
-//! Env: LAZY_PREFETCH (bounded chunks after a miss)
+//! Env: LAZY_CONCURRENCY (default 4), LAZY_PREFETCH, LAZY_MERGE (max chunks per
+//!      request, 0 = one request per chunk), LAZY_MEM_MIB (in-flight budget)
 
 use fuser::{
     FileAttr, FileType, Filesystem, MountOption, ReplyAttr, ReplyData, ReplyDirectory, ReplyEmpty,
     ReplyEntry, ReplyOpen, ReplyStatfs, Request,
 };
 use sha2::{Digest, Sha256};
+use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::FileExt;
-use std::sync::Mutex;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 const TTL: Duration = Duration::from_secs(1);
@@ -32,24 +34,41 @@ struct Chunk {
     hash: String,
 }
 
-struct State {
+#[derive(Clone, Copy, PartialEq)]
+enum St {
+    Missing,
+    Fetching,
+    Ready,
+    Failed,
+}
+
+struct Inner {
+    states: Vec<St>,
+    queue: VecDeque<usize>,
+    inflight: usize,
+    fetched_u: u64,
+    fetched_c: u64,
+    requests: u64,
+    shutdown: bool,
+}
+
+struct Shared {
+    inner: Mutex<Inner>,
+    cond: Condvar,
     size: u64,
     chunk: u64,
     chunks: Vec<Chunk>,
-    present: Vec<bool>,
-    failed: Vec<bool>,
     cache: File,
     present_file: File,
-    stats: File,
+    stats: Mutex<File>,
     agent: ureq::Agent,
     url: String,
     prefetch: usize,
-    fetched_u: u64,
-    fetched_c: u64,
+    merge: usize,
 }
 
 struct LazyFs {
-    st: Mutex<State>,
+    sh: Arc<Shared>,
 }
 
 fn attr(ino: u64, kind: FileType, size: u64) -> FileAttr {
@@ -77,7 +96,14 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-impl State {
+fn env_usize(name: &str, default: usize) -> usize {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
+}
+
+impl Shared {
     fn load(url: &str, index: &str, cache: &str, stats: &str) -> std::io::Result<Self> {
         let mut size: u64 = 0;
         let mut chunk: u64 = 0;
@@ -124,11 +150,13 @@ impl State {
         if pfile.metadata()?.len() < n as u64 {
             pfile.set_len(n as u64)?;
         }
-        let mut present = vec![false; n];
+        let mut states = vec![St::Missing; n];
         let mut pb = vec![0u8; n];
         pfile.read_exact_at(&mut pb, 0).ok();
         for (i, b) in pb.iter().enumerate() {
-            present[i] = *b == b'1';
+            if *b == b'1' {
+                states[i] = St::Ready;
+            }
         }
         let stats_file = OpenOptions::new().create(true).append(true).open(stats)?;
         let agent = ureq::AgentBuilder::new()
@@ -136,146 +164,210 @@ impl State {
             .timeout_read(Duration::from_secs(60))
             .build();
         Ok(Self {
+            inner: Mutex::new(Inner {
+                states,
+                queue: VecDeque::new(),
+                inflight: 0,
+                fetched_u: 0,
+                fetched_c: 0,
+                requests: 0,
+                shutdown: false,
+            }),
+            cond: Condvar::new(),
             size,
             chunk,
             chunks,
-            present,
-            failed: vec![false; n],
             cache: cache_file,
             present_file: pfile,
-            stats: stats_file,
+            stats: Mutex::new(stats_file),
             agent,
             url: url.to_string(),
-            prefetch: std::env::var("LAZY_PREFETCH")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(0),
-            fetched_u: 0,
-            fetched_c: 0,
+            prefetch: env_usize("LAZY_PREFETCH", 0),
+            merge: env_usize("LAZY_MERGE", 0),
         })
     }
+}
 
-    fn fetch_comp(&self, range: &str, c_len: u64, c_off: u64) -> Result<Vec<u8>, &'static str> {
-        let mut attempt = 0;
-        loop {
-            attempt += 1;
-            let r = self.agent.get(&self.url).set("Range", range).call();
-            match r {
-                Ok(r) => {
-                    if r.status() != 206 && c_off != 0 && r.status() != 200 {
-                        return Err("status");
-                    }
-                    let mut comp = Vec::new();
-                    if r.into_reader()
-                        .take(c_len + 1)
-                        .read_to_end(&mut comp)
-                        .is_err()
-                        || comp.len() as u64 != c_len
-                    {
-                        return Err("short");
-                    }
-                    return Ok(comp);
+/// One HTTP range request (with retries) for a run of chunks. Returns the
+/// compressed bytes for the whole run.
+fn fetch_range(sh: &Shared, first: usize, last: usize) -> Result<Vec<u8>, &'static str> {
+    let base = sh.chunks[first].c_off;
+    let end = sh.chunks[last].c_off + sh.chunks[last].c_len;
+    let range = format!("bytes={}-{}", base, end - 1);
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        match sh.agent.get(&sh.url).set("Range", &range).call() {
+            Ok(r) => {
+                if r.status() != 206 && base != 0 {
+                    return Err("status");
                 }
-                Err(_) if attempt < 3 => {
-                    std::thread::sleep(Duration::from_millis(200 * attempt));
+                let mut data = Vec::new();
+                if r.into_reader()
+                    .take(end - base + 1)
+                    .read_to_end(&mut data)
+                    .is_err()
+                    || data.len() as u64 != end - base
+                {
+                    return Err("short");
                 }
-                Err(_) => return Err("http"),
+                return Ok(data);
             }
+            Err(_) if attempt < 3 => {
+                std::thread::sleep(Duration::from_millis(200 * attempt as u64));
+            }
+            Err(_) => return Err("http"),
         }
     }
+}
 
-    fn fetch(&mut self, c: usize) -> Result<(), ()> {
-        let (u_len, c_off, c_len, hash) = {
-            let ch = &self.chunks[c];
-            (ch.u_len, ch.c_off, ch.c_len, ch.hash.clone())
+/// Fetch one chunk or a merged run, verify every frame, write to the cache.
+fn fetch_group(sh: &Shared, group: &[usize]) -> Vec<bool> {
+    let t0 = Instant::now();
+    let first = group[0];
+    let last = *group.last().unwrap();
+    let base = sh.chunks[first].c_off;
+    let mut ok = vec![false; group.len()];
+    let comp = match fetch_range(sh, first, last) {
+        Ok(c) => c,
+        Err(_) => return ok,
+    };
+    for (k, &c) in group.iter().enumerate() {
+        let ch = &sh.chunks[c];
+        let s = (ch.c_off - base) as usize;
+        let e = s + ch.c_len as usize;
+        let frame = match comp.get(s..e) {
+            Some(f) => f,
+            None => continue,
         };
-        let t0 = Instant::now();
-        let range = format!("bytes={}-{}", c_off, c_off + c_len - 1);
-        let comp = match self.fetch_comp(&range, c_len, c_off) {
-            Ok(comp) => comp,
-            Err(why) => {
-                self.fail(c, why, t0);
-                return Err(());
-            }
-        };
-        let mut dec = match ruzstd::StreamingDecoder::new(comp.as_slice()) {
+        let mut dec = match ruzstd::StreamingDecoder::new(frame) {
             Ok(d) => d,
-            Err(_) => {
-                self.fail(c, "zstd", t0);
-                return Err(());
-            }
+            Err(_) => continue,
         };
-        let mut data = Vec::with_capacity(u_len as usize);
-        if dec.read_to_end(&mut data).is_err() || data.len() as u64 != u_len {
-            self.fail(c, "decode", t0);
-            return Err(());
+        let mut data = Vec::with_capacity(ch.u_len as usize);
+        if dec.read_to_end(&mut data).is_err() || data.len() as u64 != ch.u_len {
+            continue;
         }
         let d = Sha256::digest(&data);
-        if hex(d.as_slice()) != hash {
-            self.fail(c, "hash", t0);
-            return Err(());
+        if hex(d.as_slice()) != ch.hash {
+            continue;
         }
-        if self.cache.write_all_at(&data, c as u64 * self.chunk).is_err() {
-            self.fail(c, "cache", t0);
-            return Err(());
+        if sh.cache.write_all_at(&data, c as u64 * sh.chunk).is_err() {
+            continue;
         }
-        self.present[c] = true;
-        self.fetched_u += u_len;
-        self.fetched_c += c_len;
-        let _ = self.present_file.write_all_at(b"1", c as u64);
+        let _ = sh.present_file.write_all_at(b"1", c as u64);
+        ok[k] = true;
+    }
+    let ms = t0.elapsed().as_millis();
+    let mut g = sh.inner.lock().unwrap();
+    let mut c_bytes = 0;
+    let mut u_bytes = 0;
+    for (k, &c) in group.iter().enumerate() {
+        if ok[k] {
+            c_bytes += sh.chunks[c].c_len;
+            u_bytes += sh.chunks[c].u_len;
+        }
+    }
+    g.fetched_c += c_bytes;
+    g.fetched_u += u_bytes;
+    g.requests += 1;
+    if let Ok(mut st) = sh.stats.lock() {
         let _ = writeln!(
-            self.stats,
-            "fetch {c} {u_len} {c_len} {} {} {}",
-            t0.elapsed().as_millis(),
-            self.fetched_u,
-            self.fetched_c
+            st,
+            "fetch {} {} {} {} {} {} {}",
+            first,
+            group.len(),
+            u_bytes,
+            c_bytes,
+            ms,
+            g.fetched_u,
+            g.fetched_c
         );
-        Ok(())
     }
+    drop(g);
+    ok
+}
 
-    fn fail(&mut self, c: usize, why: &str, t0: Instant) {
-        self.failed[c] = true;
-        let _ = writeln!(self.stats, "fetch-fail {c} {why} {}", t0.elapsed().as_millis());
-    }
-
-    fn ensure(&mut self, c: usize) -> Result<(), ()> {
-        if c >= self.chunks.len() {
-            return Err(());
-        }
-        if self.present[c] {
-            return Ok(());
-        }
-        if self.failed[c] {
-            return Err(());
-        }
-        // The state mutex serializes callers: a concurrent request for the
-        // same chunk waits here and then sees present/failed.
-        self.fetch(c)?;
-        for k in 1..=self.prefetch {
-            let p = c + k;
-            if p < self.chunks.len() && !self.present[p] && !self.failed[p] {
-                let _ = self.fetch(p);
+fn worker(sh: Arc<Shared>) {
+    loop {
+        let group = {
+            let mut g = sh.inner.lock().unwrap();
+            loop {
+                if g.shutdown {
+                    return;
+                }
+                if let Some(c) = g.queue.pop_front() {
+                    break c;
+                }
+                g = sh.cond.wait(g).unwrap();
             }
+            let mut group = vec![c];
+            if sh.merge > 1 {
+                while group.len() < sh.merge {
+                    let next = *group.last().unwrap() + 1;
+                    if g.queue.front() == Some(&next) {
+                        g.queue.pop_front();
+                        group.push(next);
+                    } else {
+                        break;
+                    }
+                }
+            }
+            g.inflight += group.len();
+            group
+        };
+        let ok = fetch_group(&sh, &group);
+        let mut g = sh.inner.lock().unwrap();
+        for (k, &c) in group.iter().enumerate() {
+            g.states[c] = if ok[k] { St::Ready } else { St::Failed };
         }
-        Ok(())
+        g.inflight -= group.len();
+        sh.cond.notify_all();
+    }
+}
+
+fn need(sh: &Shared, c: usize) -> bool {
+    let mut g = sh.inner.lock().unwrap();
+    loop {
+        match g.states[c] {
+            St::Ready => return true,
+            St::Failed => return false,
+            St::Missing => {
+                g.states[c] = St::Fetching;
+                g.queue.push_back(c);
+                // Bounded prefetch: never queue far ahead of what is needed.
+                for k in 1..=sh.prefetch {
+                    let p = c + k;
+                    if p < g.states.len() && g.states[p] == St::Missing && g.queue.len() < 64 {
+                        g.states[p] = St::Fetching;
+                        g.queue.push_back(p);
+                    }
+                }
+                sh.cond.notify_all();
+            }
+            St::Fetching => {}
+        }
+        g = sh.cond.wait(g).unwrap();
     }
 }
 
 impl Filesystem for LazyFs {
     fn lookup(&mut self, _req: &Request, parent: u64, name: &OsStr, reply: ReplyEntry) {
         if parent == ROOT && name == OsStr::new("backing") {
-            let st = self.st.lock().unwrap();
-            reply.entry(&TTL, &attr(FILE, FileType::RegularFile, st.size), 0);
+            reply.entry(
+                &TTL,
+                &attr(FILE, FileType::RegularFile, self.sh.size),
+                0,
+            );
         } else {
             reply.error(libc::ENOENT);
         }
     }
 
     fn getattr(&mut self, _req: &Request, ino: u64, reply: ReplyAttr) {
-        let st = self.st.lock().unwrap();
         match ino {
             ROOT => reply.attr(&TTL, &attr(ROOT, FileType::Directory, 0)),
-            FILE => reply.attr(&TTL, &attr(FILE, FileType::RegularFile, st.size)),
+            FILE => reply.attr(&TTL, &attr(FILE, FileType::RegularFile, self.sh.size)),
             _ => reply.error(libc::ENOENT),
         }
     }
@@ -305,23 +397,22 @@ impl Filesystem for LazyFs {
             reply.error(libc::ENOENT);
             return;
         }
-        let mut st = self.st.lock().unwrap();
         let off = offset as u64;
-        if off >= st.size {
+        if off >= self.sh.size {
             reply.data(&[]);
             return;
         }
-        let len = (st.size - off).min(size as u64);
-        let first = (off / st.chunk) as usize;
-        let last = ((off + len - 1) / st.chunk) as usize;
+        let len = (self.sh.size - off).min(size as u64);
+        let first = (off / self.sh.chunk) as usize;
+        let last = ((off + len - 1) / self.sh.chunk) as usize;
         for c in first..=last {
-            if st.ensure(c).is_err() {
+            if !need(&self.sh, c) {
                 reply.error(libc::EIO);
                 return;
             }
         }
         let mut buf = vec![0u8; len as usize];
-        if st.cache.read_exact_at(&mut buf, off).is_err() {
+        if self.sh.cache.read_exact_at(&mut buf, off).is_err() {
             reply.error(libc::EIO);
             return;
         }
@@ -372,11 +463,25 @@ fn main() {
         eprintln!("usage: lazyfs <mnt> <url> <index> <cache> <stats>");
         std::process::exit(2);
     }
-    let st = State::load(&a[2], &a[3], &a[4], &a[5]).unwrap_or_else(|e| {
+    let sh = Arc::new(Shared::load(&a[2], &a[3], &a[4], &a[5]).unwrap_or_else(|e| {
         eprintln!("lazyfs: {e}");
         std::process::exit(1);
-    });
-    let fs = LazyFs { st: Mutex::new(st) };
+    }));
+    // Explicit in-flight budget: each worker may hold one compressed frame
+    // plus one uncompressed chunk.
+    let mem_mib = env_usize("LAZY_MEM_MIB", 256) as u64;
+    let per_worker = (1 + sh.merge.max(1) as u64) * sh.chunk.max(1);
+    let by_mem = (mem_mib * 1024 * 1024 / per_worker).max(1) as usize;
+    let workers = env_usize("LAZY_CONCURRENCY", 4).min(by_mem).max(1);
+    eprintln!(
+        "lazyfs: workers={workers} chunk={} prefetch={} merge={}",
+        sh.chunk, sh.prefetch, sh.merge
+    );
+    for _ in 0..workers {
+        let s = sh.clone();
+        std::thread::spawn(move || worker(s));
+    }
+    let fs = LazyFs { sh };
     let opts = [
         MountOption::FSName("lazyfs".into()),
         MountOption::DefaultPermissions,
