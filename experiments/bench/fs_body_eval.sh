@@ -1026,6 +1026,7 @@ backend_mem_cell_exec() { # cfg label rd
 	timeout 120 "$MMAP" -d "$MNT/mm" --op prepare -n 16 -s 4194304 >/dev/null 2>&1
 	timeout 120 "$MMAP" -d "$MNT/mm" --op write -n 16 -s 4194304 >/dev/null 2>&1
 	local rc=$?
+	sleep 0.35
 	cleanup_fs
 	trap - EXIT
 	return $rc
@@ -1055,13 +1056,17 @@ suite_backend() {
 				echo "backend mount failed $cfg r$rep" >> "$OUT/errors.log"
 				continue
 			fi
+			local extra=""
+			case "$cfg" in
+			single|multi4|cpu4|mem|block)
+				if [ -w "$LP/rustfs_stats_enable" ]; then
+					echo 1 > "$LP/rustfs_stats_enable"
+				fi
+				extra="--stats" ;;
+			esac
 			append_bench "$OUT/backend/ops.csv" backend "$cfg" "$rep" "ops-4k-1k" 300 -- \
 				-d "$MNT/ops" -n 1000 -t 1 -s 4096 --dirs 16 \
 				--ops create,stat,open,read,write,readdir,rename,unlink
-			local extra=""
-			case "$cfg" in
-			single|multi4|cpu4|mem|block) extra="--stats" ;;
-			esac
 			for T in 1 4 16; do
 				for mode in $modes; do
 					tmp="$WORK/be-par.$$.csv"
