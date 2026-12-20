@@ -128,3 +128,20 @@ fn zero_length_is_a_noop() {
     map.insert(4, 8, 0).unwrap();
     assert!(map.is_empty());
 }
+
+#[test]
+fn append_and_contiguous_extension_merge() {
+    let mut map = ExtentMap::new();
+    map.insert(0, 100, 4096).unwrap();
+    map.insert(4096, 4196, 4096).unwrap();
+    assert_eq!(map.len(), 1);
+    assert_eq!(map.lookup(8191), Some((8291, 1)));
+    // A non-contiguous append stays a separate extent; a later overwrite
+    // still wins over the appended mapping.
+    map.insert(16384, 9000, 4096).unwrap();
+    assert_eq!(map.len(), 2);
+    map.insert(4096, 50000, 10).unwrap();
+    assert_eq!(map.lookup(4096), Some((50000, 10)));
+    assert_eq!(map.lookup(4106), Some((4206, 4096 - 10)));
+    assert_eq!(map.lookup(16384), Some((9000, 4096)));
+}

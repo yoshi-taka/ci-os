@@ -672,6 +672,7 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
     }
 
     fn find_with_hash(&self, n: &Node, name: &[u8], hash: u64) -> Option<usize> {
+        #[cfg(not(kernel_build))]
         self.counters.lookups.set(self.counters.lookups.get() + 1);
         let cap = self.cap(n);
         let mask = cap.checked_sub(1)?;
@@ -679,15 +680,19 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
             return None;
         }
         let mut i = (hash as usize) & mask;
+        #[cfg(not(kernel_build))]
         let mut run = 0u64;
         for _ in 0..cap {
             match self.table_get(n, i) {
                 Some(c) if c.name_len == 0 => return None,
                 Some(c) => {
-                    run += 1;
-                    self.counters.probes.set(self.counters.probes.get() + 1);
-                    if run > self.counters.probes_max.get() {
-                        self.counters.probes_max.set(run);
+                    #[cfg(not(kernel_build))]
+                    {
+                        run += 1;
+                        self.counters.probes.set(self.counters.probes.get() + 1);
+                        if run > self.counters.probes_max.get() {
+                            self.counters.probes_max.set(run);
+                        }
                     }
                     if self.names.cmp(
                         NameRange {
@@ -736,6 +741,7 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
         // Reserve without mutating: hash table room, node slot, name bytes.
         self.child_reserve(dir, 1)?;
         let h = self.nodes.alloc(Node::new(dir, kind))?;
+        #[cfg(not(kernel_build))]
         self.counters
             .node_allocs
             .set(self.counters.node_allocs.get() + 1);
@@ -815,6 +821,7 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
                 if !c.is_live() {
                     continue;
                 }
+                #[cfg(not(kernel_build))]
                 self.counters
                     .rehash_moves
                     .set(self.counters.rehash_moves.get() + 1);
@@ -838,11 +845,14 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
         if old != 0 {
             self.tables.free(old);
         }
-        let slots = self.counters.slots.get();
-        self.counters
-            .slots
-            .set(slots + (ncap as u64).saturating_sub(old_cap as u64));
-        self.counters.rehashes.set(self.counters.rehashes.get() + 1);
+        #[cfg(not(kernel_build))]
+        {
+            let slots = self.counters.slots.get();
+            self.counters
+                .slots
+                .set(slots + (ncap as u64).saturating_sub(old_cap as u64));
+            self.counters.rehashes.set(self.counters.rehashes.get() + 1);
+        }
         Ok(())
     }
 
@@ -871,10 +881,15 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
                     if let Some(n) = self.nodes.get_mut(h) {
                         n.children_len += 1;
                     }
-                    self.counters
-                        .inserts
-                        .set(self.counters.inserts.get() + 1);
-                    self.counters.entries.set(self.counters.entries.get() + 1);
+                    #[cfg(not(kernel_build))]
+                    {
+                        self.counters
+                            .inserts
+                            .set(self.counters.inserts.get() + 1);
+                        self.counters
+                            .entries
+                            .set(self.counters.entries.get() + 1);
+                    }
                     return;
                 }
                 Some(_) => {}
@@ -944,10 +959,13 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
         if let Some(n) = self.nodes.get_mut(h) {
             n.children_len -= 1;
         }
-        self.counters.removes.set(self.counters.removes.get() + 1);
-        self.counters
-            .entries
-            .set(self.counters.entries.get().saturating_sub(1));
+        #[cfg(not(kernel_build))]
+        {
+            self.counters.removes.set(self.counters.removes.get() + 1);
+            self.counters
+                .entries
+                .set(self.counters.entries.get().saturating_sub(1));
+        }
         self.names.free(NameRange {
             off: c.name_off,
             len: c.name_len as u32,

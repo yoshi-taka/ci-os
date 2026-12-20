@@ -42,6 +42,32 @@ fn reuses_a_freed_class_and_splits_larger_blocks() {
 }
 
 #[test]
+fn bulk_name_operations_and_hash_match() {
+    let mut a = NameArena::new(Vec::new());
+    let names: [&[u8]; 4] = [b"alpha", b"alphabet", b"beta", b"zeta"];
+    let ranges: Vec<_> = names.iter().map(|n| a.alloc(n).unwrap()).collect();
+    let fnv = |name: &[u8]| {
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        for &b in name {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x100_0000_01b3);
+        }
+        h
+    };
+    for (name, r) in names.iter().zip(&ranges) {
+        assert_eq!(a.hash(*r), fnv(name));
+        assert_eq!(a.slice_ref(*r), Some(*name));
+        assert_eq!(a.cmp(*r, name), core::cmp::Ordering::Equal);
+        let mut out = [0u8; 16];
+        assert!(a.get(*r, &mut out[..r.len as usize]));
+        assert_eq!(&out[..r.len as usize], *name);
+    }
+    assert_eq!(a.cmp_range(ranges[0], ranges[1]), core::cmp::Ordering::Less);
+    assert_eq!(a.cmp_range(ranges[1], ranges[0]), core::cmp::Ordering::Greater);
+    assert_eq!(a.cmp_range(ranges[2], ranges[2]), core::cmp::Ordering::Equal);
+}
+
+#[test]
 fn cmp_orders_names() {
     let mut a = NameArena::new(Vec::new());
     let r = a.alloc(b"abc").unwrap();

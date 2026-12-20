@@ -109,6 +109,38 @@ fn rename_dir_over_empty_dir_and_errors() {
 }
 
 #[test]
+fn readdir_ranges_can_resume_from_a_saved_slot() {
+    let mut n = ns();
+    for i in 0..120 {
+        let name = format!("entry-{i:03}");
+        n.create(ROOT, name.as_bytes(), Kind::File).unwrap();
+    }
+    let mut all = Vec::new();
+    n.readdir_ranges(ROOT, |slot, ino, kind, r| {
+        all.push((slot, ino, kind, r.len));
+        true
+    })
+    .unwrap();
+    assert_eq!(all.len(), 120);
+
+    let mut resumed = Vec::new();
+    let mut start = 0;
+    loop {
+        let before = resumed.len();
+        n.readdir_ranges_from(ROOT, start, |slot, ino, kind, r| {
+            resumed.push((slot, ino, kind, r.len));
+            start = slot + 1;
+            resumed.len() - before < 7
+        })
+        .unwrap();
+        if resumed.len() == before || resumed.len() == all.len() {
+            break;
+        }
+    }
+    assert_eq!(resumed, all);
+}
+
+#[test]
 fn invalid_names_and_ops() {
     let mut n = ns();
     assert_eq!(n.create(ROOT, b"", Kind::File), Err(Error::Invalid));

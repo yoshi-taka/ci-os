@@ -762,6 +762,26 @@ pub extern "C" fn rustfs_ns_create(
     }
 }
 
+/// Reuse a file-table slot if one was freed, otherwise append. The slot is
+/// always reset to a fresh empty extent map before being handed out.
+fn alloc_file_data(ctx: u32) -> Option<u32> {
+    let files = files_of(ctx)?;
+    let file_free = file_free_of(ctx)?;
+    let n = file_free.len();
+    let reused = if n > 0 { file_free.remove_at(n - 1) } else { None };
+    match reused {
+        Some(h) => {
+            *files.get_mut(h as usize)? = FileData::new();
+            Some(h)
+        }
+        None => {
+            let h = files.len();
+            files.push(FileData::new()).ok()?;
+            u32::try_from(h).ok()
+        }
+    }
+}
+
 /// Create a regular file and its data handle, set mode/aux, and mark the
 /// namespace inode open in one per-mount lock acquisition. Returns the inode
 /// number and writes aux = handle + 1 to `out_aux`; on failure no namespace or
@@ -780,8 +800,6 @@ pub extern "C" fn rustfs_ns_create_file(
         return -22;
     }
     let Some(ns) = ns_of(ctx) else { return -5 };
-    let Some(files) = files_of(ctx) else { return -5 };
-    let Some(file_free) = file_free_of(ctx) else { return -5 };
     let name = unsafe { name_at(name, len) };
     let ino = match ns.create(parent, name, namespace::Kind::File) {
         Ok(i) => i,
@@ -791,35 +809,21 @@ pub extern "C" fn rustfs_ns_create_file(
         let _ = ns.unlink(parent, name);
         return -5;
     }
-    let h: u32 = if file_free.len() > 0 {
-        match file_free.remove_at(file_free.len() - 1) {
-            Some(h) => h,
-            None => {
-                let _ = ns.unlink(parent, name);
-                return -12;
-            }
-        }
-    } else {
-        let h = files.len();
-        if files.push(FileData::new()).is_err() {
-            let _ = ns.unlink(parent, name);
-            return -12;
-        }
-        match u32::try_from(h) {
-            Ok(h) => h,
-            Err(_) => {
-                let _ = ns.unlink(parent, name);
-                return -12;
-            }
-        }
+    let Some(h) = alloc_file_data(ctx) else {
+        let _ = ns.unlink(parent, name);
+        return -12;
     };
     if ns.set_aux(ino, h as u64 + 1).is_err() {
-        let _ = file_free.push(h);
+        if let Some(ff) = file_free_of(ctx) {
+            let _ = ff.push(h);
+        }
         let _ = ns.unlink(parent, name);
         return -5;
     }
     if ns.open(ino).is_err() {
-        let _ = file_free.push(h);
+        if let Some(ff) = file_free_of(ctx) {
+            let _ = ff.push(h);
+        }
         let _ = ns.unlink(parent, name);
         return -5;
     }
@@ -1413,64 +1417,13 @@ pub extern "C" fn rustfs_restore(ctx: u32, src: *const u8, len: usize) -> u32 {
 #[no_mangle]
 pub extern "C" fn rustfs_new_file(ctx: u32) -> u32 {
     let _g = Guard::new(ctx);
-    let Some(files) = files_of(ctx) else {
-        return u32::MAX;
-    };
-    let reused = file_free_of(ctx).and_then(|f| {
-        let n = f.len();
-        if n == 0 {
-            None
-        } else {
-            f.remove_at(n - 1)
-        }
-    });
-    match reused {
-        Some(h) => {
-            if let Some(s) = files.get_mut(h as usize) {
-                *s = FileData::new();
-            }
-            h
-        }
-        None => {
-            let h = files.len();
-            if files.push(FileData::new()).is_err() {
-                return u32::MAX;
-            }
-            u32::try_from(h).unwrap_or(u32::MAX)
-        }
-    }
-}
-
-fn record(ctx: u32, h: u32, size: u64) {
-    let peak = {
-        let Some(files) = files_of(ctx) else { return };
-        let Some(fd) = files.get(h as usize) else {
-            return;
-        };
-        fd.map.store().peak()
-    };
-    if let Some(s) = stats_of(ctx) {
-        s.ext_files += 1;
-        s.ext_total += peak as u64;
-        s.ext_hist[(peak as usize).min(EXT_HIST_N - 1)] += 1;
-        if peak as usize > INLINE_EXTENTS {
-            s.ext_spilled += 1;
-        }
-        s.size_hist[size_bucket(size)] += 1;
-    }
-}
-
-/// Record an evicted regular inode; its data stays while it is still linked.
-#[no_mangle]
-pub extern "C" fn rustfs_record_file(ctx: u32, h: u32, size: u64) {
-    let _g = Guard::new(ctx);
-    record(ctx, h, size);
+    alloc_file_data(ctx).unwrap_or(u32::MAX)
 }
 
 #[no_mangle]
 pub extern "C" fn rustfs_drop_file(ctx: u32, h: u32, size: u64) {
+    let _ = size;
     let _g = Guard::new(ctx);
-    record(ctx, h, size);
     let Some(files) = files_of(ctx) else { return };
     let Some(fd) = files.get_mut(h as usize) else {
         return;

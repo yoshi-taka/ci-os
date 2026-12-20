@@ -123,6 +123,58 @@ impl ChunkSource for ByteSource {
     }
 }
 
+const BYTE2_CHUNKS: usize = 4;
+static mut BYTE2_ARENA: [MaybeUninit<u8>; 4096 * BYTE2_CHUNKS] =
+    [const { MaybeUninit::uninit() }; 4096 * BYTE2_CHUNKS];
+
+struct Byte2Source {
+    used: usize,
+}
+
+impl ChunkSource for Byte2Source {
+    fn chunk(&mut self, bytes: usize) -> Option<NonNull<u8>> {
+        assert_eq!(bytes, 4096);
+        if self.used >= BYTE2_CHUNKS {
+            return None;
+        }
+        let i = self.used;
+        self.used += 1;
+        let p = unsafe { core::ptr::addr_of_mut!(BYTE2_ARENA[i * 4096]) } as *mut u8;
+        NonNull::new(p)
+    }
+}
+
+#[test]
+fn byte_storage_bulk_ops_cross_chunk_boundaries() {
+    use kfs_engine_kernel::chunked::ChunkedVec;
+
+    let mut v = ChunkedVec::<Byte2Source, u8, BYTE2_CHUNKS, 0>::new(Byte2Source { used: 0 });
+    let mut src = [0u8; 5000];
+    for (i, b) in src.iter_mut().enumerate() {
+        *b = (i % 251) as u8;
+    }
+    assert!(v.append_bytes(&src));
+    assert_eq!(v.len(), 5000);
+
+    // A range entirely inside one chunk has a zero-copy view; a range that
+    // crosses the 4096-byte chunk edge does not.
+    let mid = v.slice_bytes(100, 200).unwrap();
+    assert_eq!(mid, &src[100..300]);
+    assert!(v.slice_bytes(4000, 200).is_none());
+
+    let mut dst = [0u8; 200];
+    assert!(v.read_bytes(4000, &mut dst));
+    assert_eq!(dst, src[4000..4200]);
+    assert!(!v.read_bytes(4900, &mut dst));
+
+    let patch = [0xaau8; 200];
+    assert!(v.write_bytes(4000, &patch));
+    assert!(v.read_bytes(4000, &mut dst));
+    assert_eq!(dst, patch);
+    assert!(v.read_bytes(3999, &mut dst[..1]));
+    assert_eq!(dst[0], src[3999]);
+}
+
 #[test]
 fn memblocks_slots_over_chunks() {
     use kfs_engine::block::MemBlocks;

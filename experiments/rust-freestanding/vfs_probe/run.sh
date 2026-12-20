@@ -211,6 +211,35 @@ run_mode() {
 	r=$(((t1 - t0) / 1000000))
 	stamp "== $label: cmp huge done (${r}ms) =="
 	[ "$(cat "$MNT/a")" = "keep-a" ] || fail "$label cross-file isolation"
+	# Many discontiguous extents: a single write/read spanning more segments
+	# than the range batching buffer must still cover every hole and extent.
+	stamp "== $label: range extents =="
+	python3 - "$MNT/ext" <<-'PY' || fail "$label range extents"
+		import os, sys
+		path = sys.argv[1]
+		fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_TRUNC, 0o644)
+		blocks = []
+		for i in range(80):
+		    b = bytes((i * 7 + j) % 251 for j in range(4096))
+		    assert os.pwrite(fd, b, i * 8192) == len(b)
+		    blocks.append(b)
+		for i, b in enumerate(blocks):
+		    assert os.pread(fd, 4096, i * 8192) == b, i
+		    if i:
+		        assert os.pread(fd, 4096, i * 8192 - 4096) == b"\0" * 4096, i
+		span = 80 * 8192
+		big = bytes((i * 13 + 5) % 251 for i in range(span))
+		assert os.pwrite(fd, big, 0) == len(big)
+		assert os.pread(fd, len(big), 0) == big
+		assert os.pwrite(fd, b"MIDDLE", 1000) == 6
+		assert os.pread(fd, 6, 1000) == b"MIDDLE"
+		os.ftruncate(fd, 200000)
+		assert os.fstat(fd).st_size == 200000
+		assert os.pwrite(fd, b"TAIL", 199996) == 4
+		assert os.pread(fd, 4, 199996) == b"TAIL"
+		assert os.pread(fd, 100, 150000) == b"\0" * 100
+		os.close(fd)
+	PY
 	printf '%s,%d,%d\n' "$label" "$w" "$r" >> "$CSV"
 	rm -f /tmp/rustfs-big
 	stamp "== $label: unlink =="

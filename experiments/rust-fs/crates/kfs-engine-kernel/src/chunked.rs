@@ -162,7 +162,7 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
         if i > self.len || self.len == self.capacity() || self.slots == 0 {
             return;
         }
-        let slots = self.slots;
+        let slots = CHUNK_BYTES / core::mem::size_of::<T>();
         let mut j = self.len;
         while j > i {
             let (sci, ssi) = Self::split(j - 1, slots);
@@ -206,12 +206,13 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
             return None;
         }
         let out = {
-            let (ci, si) = Self::split(i, self.slots);
+            let slots = CHUNK_BYTES / core::mem::size_of::<T>();
+            let (ci, si) = Self::split(i, slots);
             let chunk = self.data_mut(ci)?;
             // Safety: slot i is initialized.
             unsafe { chunk.as_mut_ptr().add(si).read().assume_init() }
         };
-        let slots = self.slots;
+        let slots = CHUNK_BYTES / core::mem::size_of::<T>();
         let mut j = i;
         while j + 1 < self.len {
             let (sci, ssi) = Self::split(j + 1, slots);
@@ -241,14 +242,15 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
         if self.slots == 0 {
             return None;
         }
-        self.data(i / self.slots)?.get(i % self.slots)
+        let slots = CHUNK_BYTES / core::mem::size_of::<T>();
+        self.data(i / slots)?.get(i % slots)
     }
 
     fn slot_mut(&mut self, i: usize) -> Option<&mut MaybeUninit<T>> {
-        let slots = self.slots;
-        if slots == 0 {
+        if self.slots == 0 {
             return None;
         }
+        let slots = CHUNK_BYTES / core::mem::size_of::<T>();
         self.data_mut(i / slots)?.get_mut(i % slots)
     }
 

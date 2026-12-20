@@ -52,7 +52,6 @@ extern void rustfs_exit(void);
 extern void rustfs_stats(void);
 extern u32 rustfs_new_file(u32 ctx);
 extern void rustfs_drop_file(u32 ctx, u32 h, u64 size);
-extern void rustfs_record_file(u32 ctx, u32 h, u64 size);
 extern ssize_t rustfs_read(u32 ctx, u32 h, u8 *buf, size_t n, u64 pos);
 extern ssize_t rustfs_write(u32 ctx, u32 h, const u8 *buf, size_t n, u64 pos);
 extern s64 rustfs_read_segments(u32 ctx, u32 h, u64 pos, u64 len,
@@ -263,10 +262,6 @@ static void rustfs_report_lock(void)
 		(long long)atomic64_read(&rustfs_lock_wait_ns));
 }
 
-/* Remove-path attribution (one run at 1M showed 158 s of kernel CPU). */
-static u64 t_unlink_ns, t_vfs_unlink_ns, t_trunc_ns, t_drop_ns, t_close_ns;
-/* mmap invalidation after writes: pages dropped, ranges that stayed busy. */
-static u64 t_inval_pages, t_inval_busy;
 
 static int rustfs_mem_blocks = 64;
 module_param(rustfs_mem_blocks, int, 0444);
@@ -997,10 +992,6 @@ static ssize_t rustfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 				inode->i_mapping, start >> PAGE_SHIFT,
 				(pos - 1) >> PAGE_SHIFT);
 		}
-		if (r < 0)
-			t_inval_busy++;
-		else
-			t_inval_pages++;
 	}
 	iocb->ki_pos = pos;
 	return done ? done : ret;
@@ -1215,28 +1206,18 @@ static struct inode *rustfs_iget(struct super_block *sb, u64 ino)
 static void rustfs_evict_inode(struct inode *inode)
 {
 	u32 ctx = rustfs_ctx(inode->i_sb);
-	u64 t0 = ktime_get_ns();
 
 	truncate_inode_pages_final(inode->i_mapping);
-	t_trunc_ns += ktime_get_ns() - t0;
 	/* A still-linked file keeps its data; aux reattaches it on re-iget. */
 	if ((S_ISREG(inode->i_mode) || S_ISLNK(inode->i_mode)) &&
-	    rustfs_has_handle(inode)) {
+	    rustfs_has_handle(inode) && inode->i_nlink == 0) {
 		u32 h = rustfs_handle(inode);
 		u64 size = (u64)i_size_read(inode);
 
-		t0 = ktime_get_ns();
-		if (inode->i_nlink == 0) {
-			rustfs_drop_file(ctx, h, size);
-			inode->i_private = NULL;
-		} else {
-			rustfs_record_file(ctx, h, size);
-		}
-		t_drop_ns += ktime_get_ns() - t0;
+		rustfs_drop_file(ctx, h, size);
+		inode->i_private = NULL;
 	}
-	t0 = ktime_get_ns();
 	rustfs_ns_close(ctx, inode->i_ino);
-	t_close_ns += ktime_get_ns() - t0;
 	/* The VFS requires I_FREEING|I_CLEAR after evict_inode. */
 	clear_inode(inode);
 }
@@ -1348,12 +1329,10 @@ static struct dentry *rustfs_mkdir(struct mnt_idmap *idmap, struct inode *dir,
 static int rustfs_unlink(struct inode *dir, struct dentry *dentry)
 {
 	u32 ctx = rustfs_ctx(dir->i_sb);
-	u64 t0 = ktime_get_ns();
 	s64 err = rustfs_ns_unlink(ctx, dir->i_ino,
 				  (const u8 *)dentry->d_name.name,
 				  dentry->d_name.len, false);
 
-	t_unlink_ns += ktime_get_ns() - t0;
 	if (err)
 		return (int)err;
 	__simple_unlink(dir, dentry);
@@ -2187,9 +2166,6 @@ static void rustfs_put_super(struct super_block *sb)
 		WRITE_ONCE(rustfs_clear_total_ns, rustfs_clear_total_ns + dur);
 		mutex_unlock(&rustfs_retired_lock);
 	}
-	pr_info("rustfs: remove times ns_unlink=%llu vfs_unlink=%llu trunc=%llu drop=%llu close=%llu invalidated=%llu busy=%llu\n",
-		t_unlink_ns, t_vfs_unlink_ns, t_trunc_ns, t_drop_ns, t_close_ns,
-		t_inval_pages, t_inval_busy);
 }
 
 static const struct super_operations rustfs_super_operations = {
