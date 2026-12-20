@@ -94,7 +94,6 @@ extern "C" {
     fn kfs_unlock(ctx: u32);
     fn kfs_trace(step: u32, a: u64, b: u64);
     fn kfs_stat_extent();
-    static rustfs_stats_enabled: i32;
     fn kfs_report_extents(
         files: u64,
         extents: u64,
@@ -556,13 +555,6 @@ macro_rules! ctx_field {
     }};
 }
 
-#[inline(always)]
-fn stat_extent() {
-    if unsafe { core::ptr::read_volatile(&rustfs_stats_enabled) } != 0 {
-        unsafe { kfs_stat_extent() };
-    }
-}
-
 /// Serializes engine/store calls for one mount context. The kernel can enter
 /// the VFS concurrently; each mount has its own lock, and the only shared
 /// state left is the chunk registry and the base image lifetime, which have
@@ -1005,7 +997,18 @@ pub extern "C" fn rustfs_ns_readdir(
     let Some(ns) = ns_of(ctx) else { return -5 };
     let nsr: &Ns = ns;
     let mut buf = [0u8; 255];
-    let r = nsr.readdir_ranges_from(ino, start as usize, |slot, child, kind, range| {
+    let r = nsr.readdir_ranges_from(ino, start as usize, |slot, child, kind, c| {
+        if let Some(s) = c.inline_name() {
+            return emit(
+                emit_ctx,
+                slot as u64,
+                child,
+                kind_code(kind),
+                s.as_ptr(),
+                s.len(),
+            );
+        }
+        let Some(range) = c.arena_range() else { return false };
         if let Some(s) = nsr.name_slice(range) {
             return emit(
                 emit_ctx,
@@ -1441,7 +1444,7 @@ fn fill_zeros(buf: *mut u8, from: usize, len: usize) {
 #[no_mangle]
 pub extern "C" fn rustfs_read(ctx: u32, h: u32, buf: *mut u8, n: usize, pos: u64) -> isize {
     let _g = Guard::new(ctx);
-    stat_extent();
+    unsafe { kfs_stat_extent() };
     if buf.is_null() {
         return -22;
     }
@@ -1552,7 +1555,7 @@ pub extern "C" fn rustfs_read_segments(
     count: *mut u32,
 ) -> i64 {
     let _g = Guard::new(ctx);
-    stat_extent();
+    unsafe { kfs_stat_extent() };
     if doffs.is_null() || lens.is_null() || count.is_null() || max == 0 {
         return -22;
     }
@@ -1593,7 +1596,7 @@ pub extern "C" fn rustfs_write_prepare(
     count: *mut u32,
 ) -> i64 {
     let _g = Guard::new(ctx);
-    stat_extent();
+    unsafe { kfs_stat_extent() };
     if doffs.is_null() || lens.is_null() || is_new.is_null() || count.is_null() || max == 0 {
         return -22;
     }
@@ -1648,7 +1651,7 @@ pub extern "C" fn rustfs_write_commit(
     len: u64,
 ) -> i64 {
     let _g = Guard::new(ctx);
-    stat_extent();
+    unsafe { kfs_stat_extent() };
     if store_of(ctx).is_some() {
         return -95;
     }
@@ -1663,7 +1666,7 @@ pub extern "C" fn rustfs_write_commit(
 /// Direct-path write: a clone never reuses a base extent, so a partial
 /// overwrite splits the map and leaves the untouched base parts in place.
 fn dense_write(ctx: u32, h: u32, buf: *const u8, n: usize, pos: u64) -> isize {
-    stat_extent();
+    unsafe { kfs_stat_extent() };
     let want = n as u64;
     let clone = clone_of(ctx);
     let mut reuse = None;
