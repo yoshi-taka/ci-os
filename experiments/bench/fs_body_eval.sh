@@ -1088,7 +1088,7 @@ backend_mount() { # cfg label
 		cleanup_fs
 		mkdir -p "$MNT" || return 1
 		CUR_IMG="$WORK/block-$label.img"
-		truncate -s 256M "$CUR_IMG" || return 1
+		truncate -s 1024M "$CUR_IMG" || return 1
 		loop=$(losetup --find --show "$CUR_IMG" 2>/dev/null) || return 1
 		CUR_LOOP="$loop"
 		insmod "$KO" rustfs_mem_blocks=0 || return 1
@@ -1130,14 +1130,11 @@ suite_backend() {
 	local scale_ns=${BACKEND_SCALE_NS:-"10000 100000"}
 	local modes="same_file_read same_file_write diff_inode_read diff_inode_write same_dir_create diff_dir_create"
 	local LP=/sys/module/rustfs_probe/parameters
-	local rep cfg fs_order mode T tmp row cfg_list
+	local rep cfg fs_order mode T tmp row cfg_list n
 	cfg_list="$cfgs"
 	printf 'cfg,rep,mode,threads,ops,bytes,mean_ns,mb_per_s,errors,locks,extents,backing_calls,copy_events,copy_bytes,bounce_bytes,temp_alloc_bytes,lock_contended,lock_wait_ns\n' > "$OUT/backend/par.csv"
 	printf 'cfg,rep,label,op,files,size,pages,bytes,ns,ns_per_page,errors\n' > "$OUT/backend/mmap.csv"
 	printf 'cfg,rep,workload,logical_bytes,fs_alloc_bytes,disk_write_bytes,dev\n' > "$OUT/backend/io.csv"
-	if [ -w "$LP/rustfs_stats_enable" ]; then
-		echo 1 > "$LP/rustfs_stats_enable"
-	fi
 	for rep in $(seq 1 "$reps"); do
 		fs_order=$(shuffle_words $((SEED + 700 + rep)) $cfg_list)
 		for cfg in $fs_order; do
@@ -1156,27 +1153,9 @@ suite_backend() {
 				fi
 				extra="--stats" ;;
 			esac
-			append_bench "$OUT/backend/ops.csv" backend "$cfg" "$rep" "ops-4k-1k" 300 -- \
-				-d "$MNT/ops" -n 1000 -t 1 -s 4096 --dirs 16 \
-				--ops create,stat,open,read,write,readdir,rename,unlink
-			local n
-			for n in $scale_ns; do
-				append_bench "$OUT/backend/scale.csv" backend_scale "$cfg" "$rep" "n$n" 900 -- \
-					-d "$MNT/scale" -n "$n" -t 1 -s 4096 --dirs 16 \
-					--ops create,stat,read,write,unlink,readdir
-			done
-			for T in 1 4 16; do
-				for mode in $modes; do
-					tmp="$WORK/be-par.$$.csv"
-					if timeout 120 "$PAR" -d "$MNT/par" --mode "$mode" -t "$T" -n 80 -s 65536 --pin $extra > "$tmp" 2>> "$OUT/errors.log"; then
-						row=$(tail -1 "$tmp")
-						[ -n "$row" ] && printf '%s,%s,%s\n' "$cfg" "$rep" "$row" >> "$OUT/backend/par.csv"
-					else
-						echo "backend par failed $cfg $mode T$T r$rep" >> "$OUT/errors.log"
-					fi
-				done
-			done
-			# mmap cold/warm/write with diskstat and allocation capture
+			# 1) mmap cold/warm/write with diskstat and allocation capture.
+			# Run before other suites so no earlier dirty pages pollute the
+			# backing writeback/fsync delta.
 			if timeout 120 "$MMAP" -d "$MNT/mm" --op prepare -n 128 -s 65536 >/dev/null 2>> "$OUT/errors.log"; then
 				for step in cold warm; do
 					timeout 120 "$MMAP" -d "$MNT/mm" --op read -n 128 -s 65536 > "$WORK/be-mmap.$$.csv" 2>> "$OUT/errors.log" || true
@@ -1190,21 +1169,42 @@ suite_backend() {
 				read -r dev rb wb <<< "$(diskstat_delta "$WORK/be-disk0.$$" "$WORK/be-disk1.$$")"
 				used=$(fs_used_bytes)
 				alloc=$(image_alloc_bytes)
-				[ "$cfg" = ext4 ] || [ "$cfg" = tmpfs ] && alloc=$used
+				if [ "$cfg" = ext4 ] || [ "$cfg" = tmpfs ]; then alloc=$used; fi
 				printf '%s,%s,mmap_write,%d,%d,%d,%s\n' "$cfg" "$rep" $((128 * 65536)) "$alloc" "$wb" "$dev" >> "$OUT/backend/io.csv"
 				rm -f "$WORK/be-mmap.$$.csv" "$WORK/be-disk0.$$" "$WORK/be-disk1.$$"
-				local rd="$OUT/backend/memory/be-$cfg-r$rep"
-				mkdir -p "$rd"
-				export WORK MNT KO BENCH PAR MMAP
-				bash "$MEMRUN" 1G "be-$cfg-r$rep" "$rd" -- \
-					bash "$SELF" --backend-cell "$cfg" "$cfg-r$rep" "$rd" \
-					> "$rd/bench.csv" 2> "$rd/bench.err" || true
 			else
 				echo "backend mmap prepare failed $cfg r$rep" >> "$OUT/errors.log"
 			fi
+			# 2) parallel isolation (pinned for CPU-owned shard semantics)
+			for T in 1 4 16; do
+				for mode in $modes; do
+					tmp="$WORK/be-par.$$.csv"
+					if timeout 120 "$PAR" -d "$MNT/par" --mode "$mode" -t "$T" -n 80 -s 65536 --pin $extra > "$tmp" 2>> "$OUT/errors.log"; then
+						row=$(tail -1 "$tmp")
+						[ -n "$row" ] && printf '%s,%s,%s\n' "$cfg" "$rep" "$row" >> "$OUT/backend/par.csv"
+					else
+						echo "backend par failed $cfg $mode T$T r$rep" >> "$OUT/errors.log"
+					fi
+				done
+			done
+			# 3) small operation mix, then 4) file-count degradation
+			append_bench "$OUT/backend/ops.csv" backend "$cfg" "$rep" "ops-4k-1k" 300 -- \
+				-d "$MNT/ops" -n 1000 -t 1 -s 4096 --dirs 16 \
+				--ops create,stat,open,read,write,readdir,rename,unlink
+			for n in $scale_ns; do
+				append_bench "$OUT/backend/scale.csv" backend_scale "$cfg" "$rep" "n$n" 900 -- \
+					-d "$MNT/scale" -n "$n" -t 1 -s 4096 --dirs 16 \
+					--ops create,stat,read,write,unlink,readdir
+			done
 			cleanup_fs
+			# 5) cgroup peak/breakdown for a 64 MiB mmap write.
+			local rd="$OUT/backend/memory/be-$cfg-r$rep"
+			mkdir -p "$rd"
+			export WORK MNT KO BENCH PAR MMAP
+			bash "$MEMRUN" 1G "be-$cfg-r$rep" "$rd" -- \
+				bash "$SELF" --backend-cell "$cfg" "$cfg-r$rep" "$rd" \
+				> "$rd/bench.csv" 2> "$rd/bench.err" || true
 		done
-		# anonymous page-fault lower bound (backend independent)
 		"$MMAP" -d "$WORK" --op anon -n 128 -s 65536 > "$WORK/be-anon.$$.csv" 2>> "$OUT/errors.log" || true
 		tail -n +2 "$WORK/be-anon.$$.csv" 2>/dev/null | sed "s/^/anon,$rep,anon,/" >> "$OUT/backend/mmap.csv"
 		rm -f "$WORK/be-anon.$$.csv"
