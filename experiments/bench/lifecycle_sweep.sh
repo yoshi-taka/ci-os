@@ -14,6 +14,7 @@ N=${1:-}
 OUT=${2:-$HERE/lifecycle-${N:-sweep}}
 
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
+dmesg -c > /dev/null 2>&1 || true
 case "$N" in
 ''|*[!0-9]*) echo "usage: $0 <files> [outdir]" >&2; exit 2 ;;
 esac

@@ -13,6 +13,7 @@ ROOT=$(cd "$HERE/../.." && pwd)
 OUT=${1:-$HERE/lifecycle-refs}
 
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
+dmesg -c > /dev/null 2>&1 || true
 KO=${RUSTFS_KO:-$ROOT/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko}
 [ -f "$KO" ] || { echo "missing module $KO" >&2; exit 2; }
 
