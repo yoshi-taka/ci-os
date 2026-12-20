@@ -159,9 +159,9 @@ PY
 		sleep 0.1
 	done
 	[ -e "$LAZY/backing" ] || { echo "lazyfs did not mount" >&2; exit 1; }
-	ln -sf "$LAZY/backing" "$SOURCE"
 	insmod "$RUSTFS_KO" rustfs_mem_blocks=0 rustfs_checkpoint="$CKPT" || exit 1
-	mount -t rustfs "$SOURCE" "$MNT" || exit 1
+	mkdir -p "$WORK/priv"
+	mount -t rustfs -o priv_dir="$WORK/priv" "$LAZY/backing" "$MNT" || exit 1
 	workload
 	rc=$?
 	umount "$MNT" || exit 1

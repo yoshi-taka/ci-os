@@ -1246,6 +1246,7 @@ static const struct inode_operations rustfs_symlink_inode_operations = {
 struct rustfs_fs_context {
 	char *build_path;
 	char *build_dir;
+	char *priv_dir;
 };
 
 static u64 rustfs_tar_number(const u8 *p, size_t n)
@@ -1768,8 +1769,13 @@ static int rustfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	}
 
 	if (clone) {
-		m->priv_path = kasprintf(GFP_KERNEL, "%s.priv.%u", fc->source,
-					 atomic_inc_return(&rustfs_priv_seq));
+		if (fctx && fctx->priv_dir)
+			m->priv_path = kasprintf(GFP_KERNEL, "%s/priv.%u",
+						 fctx->priv_dir,
+						 atomic_inc_return(&rustfs_priv_seq));
+		else
+			m->priv_path = kasprintf(GFP_KERNEL, "%s.priv.%u", fc->source,
+						 atomic_inc_return(&rustfs_priv_seq));
 		if (!m->priv_path) {
 			err = -ENOMEM;
 			goto fail_base;
@@ -1903,6 +1909,15 @@ static int rustfs_parse_monolithic(struct fs_context *fc, void *data)
 			}
 			kfree(fctx->build_dir);
 			fctx->build_dir = v;
+		} else if (!strcmp(p, "priv_dir")) {
+			char *v = kstrdup(eq, GFP_KERNEL);
+
+			if (!v) {
+				kfree(opts);
+				return -ENOMEM;
+			}
+			kfree(fctx->priv_dir);
+			fctx->priv_dir = v;
 		}
 	}
 	kfree(opts);
@@ -1916,7 +1931,8 @@ static void rustfs_free_fs_context(struct fs_context *fc)
 	if (!fctx)
 		return;
 	kfree(fctx->build_path);
-	kfree(fctx->build_dir);
+kfree(fctx->build_dir);
+	kfree(fctx->priv_dir);
 	kfree(fctx);
 	fc->fs_private = NULL;
 }
