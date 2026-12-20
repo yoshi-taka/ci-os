@@ -129,7 +129,8 @@ Lazy Restore は独立した実験機能として扱い、FS 本体の完成条�
    確認する。
 5. **R1**: 1M files を VFS 経由で操作する試験（ingest だけでなく）。
 6. **M8**: 対応カーネル範囲、module の build/install 手順、cache 生成・
-   転送・mount の費用を文書化する。
+   転送・mount の費用を文書化する。ルートの `action.yml` と
+   `GITHUB_ACTIONS.md` で導入手順・fallback・制約を公開済み。
 7. **整理**: §8 の実験コードを本体から分離する（削除または experiment
    ディレクトリへ）。
 
