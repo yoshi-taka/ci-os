@@ -375,3 +375,37 @@ fast host `50656801240`/slow host `50657020588`、final `50661333066` 成功。
   `NameArena` 固定クラス化の比較、mmap_direct の writable/COW/truncate/
   fault-around、memvfs のデータ寿命、multi4 の実 CI 反復、物理 block device
   評価、arm64 L2/LLC/dTLB（L1D のみ）、tight-memory の複数反復評価。
+
+### 追加ラウンド 6: 固定クラス NameArena・hash 分布修正・lookup 削減・mmap_direct 完了・低メモリ/最終評価（`584559b` / workflow `d8f5008`）
+
+コード: `818f9cd`（固定クラス NameArena、word hash、lookup、Node/Child padding、
+mmap_direct fault-around/writable）、`1dedc38`（ChunkedVec 定数 slots、eq、
+counters 除去）、`8a112de`（writable/truncate/COW clone テスト・memory 入力）、
+`2f750fa`/`846fa32`（old/new engine A/B・4-event PMU）、`3bf1cbf`（hash fmix64
+avalanche と回帰テスト）、`584559b`（`ChunkedVec::get` inline hint 削除）、
+`d8f5008`（standalone suite の old build/入力・final timeout 延長）。詳細は
+`research/fs-body.md` §18、結果は `results/fs-body/`（前ラウンドは
+`baseline-ee64a38/`）。run: vfs-probe `50668530370`、rust-engine `50668528224`、
+arm64 engine A/B `50668527453`、final `50668702815`、dedicated disk
+`50673709251`/mmap `50673715144`/workloads `50674286338`/backend `50673717989`。
+
+| 領域 | 実測・変更 | 状態 |
+|---|---|---|
+| 固定クラス NameArena・lookup（R1/R3/R4/M4） | fixed16 長名を 8 B 刻み 32 クラス（8..256 B、ヘッダなし、free_head 32 本、O(1)、slack≤7 B/name）へ。arm64 PMU old `4875b2e` vs new `584559b`（n=100k）: fixed16 lookup 164→**127 ns**（npm、-23%）、instructions 380→**313**（-18%）、cycles 553→**427**（-23%）、packed も 263→227 ns / instructions 544→482。rename fixed16 4.2–9.7 µs→**252–260 ns**、churn 42 µs→**145 ns**（290×、旧 split free-list の断片化 +1.3 MB が消滅、free block 0–6 個/0–216 B）。fixed16 総メモリは +1.9〜3.6%（npm 100k 9.20→9.37 MB、cargo 10.44→10.83 MB）、packed は不変（7.41/8.59 MB、fixed16 比 -19〜-21%）。x86 200k でも rename/churn 1〜2 桁改善・メモリ再現 | **達成（fixed16 既定維持、packed は低メモリ候補）** |
+| hash 分布バグ修正・readdir 復旧（R1/R4/M4） | chunk hash の低ビット集中で共通接頭辞短名が同一バケットへ（3,125 ディレクトリ作成 0.71→35.4 ms、52×の O(n²)）。MurmurHash3 fmix64 を追加し回帰テスト（32 名が 64 bucket 中 20+ に分散）。npm 実分布 probe は FNV 0.438→新 0.456/cap64、0.156→0.160/cap128 で同等。`ChunkedVec::get` の inline hint 削除で fixed16 readdir 20.0→17.5 ns/e（local）、arm64 でも old 16.1→new 16.5 ns/e・instructions 112→97 | **達成** |
+| Miri/正当性（M4/M7） | `Node`/`Child` の `#[repr(C)]` と `_pad`、`Kind #[repr(u8)]` で checkpoint image の未初期化 padding を排除、clone test の Miri サイズを `(2,8,3)` に修正。通常テスト・Z3・TLA+・Miri・fuzz smoke が CI `50668528224` で成功（local Miri 20 test binaries も成功）。vfs-probe `50668530370` 成功 | **達成** |
+| mmap_direct 単一 owner 完了（R3/R4/M5） | read-only 16-page fault-around（neighbor は uptodate のみ、cold 追加 I/O なし）+ writable direct mapping + `rustfs_direct_page_mkwrite`、clone writable は folio fallback、partial/unaligned/multi-extent/hole は folio。backend（Xeon 6975P-C、2 reps）: cold read 1,588→**183.5 ns/page**（-88%）、warm 169 vs single 172（1,450 ns から回復）、peak read 140.8→**76.3 MB**、peak write 137.6→**74.7 MB**（-46%）、write_msync 11.4→**9.1 µs/page**（-20%）、write_touch 812→917 ns（+13%）、8 MiB disk write 11.33 vs single 11.36 MB。vfs-probe で writable mmap 中 engine write/fsync、truncate→再拡張、COW clone 分離・base sha256 不変・alloc failure を確認。memvfs 73.2/74.4 MB（評価用）、direct は 100k create 57 µs で棄却、multi4 T16 write 1.81×・create +20% で候補維持 | **達成（mount option 候補、既定は single/folio のまま）** |
+| VFS 最終評価・低メモリ（R4/R6/M4/M5/M6/M7） | micro 4 KiB new≈old ±2%（readdir -10%）、ext4 比 create 2.4×/rename 5.2×/unlink 3.7×/readdir 3.1×。scale 1M create 8.52 µs（ext4 42.9）、readdir 97.7 ns/e（old 108.3、ext4 341.5、tmpfs 308.2）。pnpm old 0.55→**0.17 s**（ext4 0.17、tmpfs 0.11）、npm 1.15→1.16、cargo 15.57→15.53。disk old/new 同一（alloc 1.001/1.0/1.0×、writes 3.69/1.104/1.065×）、ext4 small64 alloc 64.4×。memory 128–512M 3–5 reps（54/60 完了）: new RustFS 128M **5/5 1.28 s**、old 3/3 1.36 s +1 反復 15 分滞留、tmpfs 128M **5/5 OOM**、ext4 14.55 s。256M 1.20/1.24/15.22/0.62 s、512M 0.80/0.80/6.62/0.61 s、512M peak RustFS 262 MB < ext4 428 MB。128/256/512 で new≈old、低メモリ退行なし | **達成（suite 間 runner 差・memory 54/60・old 128M 滞留未確定は明記）** |
+
+- **削除・不採用**: adaptive 実装なし、NameArena の分割・合体なし、Child::TOMB
+  削除、kernel-build Counters 空化、stale `engine-layouts-final-x86.csv` 削除。
+  mmap_direct は既定化せず、memvfs/direct は評価用/棄却、multi4 は候補。
+- **計測上の制約・失敗**: final job の memory step が 20 分 step timeout で
+  打ち切られ、残存 mount が後続 disk/workloads/mmap/backend を汚染したため、
+  それらは dedicated run を採用（micro/read/scale と memory 完了 54 runs は
+  final host EPYC 7763、disk/mmap/workloads は EPYC 9V74、backend は
+  Xeon 6975P-C、arm64 は Neoverse-N2）。workflow `d8f5008` で timeout 延長と
+  standalone suite の old build/入力対応を実施。5-rep memory 再実行は長時間化で
+  打ち切り。`rustfs_old` 128M の滞留原因（cgroup reclaim/旧モジュール）は
+  次ラウンドで単離。arm64 PMU は L2/LLC/dTLB unsupported、x86 は PMU なし、
+  物理 block device は未評価。

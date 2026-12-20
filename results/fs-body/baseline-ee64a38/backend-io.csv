@@ -1,0 +1,8 @@
+cfg,workload,reps,logical_bytes,fs_alloc_bytes,disk_write_bytes,dev
+direct,mmap_write,1,8388608,8388608.0,8466432.0,nvme0n1
+ext4,mmap_write,1,8388608,8417280.0,16371712.0,nvme0n1
+memvfs,mmap_write,1,8388608,0.0,4096.0,nvme0n1
+mmapdirect,mmap_write,1,8388608,8388608.0,11165696.0,nvme0n1
+multi4,mmap_write,1,8388608,8388608.0,11083776.0,nvme0n1
+single,mmap_write,1,8388608,8388608.0,11096064.0,nvme0n1
+tmpfs,mmap_write,1,8388608,8388608.0,4096.0,nvme0n1

@@ -1,4 +1,4 @@
 workload,reps,read_folios,read_bytes,wp_folios,wp_bytes
-cargo,2,157498,645111808,21513,88069216
+cargo,2,157503,645132288,6519,26659096
 npm,2,0,0,0,0
 pnpm,2,0,0,0,0

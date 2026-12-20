@@ -1839,3 +1839,316 @@ workloads 2 reps。エラーなし）。
   unsupported。loop block は物理 block device ではない。rust-engine の miri
   job は既存の `clone` テスト失敗が残る（本ラウンドの packed tests は miri
   8.45 s で 10/10 成功、通常テストも全通過）。
+
+## 18. 固定クラス名前 arena・ハッシュ分布修正・lookup 削減・mmap_direct 単一 owner 完了・同一 runner 最終評価（2026-12-21 後半 4）
+
+コード: `818f9cd`（固定クラス `NameArena`、word hash、lookup 二重 table_get
+除去、Node/Child padding 修正、mmap_direct fault-around/writable direct）、
+`1dedc38`（`ChunkedVec` 定数 slots、`NameArena::eq`、kernel-build counters 除去）、
+`8a112de`（vfs-probe writable/truncate/COW clone テスト、CI memory 入力）、
+`2f750fa`/`846fa32`（old/new Core Engine A/B、arm64 PMU 4-event 化）、
+`3bf1cbf`（hash fmix64 avalanche と回帰テスト）、`584559b`（`ChunkedVec::get`
+inline hint 削除で readdir 復旧）。既定の single 経路と fixed16 既定は変えていない。
+run: vfs-probe `50668530370` 成功（`50665096342`/`50667622505` も成功）、
+arm64 engine A/B `50668527453`、rust-engine `50668528224` 成功（通常テスト・
+Z3・TLA+・Miri・fuzz smoke）、final `50668702815`。
+
+### 18.1 実装と検証
+
+**固定クラス `NameArena`（fixed16 の長名）**
+
+従来の power-of-two split + free-list 線形探索を廃止し、8 B 刻み 32 クラス
+（8..256 B、ヘッダなし、free block 先頭 4 B に次ポインタ）に変更した。
+alloc/free は O(1) で分割・合体・走査なし、slack は最大 7 B/name。image tail
+は 32×4 = 128 B。class reuse・断片化上限・reuse without growth・allocation
+failure・model random alloc/free・hash 回帰テストを追加した
+（`name_arena.rs` 7/7、通常テスト全通過、Miri 20 test binaries 全通過、
+rust-engine CI `50668528224` 成功）。`Node` 40 B / `Child` 16 B は増やさず、
+`#[repr(C)]` + `_pad` + `Kind #[repr(u8)]` で checkpoint image の未初期化
+padding を排除し、clone test の Miri 設定を `(2,8,3)` に修正した。
+
+**hash_bytes の最終混合（分布バグの修正）**
+
+8 B chunk + 長さ seed の乗算ハッシュは高速だが、低ビットが各 8 B block の
+先頭付近しか混ざらず、共通接頭辞の短名（`d00000`..`d03124`）が同一バケットに
+集中した。Core Engine harness の 3,125 ディレクトリ作成が 0.71 ms→35.4 ms
+（52×、O(n²) 線形 probe）に劣化していたため、MurmurHash3 fmix64
+（`h ^= h>>33; h *= 0xff51afd7ed558ccd; h ^= h>>33; h *= 0xc4ceb9fe1a85ec53;
+h ^= h>>33`）を追加した。`hash_avalanches_short_shared_prefix_names` 回帰
+テストを追加（32 個の `d00000..` が 64 bucket 中 20 以上に分散、共通 8 B
+接頭辞の長名で低 byte が異なる）。npm 実分布 100k 名の平均 probe は FNV
+0.438→新 0.456（cap64）、0.156→0.160（cap128）で同等、置換ディレクトリ名
+3,125 個の max probe は 12（FNV も 12）、mkdir は 0.71 ms に復帰した。
+
+**lookup・ChunkedVec・計測整備**
+
+- fixed16/packed の `find_with_hash` が `(index, Child/u32)` を返し、`lookup`
+  の二重 table_get を削除。長名は長さ不一致を先に拒否して arena 参照を回避。
+  `NameArena::eq` fast path、`ChunkedVec` の slot 演算を
+  `CHUNK_BYTES / size_of::<T>()` の定数計算にして実行時除算を除去した。
+  kernel-build の計測用 `Counters` は空 struct、`Stats` は zero、未使用の
+  `Child::TOMB` は削除した。
+- `ChunkedVec::get` の `#[inline]` hint を外すと fixed16 readdir が local
+  20.0→17.5 ns/entry に復旧し、arm64 でも old 16.1→new 16.5 ns/e（instructions
+  112→97、cycles 55→57）、lookup/rename は同等〜改善だった。
+- arm64 PMU は multiplex を避けるため 4 event（cycles/instructions/
+  L1-dcache-loads/misses、percent 100）に限定し、`fs_body_summary.py` は
+  build run のカウンタを差し引いて payload loop の per-op 値を算出する
+  （setup/build は同一 n で相殺）。CI に old/new Core Engine worktree と
+  memory sweep 入力を追加した。
+
+**mmap_direct 単一 owner の完了**
+
+- read-only: 16 page aligned window の fault-around（`vm_insert_page` +
+  `VM_MIXEDMAP`、neighbor は backing cache が uptodate の場合のみ、cold 時の
+  追加 I/O なし）。
+- writable: normal mount で backing page を直接 mapping し
+  `rustfs_direct_page_mkwrite` を追加。clone の MAP_SHARED writable は generic
+  folio fallback を維持して COW を保全。partial last page/unaligned/
+  multi-extent/hole は従来 folio 経路。
+- vfs-probe `50668530370` 成功: writable mmap 中の engine write + fsync の
+  可視性、mapping 保持中の truncate→再拡張、COW clone への writable mmap/
+  pwrite/truncate 分離と clone 間 read 整合、clone 操作後も base backing image
+  の sha256 不変、COW allocation failure、各 backend smoke を確認した。
+
+### 18.2 Core Engine 単体 A/B（VFS なし、`ns_engine`、同 runner old `4875b2e` vs new `584559b`）
+
+run `50668527453`（arm64 Neoverse-N2 Cobalt 100 @3.4GHz、n=100k、6 modes ×
+2 layouts × 3 workloads、old/new 各 36 本、4-event PMU）。x86 n=200k は final
+run の §18.4。値は old→new（ns/op、lookup は ins/op・cycles/op）。
+
+| workload | layout | build ns | lookup ns | readdir ns/e | rename ns | churn ns/op | mem MB | lookup ins/op | lookup cycles/op |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| npm | fixed16 | 227.8→**204.6** | 164.3→**127.2** | 16.1→16.5 | 4,172→**252** | 41,895→**145** | 9.20→9.37 | 380→**313** | 553→**427** |
+| npm | packed | 242.5→**228.1** | 263.4→**226.6** | 22.3→21.9 | 314→**298** | 207→**168** | 7.41→7.41 | 544→**482** | 890→**764** |
+| pnpm | fixed16 | 230.5→**207.2** | 168.8→**134.0** | 16.3→16.7 | 4,532→**253** | 42,174→**145** | 9.21→9.40 | 382→**314** | 565→**450** |
+| pnpm | packed | 246.6→**226.8** | 267.5→**223.4** | 22.3→21.8 | 314→**298** | 208→**168** | 7.42→7.42 | 543→**482** | 902→**753** |
+| cargo | fixed16 | 262.2→**224.9** | 199.8→**152.7** | 16.1→16.1 | 9,720→**260** | 42,393→**145** | 10.44→10.83 | 458→**342** | 672→**513** |
+| cargo | packed | 274.1→**240.1** | 277.7→**252.0** | 22.8→22.1 | 350→**307** | 207→**168** | 8.59→8.59 | 598→**498** | 934→**851** |
+
+- **lookup/命令数**: fixed16 は old 比 -21〜-24%（127–153 ns）、instructions
+  -18〜-25%（342–314）、cycles -21〜-24%。L1D load miss は 6.5〜7.3% でほぼ
+  同等（cargo 6.48→7.30%）。packed も -14〜-19%（223–252 ns）、instructions
+  -11〜-17%、cycles -11〜-14%。fixed16 は packed より lookup が速く
+  （127–153 vs 223–252 ns）、packed は依然メモリが -19〜-21%（7.41 vs
+  9.37 MB 等）。fixed16 の長名クラス slack により old fixed16 比の総メモリは
+  +1.9〜+3.6%（cargo +0.38 MB）、packed は不変。
+- **断片化・rename/churn**: fixed16 rename は 4.2〜9.7 µs→252〜260 ns
+  （16.6〜37.4×）、churn は 41.9〜42.4 µs→144.7 ns（290×）。build は
+  -6〜-10%。fixed16 churn のメモリは 10.48〜11.74 MB→9.38〜10.83 MB で、
+  旧 split free list の断片化 +1.3 MB が消えた。free blocks は build 0、churn
+  後も class 内 0〜6 個（free 0〜216 B）に収まる。
+- **readdir**: fixed16 は instructions 112→97（-13%）、時間は 16.1→16.5 ns/e
+  とほぼ同等（npm +2.5% は setup 差引きノイズ範囲）。packed は 22.3→21.9 と
+  instructions 180→173 で同等〜改善。
+- **packed との関係**: 固定クラス arena で fixed16 の rename/churn が packed
+  水準まで改善したため、両者は「fixed16 = lookup/build が速く +2% メモリ、
+  packed = メモリ -20% で rewrite/churn は fixed16 と同等」の 2 点になった。
+  adaptive 化は行わず、既定 fixed16 を維持し、packed はメモリ制約時の候補と
+  して残す。
+- **計測限界**: PMU は setup/build を差し引いた近似 per-op（差引きの揺れが
+  readdir など短時間 loop で数 % 出る）。arm64 runner は L2/LLC/dTLB が
+  unsupported のため L1D/cycles/instructions のみ。物理 block device は未対象。
+
+### 18.3 VFS 経由の最終評価（suite 内は同一 runner・同一条件）
+
+各 suite は 4 FS（`rustfs_old` = `f24fded`、最新 `584559b`、ext4、tmpfs）を
+同じ runner 上でシャッフル比較した。VFS-suite の runner は suite 間で異なる:
+final `50668702815`（AMD EPYC 7763）は micro/read/scale と memory の完了
+54/60 runs を採用した。final の memory step が 20 分 timeout で打ち切られ、
+残存 mount が後続 disk/workloads/mmap/backend を汚したため、disk
+`50673709251` と mmap `50673715144`（EPYC 9V74）、workloads `50674286338`
+（EPYC 9V74）、backend `50673717989`（Xeon 6975P-C）は独立 job で再実行した。
+workflow `d8f5008` で standalone 各 job が old モジュールを build するよう
+修正し、final の timeout も延長した。以下の dedicated 結果は完全で、memory は
+完了分のみ。絶対値の suite 間比較はせず、同一 suite 内の比を比較する。
+
+**メモリ予算（`memory-runs.csv` / `memory-ops.csv` / `memory-breakdown.csv`、EPYC 7763、4 threads×50k×4 KiB）**
+
+final `50668702815` の memory step は 60 runs 中 54 runs 完了（各 fs×limit
+3〜5 reps）。残りは 20 分の step timeout で、うち `rustfs_old` 128M の 1 反復が
+15 分以上進行停止して timeout を誘発した（同 cell の他 3 反復は 1.2〜1.4 s で
+成功）。new rustfs は 128M を 5/5 完走。下記は完了した 54 runs の中央値で、
+5 反復専用の再実行 job は同 suite の長時間化で採用しなかった（滞留原因は
+cgroup reclaim と旧モジュールのどちらか未確定、次ラウンドの単離項目）。
+
+| limit | fs | success | elapsed s median (min–max) | peak MB |
+|---|---|---:|---|---:|
+| 128M | rustfs_old | 3/3 (+1滞留) | 1.36 (1.19–1.39) | 128.0 |
+| 128M | rustfs | **5/5** | **1.28** (1.23–1.35) | 128.0 |
+| 128M | ext4 | 4/4 | 14.55 (12.58–15.32) | 128.0 |
+| 128M | tmpfs | **0/5 OOM** | — (rc 137) | — |
+| 256M | rustfs_old | 5/5 | 1.24 (1.20–1.29) | 256.0 |
+| 256M | rustfs | 5/5 | **1.20** (1.14–1.27) | 256.0 |
+| 256M | ext4 | 5/5 | 15.22 (10.66–16.03) | 256.0 |
+| 256M | tmpfs | 5/5 | 0.62 (0.61–0.74) | 246.8 |
+| 512M | rustfs_old | 5/5 | 0.80 (0.78–0.81) | 263.8 |
+| 512M | rustfs | 4/4 | 0.80 (0.79–0.83) | 262.2 |
+| 512M | ext4 | 4/4 | 6.62 (6.57–6.64) | 428.0 |
+| 512M | tmpfs | 4/4 | 0.61 (0.61–0.62) | 246.9 |
+
+- **低メモリ完走**: new/old RustFS は 128M でも完了し、new は 5/5 完走・old は
+  3/3 完了と 1 滞留。tmpfs は 128M で 5/5 OOM、ext4 は 128M で 14.6 s（RustFS
+  の約 11×）かかる。512M では RustFS の peak 262 MB（old 264）、ext4 428 MB、
+  tmpfs 247 MB で、RustFS は ext4 より peak が小さい。
+- **操作時間**（`memory-ops.csv`、ns/op）: 512M で read は new 2,067 / old
+  2,085 / ext4 3,242 / tmpfs 1,568、create 22.0/22.9 µs（ext4 423 µs）、
+  unlink 6.08/5.96 µs、rename 7.57/7.41 µs。256M は new/old create 38.6 µs、
+  read 15.8/24.0 µs、unlink 6.1/6.1 µs、rename 7.65/7.66 µs。128M は
+  create 39.7/45.1 µs、read 26.4/24.3 µs、unlink 6.37/6.24 µs、rename
+  7.63/7.55 µs。低メモリでは ext4 が create 708–777 µs・read 289–304 µs と
+  大きく劣化するのに対し、RustFS は old/new 同等で明確な退行なし。
+- 内訳（512M、`memory-breakdown.csv`）: rustfs file 200,012 KB + kernel
+  65,070 + anon 2,654、old file 200,012 + kernel 66,460。128M は file
+  70,112 + kernel 58,072（reclaim で file cache が縮む）。
+
+**通常操作（4 KiB、`micro-ops.csv`、EPYC 7763、2 reps 平均、ns/op）**
+
+| op | rustfs_old | rustfs | ext4 | tmpfs |
+|---|---:|---:|---:|---:|
+| create | 10,998 | 11,015 | 26,034 | 9,467 |
+| open | 2,990 | 2,966 | 3,078 | 2,954 |
+| read | 1,441 | 1,449 | 2,259 | 1,153 |
+| write | 2,010 | 2,037 | 2,638 | 1,229 |
+| rename | 5,349 | 5,412 | 28,231 | 5,779 |
+| unlink | 4,030 | 4,055 | 15,032 | 6,220 |
+| readdir | 22,861 | **20,477** | 63,283 | 42,824 |
+| stat | 1,912 | 1,951 | 1,926 | 1,863 |
+
+最新は old と ±2% 以内（readdir は -10%）。ext4 に対し create 2.4×、rename
+5.2×、unlink 3.7×、readdir 3.1×速く、tmpfs は read/write のみ速い。
+サイズ別（`micro-sizes.csv`）は 64 KiB read 5.24→5.29 µs、1 MiB read
+415→412 µs（old/new 同等、host storage 支配）、64 B write 1.75→1.66 µs、
+read path（`read.csv`）は large_warm_preopen 3.13→3.15 ms、small_warm_preopen
+1,304→1,356 ns（ext4 1,091、tmpfs 978）で退行なし。T16 並列の speedup は
+`micro-conc.csv` で read 4.84→5.09、unlink 4.71→8.55、write 3.66→2.35 と
+変動が大きく、単発値で断定しない。
+
+**ファイル数スケール（`scale.csv`、EPYC 7763、1 rep、ns/op）**
+
+| files | op | rustfs_old | rustfs | ext4 | tmpfs |
+|---:|---|---:|---:|---:|---:|
+| 100k | create | 8,503 | 8,402 | 32,708 | 9,421 |
+| 100k | read | 1,063 | 1,095 | 2,031 | 916 |
+| 100k | rename | 5,357 | 5,456 | 33,204 | 5,847 |
+| 100k | unlink | 4,124 | 4,091 | 16,529 | 6,410 |
+| 100k | readdir (ns/e) | 124.5 | **112.5** | 360.1 | 303.9 |
+| 1M | create | 8,652 | 8,518 | 42,921 | 9,454 |
+| 1M | read | 1,066 | 1,096 | 2,557 | 858 |
+| 1M | rename | 5,804 | 5,811 | 37,715 | 6,145 |
+| 1M | unlink | 4,249 | 4,244 | 26,704 | 6,501 |
+| 1M | readdir (ns/e) | 108.3 | **97.7** | 341.5 | 308.2 |
+
+最新は create/read/rename/unlink で old 同等、readdir は 100k/1M とも -10%。
+1M で ext4 は create 5.0×、rename 6.5×、unlink 6.3×遅く、tmpfs は readdir
+が 3.15×遅い。
+
+**ディスク効率（`disk.csv`、EPYC 9V74、2 reps 中央値）**
+
+- RustFS old/new は同一: small64（50k×64 B）fs_alloc 3,203,072 B（1.001×）、
+  physical writes 11.74/11.80 MB（3.668/3.686×）、small4k（20k×4 KiB）
+  81,920,000 B（1.0×）/90.45 MB（1.104×）、large64m 67,108,864 B（1.0×）/
+  71.44/71.70 MB（1.065/1.068×）。メタデータ変更による alloc 増なし。
+- ext4 は small64 で 206.1 MB（64.4×）alloc / 276.4 MB（86.4×）write、
+  small4k 1.01×/1.332×、large64m 1.0×/1.066×。tmpfs の small64 は
+  page 単位 204.8 MB（64×）、writes 12.7 MB。
+
+**既定 mmap（`mmap.csv`、EPYC 9V74、2 reps、128×64 KiB）**
+
+- RustFS old/new: cold 1,820/1,856 ns/page、warm 209/231、write_touch
+  1,439/1,536、write_msync 29.1/51.8 µs/page。既定 mmap 経路は本ラウンド
+  未変更で、msync の差は host writeback 状態の揺れと判断する（前ラウンド
+  は 34.1→30.7 µs）。ext4 152/129/524/100,231、tmpfs 215/196/922/28。
+
+**実 CI workload（`workloads.csv`、EPYC 9V74、2 reps、全 24/24 成功）**
+
+| workload | rustfs_old | rustfs | ext4 | tmpfs |
+|---|---:|---:|---:|---:|
+| npm ci (s) | 1.15 | 1.16 | 1.12 | 1.13 |
+| pnpm install (s) | 0.55 | **0.17** | 0.17 | 0.11 |
+| cargo clone+build+test (s) | 15.57 | 15.53 | 15.50 | 15.32 |
+| cargo peak (GB) | 1.293 | 1.282 | 1.176 | 0.910 |
+| pnpm install step (ms) | 506 | **140** | 159 | 96 |
+
+pnpm の range fsync 改善（old 0.55→new 0.17 s、ext4 同等、tmpfs 0.11 に
+接近）は維持。npm/cargo は old と同等。`workloads-mmap.csv` は cargo で
+read_folios 157,503（645 MB）、wp_folios 6,519（26.7 MB）、npm/pnpm は 0。
+
+**backend 候補（`backend-*.csv`、Xeon 6975P-C、2 reps、全 cfg 成功）**
+
+| cfg | cold read | warm read | write_msync | write_touch | peak write | peak read | 100k create | T16 diff write |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| single | 1,588 | 172 | 11,409 | 812 | 137.6 MB | 140.8 MB | 3,711 | 7,438 |
+| multi4 | 1,583 | 164 | 11,977 | 804 | 137.8 | 140.3 | 4,438 | **4,102** |
+| mmapdirect | **183.5** | **169** | **9,101** | 917 | **74.7** | **76.3** | 3,659 | 10,003 |
+| memvfs | **151.9** | **131.5** | **11.8** | 663 | **73.2** | **74.4** | 2,973 | 4,244 |
+| direct | 10,814 | 174 | 6,046 | 796 | 70.5 | 75.3 | 57,373 | 2,532,842 |
+| ext4 | 96 | 83.5 | 30,329 | 303 | 144.6 | 142.8 | 12,446 | 2,845 |
+| tmpfs | 165 | 145 | 11.7 | 638 | 73.2 | 75.1 | 3,082 | 4,645 |
+
+（mmap 時間は ns/page、par は ns/op。）
+
+- **mmap_direct 単一 owner 完了**: read-only は fault-around で cold
+  1,588→183.5 ns/page（-88%）、warm は 169 vs single 172 で復旧、peak read
+  140.8→76.3 MB（-46%）。writable mapping 直接化で peak write 137.6→74.7 MB
+  （-46%）、write_msync 11.4→9.1 µs/page（-20%）、write_touch 812→917 ns
+  （+13%）。8 MiB mmap write の disk write は single 11.36 MB vs mmapdirect
+  11.33 MB で追加 I/O なし、fs_alloc 8.39 MB。COW clone は writable fallback
+  で分離、truncate/write/再拡張と base backing sha256 不変を vfs-probe で確認。
+- **memvfs** は memory backend 最小単一 owner の評価用プロトタイプ（peak
+  73.2/74.4 MB、cold 151.9、write_msync 11.8 ns/page）。**direct** は batched
+  後も 100k create 57.4 µs（single 3.71 の 15×）、T16 diff write 2.53 ms
+  （single 7.44 µs の 340×）で不採用。**multi4** は T16 diff_inode_write
+  1.81×改善だが 100k create +20%、same_file_write 21.7→32.5 µs と代償ありで
+  既定 single のまま候補として保持（実 CI 2 reps でも同等〜pnpm 差のみ）。
+
+### 18.4 Core Engine 単体 x86 最終再測
+
+final run `50668702815` の x86 結果（EPYC 7763、VFS なし、`ns_engine`
+n=200k、1 run、old `4875b2e` vs new `584559b`、ns/op）。PMU は x86 にない。
+
+| workload | layout | lookup | readdir | rename | churn | mem MB |
+|---|---|---:|---:|---:|---:|---:|
+| npm | fixed16 | 223→225 | 21.5→21.0 | 9,077→**343** | 103,632→**174** | 18.37→18.73 |
+| npm | packed | 249→**212** | 25.8→24.2 | 397→397 | 234→**187** | 14.80→14.80 |
+| pnpm | fixed16 | 195→**188** | 21.4→20.0 | 10,101→**348** | 103,625→**174** | 18.42→18.79 |
+| pnpm | packed | 278→**231** | 25.7→24.5 | 393→398 | 233→**187** | 14.83→14.83 |
+| cargo | fixed16 | 297→**242** | 21.2→20.2 | 21,671→**357** | 104,792→**175** | 20.88→21.64 |
+| cargo | packed | 374→**238** | 27.7→24.1 | 448→412 | 232→**187** | 17.16→17.16 |
+
+build は fixed16 314→307 / 316→297 / 359→329 ns、packed 330→322 / 334→322 /
+376→348 で -2〜-8%。x86 の lookup は 1 run で npm fixed が横ばい・packed が
+速いなど workload 間で揺れるが、arm64 PMU（§18.2）の per-op instructions
+-18〜-25%・cycles -21〜-24% と、rename/churn の 1〜2 桁改善・メモリ +2〜4%
+（fixed16）/-0%（packed、packed は old 比 -19〜-21%）は再現した。fixed16 の
+name_arena_bytes は n=200k で npm 2,016,024 B、pnpm 2,077,392 B、cargo
+4,911,840 B、build 後の free block は 0。
+
+### 18.5 判断・残る限界
+
+- **固定クラス NameArena と hash fmix64** を既存 fixed16 に適用した結果、
+  lookup は維持〜改善（arm64 -21〜-24%、instructions -18〜-25%）、rename/
+  churn は 1〜2 桁改善し、free-list の線形走査と断片化を排除した。free block
+  は churn 後も 0〜6 個（0〜216 B）に収まる。代償は fixed16 の長名 slack
+  +1.9〜3.6%（packed は不変で -19〜-21%）で、adaptive 化は行わず既定
+  fixed16・packed は低メモリ候補の 2 点を維持する。
+- **Miri/CI**: `Node`/`Child` の padding 初期化と clone test 設定で Miri
+  失敗を解消し、local/CI とも `kfs-engine`+`kfs-engine-kernel` の通常テスト・
+  Z3・TLA+・Miri・fuzz smoke が成功（`50668528224`）。vfs-probe は mmap_direct
+  の writable/truncate/COW clone を含め成功（`50668530370`）。
+- **mmap_direct** は read-only の fault-around/writable direct/COW clone
+  fallback まで検証完了。ただし partial last page/unaligned/multi-extent/hole
+  は folio 経路のままで、既定化はせず mount option 候補。memvfs は inode
+  eviction でデータを失い評価用プロトタイプのまま。multi4 は並列 write
+  1.8×の一方 create +20% で既定 single を維持。
+- **計測上の制約**: suite 間で runner が異なる（EPYC 7763、EPYC 9V74、
+  Xeon 6975P-C、arm64 Neoverse-N2）。各 suite 内の old/new/ext4/tmpfs 比は
+  同一 runner で有効だが、suite を跨ぐ絶対値比較はしない。arm64 PMU は L1D/
+  cycles/instructions のみで L2/LLC/dTLB は unsupported、x86 は PMU なし。
+  loop block は物理 block device ではない。final job の memory/backend は
+  step timeout と残存 mount の影響で採用せず、dedicated run を採用した
+  （workflow は timeout 延長・standalone suite の old build/入力対応済み）。
+- **要求ID対応**: R1/R3/R4 は NameArena/hash/lookup/ChunkedVec/PMU 削減、
+  R3/R4/M5 は mmap_direct fault-around/writable/COW/truncate 検証、
+  R4/R6/M4 は ext4/tmpfs/old/new の同一条件比較と 3〜5-rep 低メモリ評価、
+  M4/M6/M7 は通常テスト・Miri・vfs-probe・実 workload・disk 効率の継続確認。
