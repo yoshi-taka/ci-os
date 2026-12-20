@@ -1,5 +1,0 @@
-L1-icache-load-misses
-LLC-load-misses
-LLC-loads
-dTLB-load-misses
-dTLB-loads

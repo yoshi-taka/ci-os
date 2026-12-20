@@ -656,6 +656,8 @@ def summarize_arm64_pmu(root, out):
     fields = [
         "cycles", "instructions", "cache-references", "cache-misses",
         "L1-dcache-loads", "L1-dcache-load-misses",
+        "L1-icache-load-misses", "LLC-loads", "LLC-load-misses",
+        "dTLB-loads", "dTLB-load-misses",
         "branch-instructions", "branch-misses",
     ]
     res = []
@@ -705,6 +707,14 @@ def summarize_arm64_pmu(root, out):
         l1miss = row.get("L1_dcache_load_misses_per_op")
         if l1loads:
             row["l1_load_miss_pct"] = round(100.0 * l1miss / l1loads, 2)
+        llc = row.get("LLC_loads_per_op")
+        llcm = row.get("LLC_load_misses_per_op")
+        if llc and llcm is not None and llc >= 0.01 and llcm >= 0:
+            row["LLC_load_miss_pct"] = round(100.0 * llcm / llc, 2)
+        dtlb = row.get("dTLB_loads_per_op")
+        dtlbm = row.get("dTLB_load_misses_per_op")
+        if dtlb and dtlbm is not None:
+            row["dTLB_load_miss_pct"] = round(100.0 * dtlbm / dtlb, 2)
         br = row.get("branch_instructions_per_op")
         brmiss = row.get("branch_misses_per_op")
         if br:
@@ -714,7 +724,10 @@ def summarize_arm64_pmu(root, out):
         "n", "dirs", "op", "ops", "ns_per_op", "cycles_per_op",
         "instructions_per_op", "cache_references_per_op",
         "cache_misses_per_op", "L1_dcache_loads_per_op",
-        "L1_dcache_load_misses_per_op", "branch_instructions_per_op",
+        "L1_dcache_load_misses_per_op", "L1_icache_load_misses_per_op",
+        "LLC_loads_per_op", "LLC_load_misses_per_op", "LLC_load_miss_pct",
+        "dTLB_loads_per_op", "dTLB_load_misses_per_op",
+        "dTLB_load_miss_pct", "branch_instructions_per_op",
         "branch_misses_per_op", "l1_load_miss_pct", "branch_miss_pct",
         "mem_bytes",
     ]

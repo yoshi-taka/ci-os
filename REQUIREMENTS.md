@@ -1,6 +1,6 @@
 # REQUIREMENTS
 
-最終更新: 2026-12-20
+最終更新: 2026-12-21
 状態: 要件の再整理（新機能の設計・実装は行わない）
 
 ## 1. 製品の目的
@@ -259,3 +259,28 @@ mount（`rustfs_mem_blocks=0`、`rustfs_checkpoint=` なし）。比較は ext4
   (2) 並列 create/write/rename の scaling（単一 backing inode と per-mount
   mutex）、(3) arm64 の LLC/dTLB miss は PMU unsupported で未測定、x86 は
   PMU なし。詳細と適用限界は `research/fs-body.md` §12.10。
+
+### 追加ラウンド（2026-12-20/21、commit `f24fded`、run `50641011374`）
+
+baseline を `fa3ea36`（`results/fs-body/baseline-fa3ea36/`）に固定し、
+FS 本体性能だけを継続。最終結果は `results/fs-body/`、詳細は
+`research/fs-body.md` §13。vfs-probe 回帰は `50641008523` で成功。
+
+| 領域 | 結果 | 状態 |
+|---|---|---|
+| 計測 gating / 並列監査（R4/M1/M4） | counters/lock 待ちは `rustfs_stats_enable=1` の時だけ更新。par で per-mount ctx mutex の待ちは diff-dir metadata が合計 0.37–0.78 ms/1,600 ops、write は cont 1–3 回・<0.6 µs で、write の T16 劣化は単一 backing inode の host FS inode lock が原因と確認 | 計測・監査完了。lock 分割は効果が小さく見送り |
+| mmap `read_folio`/`writepages`（R4/M4） | direct range path（lock 解放後 `kernel_read`/`kernel_write`、hole/tail のみ zero）。write_touch R/ext4 3.56→3.18、R/tmpfs 1.72→1.56。cold read は page fault/backing 支配で R/ext4 14.05→14.15。warm read 同等。msync は fsync/ホスト storage 支配で 30.1 ms（ext4 88.1、tmpfs 27.2） | 一部達成。write_touch 改善、cold/msync は限界を明記 |
+| cache/layout（R4/M4） | 16 B inline name は lookup 164→84 ns/op だが 1M でメモリ 108.8→115.5 MB（+6.7 MB）のため不採用。12 B Child のまま `NameArena` zero-copy cmp/hash/get を採用。arm64 PMU 1M lookup 372.5→300.8 ns/op、L1D load 110→82/op、L1 miss 4.74→4.05/op、instructions 493→461/op、割当 108,802,048 B で同一 | **達成（メモリ増なし）**。L1D 改善、LLC/dTLB は未対応 |
+| メモリ予算（M4/M6） | mount と backing page cache を同じ cgroup で計測。128M: RustFS 1.21 s (2/2)、ext4 13.96 s、tmpfs OOM。256M 以上は tmpfs 0.58 s が最速、RustFS 0.71–1.20 s、ext4 1.82–12.29 s。269 MB peak は file 200 MB（backing dirty）+ kernel/slab 66 MB + anon 2.4 MB | 測定範囲を明確化。RustFS は 128M で完走 |
+| ディスク（M4/M6） | allocation と physical write を分離。RustFS small64 alloc 1.001× / physical write 1.047×（3.35 MB）、ext4 は 64.4× / 73.2×、tmpfs は 64× / ~0 | **達成（区別を明記）** |
+| scale / micro / read（R1/R4） | 1M create 3.85 µs（ext4 0.09×、tmpfs 0.85×）、read 589 ns、rename 3.17 µs。micro create 0.43×/1.22×、read 0.75×/1.08×、rename 0.16×/0.98×、unlink 0.25×/0.63×。1M readdir 139.8 ns/e（ext4 0.65×、tmpfs 0.45×）は host の memory latency 差を含む | 維持（readdir の runner 差は明記） |
+| workload / pnpm（R6/M4） | npm 1.37 s = ext4/tmpfs 同等、pnpm 0.16 vs 0.14/0.12 s、cargo 20.34 s 同等。pnpmprobe 10 reps clean 0.14 s（ext4 0.13 / tmpfs 0.10）、strace 0.98 s、60/60 rc=0、counters は baseline 同一 | 維持（host による pnpm wall 変動 0.14–0.51 s は明記） |
+| tests / regression | `cargo test -p kfs-engine -p kfs-engine-kernel` 成功、vfs-probe 回帰成功、counters 1 MiB は locks 1/extents 1/backing 1/copy 1 MiB/bounce 0 | 成功 |
+
+- **追加した制約**: 通常 path では stats/lock 計測 atomic を更新しない。
+  mmap は dense store のみ direct path、legacy LRU は従来経路へ fallback。
+  `Child`/Node/Extent の割当サイズは増やさない。
+- **残る限界**: 単一 backing inode の直列化（host FS inode lock）、mmap cold
+  read の page fault/backing read、msync の backing fsync。arm64 PMU は最終
+  run で LLC/dTLB も取得できた（baseline は unsupported で A/B 不可、L2 は
+  未計測）、x86 は hardware PMU なし。詳細は `research/fs-body.md` §13.10。
