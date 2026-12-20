@@ -72,18 +72,10 @@ fn entries<N: NodeStore, T: TableStore, S: ByteStorage>(
     dir: Ino,
 ) -> Vec<(Vec<u8>, Kind)> {
     let mut v = Vec::new();
-    ns.readdir_ranges(dir, |_slot, ino, _kind, c| {
-        let stored = c.stored();
+    ns.readdir_ranges(dir, |_slot, ino, _kind, r| {
         let mut buf = [0u8; 255];
-        let name = if let Some(s) = ns.stored_view(&stored) {
-            s.to_vec()
-        } else if let Some(r) = stored.arena_range() {
-            assert!(ns.name(r, &mut buf[..r.len as usize]));
-            buf[..r.len as usize].to_vec()
-        } else {
-            Vec::new()
-        };
-        v.push((name, ns.stat(ino).unwrap().kind));
+        assert!(ns.name(r, &mut buf));
+        v.push((buf[..r.len as usize].to_vec(), ns.stat(ino).unwrap().kind));
         true
     })
     .unwrap();

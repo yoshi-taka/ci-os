@@ -74,7 +74,7 @@ fn check(n: &Namespace) {
             let mut names: Vec<Vec<u8>> = Vec::new();
             let mut subdirs = 0;
             for (name, child) in n.readdir(ino).unwrap() {
-                names.push(n.stored_view(&name).unwrap().to_vec());
+                names.push(name.to_vec());
                 let cst = n.stat(child).expect("child must be alive");
                 if cst.kind == Kind::Dir {
                     assert_eq!(cst.parent, ino, "parent link");
