@@ -69,6 +69,17 @@ jobs:
         with:
           command: url
           key: lazy-${{ github.run_id }}
+      - name: range and expiry probe
+        run: |
+          U=$(cat /tmp/lazy-restore/url.txt)
+          python3 - "$U" <<'PY'
+          import datetime, sys, urllib.parse
+          q = urllib.parse.parse_qs(urllib.parse.urlparse(sys.argv[1]).query)
+          print("sas expiry", q.get("se", [""])[0], "utc now", datetime.datetime.utcnow().isoformat())
+          PY
+          echo "eight parallel 4 KiB range requests (status bytes):"
+          seq 0 7 | xargs -P8 -I{} bash -c \
+            'off=$(( {} * 4096 )); curl -s -o /dev/null -w "%{http_code} %{size_download}\n" -r "$off-$((off+4095))" "$0"' "$U"
       - name: lazy restore
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" \
