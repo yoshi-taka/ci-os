@@ -18,12 +18,16 @@ on:
       scale_n:
         description: "file counts for the scale suite"
         default: "1000 10000 100000 1000000"
+      suites:
+        description: "space separated suites to run"
+        default: "micro read perf scale memory disk workloads"
 
 permissions:
   contents: read
 
 jobs:
   micro:
+    if: contains(github.event.inputs.suites || 'micro read perf scale memory disk workloads', 'micro')
     name: fs-body-micro
     runs-on: ubuntu-24.04
     timeout-minutes: 150
@@ -57,6 +61,7 @@ jobs:
           if-no-files-found: warn
 
   read:
+    if: contains(github.event.inputs.suites || 'micro read perf scale memory disk workloads', 'read')
     name: fs-body-read
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -90,6 +95,7 @@ jobs:
           if-no-files-found: warn
 
   perf:
+    if: contains(github.event.inputs.suites || 'micro read perf scale memory disk workloads', 'perf')
     name: fs-body-perf
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -126,6 +132,7 @@ jobs:
           if-no-files-found: warn
 
   scale:
+    if: contains(github.event.inputs.suites || 'micro read perf scale memory disk workloads', 'scale')
     name: fs-body-scale
     runs-on: ubuntu-24.04
     timeout-minutes: 240
@@ -161,6 +168,7 @@ jobs:
           if-no-files-found: warn
 
   memory:
+    if: contains(github.event.inputs.suites || 'micro read perf scale memory disk workloads', 'memory')
     name: fs-body-memory
     runs-on: ubuntu-24.04
     timeout-minutes: 180
@@ -194,6 +202,7 @@ jobs:
           if-no-files-found: warn
 
   disk:
+    if: contains(github.event.inputs.suites || 'micro read perf scale memory disk workloads', 'disk')
     name: fs-body-disk
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -227,6 +236,7 @@ jobs:
           if-no-files-found: warn
 
   workloads:
+    if: contains(github.event.inputs.suites || 'micro read perf scale memory disk workloads', 'workloads')
     name: fs-body-workloads
     runs-on: ubuntu-24.04
     timeout-minutes: 180
