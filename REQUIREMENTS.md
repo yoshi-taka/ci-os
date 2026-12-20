@@ -284,3 +284,28 @@ FS 本体性能だけを継続。最終結果は `results/fs-body/`、詳細は
   read の page fault/backing read、msync の backing fsync。arm64 PMU は最終
   run で LLC/dTLB も取得できた（baseline は unsupported で A/B 不可、L2 は
   未計測）、x86 は hardware PMU なし。詳細は `research/fs-body.md` §13.10。
+
+### 追加ラウンド 2: ゼロベース再設計の検証（2026-12-21、commit `1e5d2ec`、run `50644936053`）
+
+baseline を `f24fded`（`results/fs-body/baseline-f24fded/`）に固定。
+Core Engine / VFS Adapter / Storage Backend を分離し、単一 backing file
+前提を外した最小 backend、metadata の Pareto frontier、mmap のコスト分解を
+測定。詳細は `research/fs-body.md` §14、vfs-probe 回帰は `50644933226`。
+
+| 領域 | 結果 | 状態 |
+|---|---|---|
+| 責務分離・backend（R4/M4/M6） | Core は `DataBackend` trait のみ。C backend は single/multi(4×64KiB stripe)/cpu(4 CPU 所有 shard)/mem(xarray page)/block(評価専用 loop) を mount option で選択。engine は backend 種別を知らない。vfs-probe で multi/cpu/mem/block の I/O/mmap/rename/unlink smoke test 成功 | **達成**。通常経路は single のまま |
+| 並列 write の原因分解（R4/M1） | `--pin` par T16 diff_inode_write: single 14.7 µs、multi 6.97、cpu 5.72、mem 7.44、block 6.37、ext4 4.54 µs。same_file_write: single 15.6 µs、mem 8.94 ≈ ext4 8.85 µs。ctx lock 待ちは diff-dir で ~0.2 µs/op、write で <1%。single の残差は backing inode lock/path | **原因特定**。CPU-owned shard が最も改善 |
+| metadata Pareto（R3/R4/M4） | Node 48→40 B（parent/aux u32）、FileData 64→40 B（inline extent 1 個）、Child 16 B + 10 B inline name。1M（10 chars）: baseline Node48/Child12 108.8 MB・lookup 123.6 ns → 最終 107.5 MB・70.8 ns（build 281→235 ns）。メモリを増やさず lookup 1.75×。20 chars は Node40 のみ 110.8 MB/167 ns、採用案 127.5 MB/165 ns（長 name は Node40/Child12 が Pareto）。arm64 PMU 1M lookup L1 miss 4.05→1.91/op、instructions 461→422/op、readdir 17.7→12.9 ns/e | **達成**。短 name は Pareto 改善、長 name は代替点を明記 |
+| mmap 分解（R4/M4） | cold 2.23 µs/page = warm 0.32（fault+page cache）+ read_folio copy/snapshot ~1.75 + backing ~0.19。write_touch 1.84 µs は backend 非依存。msync 17.0 µs/page vs mem 2.19（fsync/backing ~14.8）。multi/cpu は 4 shard fsync で 45.8/38.7 に悪化。64 MiB mmap の cgroup peak は file 系 137 MB（folio cache + backing の二重）、tmpfs 72.7 MB。二重 page cache/copy 除去は候補として整理 | 分解・原因特定。二重 cache 除去は未実装 |
+| メモリ・ディスク（M4/M6） | 128M: RustFS 1.31 s (2/2)、ext4 14.01 s、tmpfs OOM。50k files の kernel/slab 66.3/65.6→64.3/63.6 MB。RustFS small64 は allocation 1.001× / physical write 1.043× で前回同等 | 維持・メモリ削減を確認 |
+| workload / pnpm（R6/M4） | npm 0.96 s = ext4/tmpfs 同等、cargo 16.20 vs 15.72/15.84 s。pnpm はこの host で 0.53 s（前回 host 0.16 s）だったが 60/60 成功、counters は locks 32,534→32,540（+6/10 reps）のみで extents/backing/copy は完全一致 | 維持（host 依存 wall を明記） |
+
+- **設計上の結論**: backing inode lock は複数 backing files（特に CPU 所有
+  shard）で実際に分離できる。ctx mutex は主因ではない。mmap の残存コストは
+  folio への copy/二重 page cache と msync の backing fsync に分かれ、前者は
+  read-only 直 mapping/batch の余地、後者は同期を弱めずには消せない。
+- **残る限界**: L2 専用 event と最終 arm64 runner の LLC/dTLB は
+  unsupported（CPU も baseline と異なる）、長 name の inline memory、
+  mmap 二重 page cache、CPU-owned の pin/ownership 要件。詳細は
+  `research/fs-body.md` §14.5。

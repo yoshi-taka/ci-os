@@ -996,3 +996,189 @@ runner の CPU/host storage 差によるもので、絶対値の A/B は pnpm �
 - arm64 PMU は最終 run で LLC/dTLB/L1-i も取得できた（baseline run は
   unsupported で A/B 不可）。L2 miss は未計測、x86 は hardware PMU なし。
   independent engine bench は VFS を含まない。
+
+## 14. ゼロベース再設計の検証: backend / metadata Pareto / mmap 分解（2026-12-21）
+
+このラウンドの baseline は前回最終 `f24fded`（結果は
+`results/fs-body/baseline-f24fded/`）、最終コードは `1e5d2ec`、全 suite は
+run `50644936053`、vfs-probe 回帰は `50644933226`（同じコードの親 vfs は
+`50644275195`）。前回の `baseline-fa3ea36/` は履歴として残す。単一 backing
+file を前提にせず、Core Engine / VFS Adapter / Storage Backend の責務を
+分け、各構造の存在理由を最小実験で測った。
+
+### 14.1 責務分離と実装
+
+- **Core Engine** (`kfs-engine` / `kfs-engine-kernel`): `backend.rs` に
+  `DataBackend`（read_at/write_at/alloc_hint）と `AllocHint` だけを追加。
+  namespace/extent/block/name_arena は backing file・block device・VFS を
+  知らないまま。Node を 40 B、Child を 16 B（10 B 以下 inline name）、
+  FileData を 40 B（inline extent 1 個）に圧縮した（§14.3）。
+- **VFS Adapter** (`vfs_probe_rust.rs` + C の VFS 操作): `KernelBackend` が
+  Core の trait を C の `kfs_base_*`/`kfs_priv_*` に接続。dense allocation は
+  backend の `align`/`shards`/`owner` hint に従う。C の VFS は inode/
+  page cache/range I/O を担当し、backend 種別を engine に渡さない。
+- **Storage Backend** (C `struct rustfs_backend`、mount option `backend=`,
+  `shards=`): **single**（既定の単一 file、GitHub Actions の通常経路を維持）、
+  **multi**（64 KiB region を 4 file に stripe）、**cpu**（64 KiB region を
+  CPU ごとの所有 shard に配置。setup/worker を `tid % ncpu` に pin して
+  評価）、**mem**（xarray 4 KiB page、`GFP_KERNEL_ACCOUNT`。性能分解用）、
+  **block**（評価時だけ `losetup` で作る専用 loop block device。安全のため
+  システム device は使わない）。clone の base は read-only、priv は mount
+  ごと。`backend=mem`/`block` は clone 不可。`khint` は
+  `kfs_data_align/data_shards/data_owner` で engine に意見だけを渡す。
+- vfs-probe に multi/cpu/mem/block の write/read/mmap/rename/unlink/readdir
+  smoke test を追加し、`50644933226` で成功。既存の single checkpoint/clone/
+  LRU/COW/sendfile テストも成功。
+
+### 14.2 backend 比較（run `50644936053`, 3 reps 中央値）
+
+`fs_body_par` を `--pin` で実行（setup と worker を同じ CPU に固定）。
+64 KiB × 80 iters/thread、T16 の mean ns:
+
+| cfg | same_file_write | diff_inode_write | diff_inode_read | diff_dir_create | same_dir_create |
+|---|---:|---:|---:|---:|---:|
+| single | 15,567 | 14,655 | 5,301 | 8,675 | 15,761 |
+| multi4 | 11,924 | 6,972 | 5,483 | 8,642 | 15,669 |
+| cpu4 | 11,975 | **5,717** | 5,108 | 7,857 | 14,800 |
+| mem | 8,941 | 7,440 | 7,305 | 7,913 | 17,206 |
+| block | 54,940 | 6,374 | 5,480 | 7,864 | 14,876 |
+| ext4 | 8,848 | 4,542 | 4,847 | 28,334 | 391,348 |
+| tmpfs | 40,454 | 8,332 | 6,711 | 9,444 | 21,351 |
+
+- **diff inode write の直列化は下層 inode lock**: single の T1→T16 は
+  2.1→14.7 µs に悪化するが、multi4 6.97 µs、cpu4 5.72 µs、block 6.37 µs
+  と 2.1–2.6× 改善。cpu4 は「alloc も write も同じ CPU の shard」で
+  4 CPU に分散し ext4 に近い。mem は backing inode がないため 7.44 µs。
+  same_file_write は multi/cpu でも 11.9 µs（同じ shard/同じ target に
+  集まるため）で、mem 8.94 µs ≈ ext4 8.85 µs。single の 15.6 µs は
+  VFS/engine ではなく backing file 経由の residual。
+- **ctx mutex は主因ではない**: diff_dir_create の RustFS lock wait は全
+  cfg で 0.41–0.48 ms / 2,240 ops（~0.2 µs/op）、mean 8 µs の 2–6%。
+  write の lock wait は single 0.5 µs、multi 9.8 µs、cpu 29 µs（各合計）で
+  mean の 1% 未満。diff_inode/same_file write の差は ctx lock ではない。
+- **VFS/engine の下限**: ops 1k files の 4 KiB read/write は mem 1.22/1.34 µs、
+  single 1.51/1.98 µs、ext4 2.39/2.52 µs、tmpfs 1.25/1.22 µs。create は
+  mem 8.57 µs、single 11.1 µs、ext4 21.9 µs。mem は backing file/page cache
+  を外した VFS+engine+memory copy の下限を与える。
+- **block** は same_file で 55 µs と遅い（block device 経路の直列化）。
+  diff_inode_write/read は single より良いが dedicated device は評価専用。
+- **物理 I/O**（mmap write 8 MiB、`backend-io.csv`）: mem と tmpfs は
+  diskstats 4 KiB 程度（RAM）、file/block 系は 19–26 MB、fs_alloc は
+  single/multi/cpu/block 15.6 MB、ext4 9.7 MB、mem 0。file 系の 15.6 MB は
+  host ext4 の preallocation/rounding を含む。
+
+### 14.3 metadata Pareto frontier と重複情報の監査
+
+`ns_pmu` の 1M entries（128 dirs, 10 chars = inline 対象 / 20 chars = arena
+fallback）を同一ホストで A/B。単位は bytes、lookup/build/readdir は ns/op
+（または ns/entry）。3 つの measured point:
+
+| layout | w10 mem | w10 lookup | w10 build | w20 mem | w20 lookup |
+|---|---:|---:|---:|---:|---:|
+| A: Child12 arena, Node48 (f24fded) | 108,802,048 | 123.6 | 281.1 | 118,820,864 | 159.3 |
+| B: Child12 arena, Node40 | 100,757,504 | 124.5 | 281.7 | 110,776,320 | 167.1 |
+| C: Child16 + 10B inline, Node40 (採用) | **107,487,232** | **70.8** | **234.9** | 127,528,960 | 165.2 |
+| 参考: Child16 inline, Node48 (前回棄却) | 115,531,776 | 83.9 | 248 | — | — |
+
+- **16 B inline をメモリ増だけで棄却しない**: 前回は Child 16 B の table
+  増（12→16 B × 高水位 2×cap で 1M あたり +16.8 MB）だけを見たが、
+  Node を 48→40 B（parent u32, aux u32）に圧縮すると 1M で -8 MB。
+  C は A に対して **メモリ -1.31 MB かつ lookup 1.75×・build 1.20×・
+  readdir ~1.4×** と、両軸で A を支配する。B は最短メモリ（A -8.0 MB）だが
+  lookup は A と同等。C は 10 文字以下で B より 7 MB 多い代わりに
+  lookup 1.76×。20 文字超では C の table 増が残り B がメモリ優位なので、
+  Pareto 点は B と C の 2 点（A は C に支配される）。今回は一般的な
+  短い名前と L1 局所性を優先して C を採用し、B は長 name 用の代替点として
+  残す。
+- **VFS inode / Node / FileData の重複監査**: VFS inode は `i_ino`,
+  `i_mode`, `i_nlink`, `i_size`, `i_private(aux)` と address_space を持ち、
+  Node も parent/kind/nlink/opens/size/table/children_len/mode/aux を持つ。
+  VFS 操作を engine lock なしで行うため kind/mode/nlink/size の mirror は
+  残す。`aux`（file handle+1）は Node.aux と i_private に重複するが、
+  i_private は hot path の handle 取得、Node.aux は checkpoint/re-iget 用で
+  現状は両方必要。Node から parent を u32、aux を u32 にして 40 B に、
+  FileData は inline extent を 2→1 にして 64→40 B（-24 B/file、2 extent 目
+  以降は arena へ spill）。合計 Node+FileData で -32 B/file。50k files の
+  memory suite（4G）では kernel 66.3→64.3 MB（slab 65.6→63.6 MB）。
+- **L1/L2 局所性**: 最終 arm64 run（Neoverse-N2, Cobalt 100）と
+  baseline-f24fded（Neoverse-V3, Cobalt 200）は **CPU が異なる**ため ns の
+  絶対比較は参考値。1M lookup は 300.8→174.1 ns/op、instructions
+  461.4→421.7/op、L1D load 82.1→106.4/op、L1D miss 4.05→1.91/op
+  （miss 4.93%→1.79%）、build の L1D miss 9.87→5.24/op、readdir
+  17.7→12.9 ns/e・instructions 133→98.5/op・miss 0.029→0.009/op。
+  inline により arena random access が消え、Node40/FileData40 で総
+  footprint が縮む方向。最終 runner は LLC/dTLB/L2 専用 event が
+  unsupported で、baseline 側の LLC/dTLB 値も CPU が違うため A/B には
+  使わない（`pmu-arm64-unsupported.txt`）。L2 miss の数値は出さない。
+- arm64 の `mem_bytes` は 10k/100k/1M で 942,080 / 12,435,456 /
+  107,487,232 B（A は 999,424 / 12,156,928 / 108,802,048 B）。
+
+### 14.4 mmap のコスト分解（run `50644936053`, 3 reps 中央値, ns/page）
+
+128×64 KiB、anon は同じ 8 MiB の無名 mapping の read/write fault。
+
+| cfg | cold read | warm read | write_touch | write_msync | anon read/write fault |
+|---|---:|---:|---:|---:|---:|
+| single | 2,229.8 | 317.8 | 1,842.6 | 17,002.4 | — |
+| multi4 | 2,221.4 | 294.0 | 1,875.3 | 45,767.5 | — |
+| cpu4 | 2,238.5 | 311.5 | 1,865.6 | 38,652.0 | — |
+| mem | 2,035.6 | 291.0 | 1,727.9 | 2,191.3 | — |
+| block | 2,278.4 | 300.4 | 1,882.9 | 27,821.7 | — |
+| ext4 | 212.5 | 209.1 | 582.1 | 66,762.5 | — |
+| tmpfs | 321.7 | 311.5 | 1,222.2 | 28.3 | — |
+| anon | — | — | — | — | 706.1 / 1,691.1 |
+
+- **page fault + minor fault/PTE**: anon read fault 0.71 µs/page、file warm
+  read 0.29–0.32 µs/page（mmap/munmap と minor fault を含む）。RustFS の
+  warm は page-cache hit で backend を触らず、全 cfg 同じ。
+- **read_folio の engine snapshot + folio copy**: cold mem 2.04 µs − warm
+  0.29 µs ≈ 1.75 µs/page（segment snapshot、page cache 確認、mem page →
+  folio の 1 copy、zero fill）。single は 2.23 µs で backing file page cache
+  経由の kernel_read が +0.19 µs。multi/cpu/block もほぼ同じで、cold read
+  の差は backing 層より folio への copy が支配的。
+- **write fault + dirty**: write_touch は 1.73–1.88 µs/page で backend
+  非依存。cold read_folio を含むため ext4 0.58 / tmpfs 1.22 より高い。
+- **writepages + 同期**: mem msync 2.19 µs/page（mem page への writepages
+  copy のみ、fsync なし）に対し single 17.0 µs/page。差 ~14.8 µs/page が
+  `vfs_fsync`/backing disk。multi/cpu は 4 shard を各々 fsync するため
+  45.8/38.7 µs/page と悪化する。tmpfs は 0.028 µs/page、ext4 は 66.8。
+  msync の削減は同期を弱めずには難しく、ここでは fsync 支配と特定するに
+  留める。
+- **メモリの二重 page cache**（64 MiB を write する `backend-memory`
+  cell、cgroup 1G、exact peak）: single/multi4/cpu4/block は 136.9–137.6 MB
+  （file ~131 MB）、mem は 135.6 MB（file 65.5 + kernel 66.7）、tmpfs は
+  72.7 MB（file/shmem 65.5）、ext4 は 144.2 MB。RustFS は mmap で
+  RustFS の folio page cache と backend storage の両方に 64 MiB を持つ。
+  tmpfs は 1 層。`backend-io.csv` の disk write は mem/tmpfs ~4 KiB に対し
+  file/block 系 19–26 MB。
+- **必要な処理と不要な中間層**: page fault/PTE、page cache、dirty folio の
+  writepages、MS_SYNC の fsync は意味論上必要。除去・削減候補は (1) 二重
+  page cache と read_folio/writepages の copy（read-only mapping を
+  backing page の直接 fault、または memory/direct backend 化）、
+  (2) folio ごとの segment snapshot/read_folio 呼び出しを readahead/大きな
+  folio でまとめる、(3) multi-shard の fsync 回数、(4) msync は fsync を
+  含むため同期を落とさない限り不変。今回は (1)–(3) の候補を計測し、
+  実装は見送った。
+
+### 14.5 回帰・残課題
+
+- micro/scale/read/memory/disk は同一 runner 差を含むが、1M readdir は
+  139.8→84.8 ns/e（R/ext4 0.65→0.33、R/tmpfs 0.45→0.26）、micro readdir
+  0.46→0.38（R/ext4）、micro read/write は R/ext4 0.75→0.65 / 0.86→0.77。
+  一部の micro は runner が遅く絶対値が上がったため run 内比で読む。
+- memory suite: 128M は RustFS 1.31 s（2/2）vs ext4 14.01 s、tmpfs OOM。
+  4G の RustFS kernel/slab は 66.3/65.6→64.3/63.6 MB（Node40/FileData40）。
+  `mem` backend の pages は `kernel` に、file/block 系の backing cache は
+  `file` に計上される。
+- disk: RustFS small64 は fs_alloc 1.001×・physical write 1.043×（3.34 MB）、
+  ext4 64.4× / 72.9×、tmpfs 64× / ~0。前回と同等。
+- workload: npm 0.96 s = ext4/tmpfs 同等、cargo 16.20 vs 15.72/15.84 s。
+  pnpm はこの host で 0.53 s（ext4 0.15、tmpfs 0.10）だったが、pnpmprobe
+  60/60 成功、counters は locks 32,534→32,540（+6/10 reps）、extents/
+  backing/copy bytes は完全一致。前回 0.16 s の host もあり、RustFS code
+  の変更は rename path を含めていない。host 依存の wall 変動として記録する。
+- 残課題: (1) 単一 backing file 以外を通常運用にするか（CPU-owned は
+  pin/ownership が必要、block は評価専用）、(2) mmap の二重 page cache と
+  folio copy の削減、(3) 長 name 用の Child12/Node40 と短 name 用
+  Child16/Node40 の選択または adaptive slot、(4) arm64 の LLC/dTLB/L2 を
+  同一 CPU で測る（現 runner は unsupported）。
