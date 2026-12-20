@@ -378,6 +378,29 @@ impl<S: ByteStorage> NameArena<S> {
     fn write(&mut self, off: usize, data: &[u8]) -> bool {
         self.store.write_bytes(off, data)
     }
+
+    /// Free-list occupancy: (blocks, bytes) currently reusable in the arena.
+    /// Walk-only (no hot-path cost); stops on a corrupt/cyclic list.
+    pub fn free_stats(&self) -> (usize, usize) {
+        let mut blocks = 0usize;
+        let mut bytes = 0usize;
+        let limit = self.store.len() / HDR as usize + 1;
+        for cls in 0..NCLASS {
+            let mut cur = self.free_head[cls];
+            let mut guard = 0usize;
+            while cur != NIL && guard < limit {
+                let (next, len) = self.header(cur);
+                if len < HDR {
+                    break;
+                }
+                blocks += 1;
+                bytes += len as usize;
+                cur = next;
+                guard += 1;
+            }
+        }
+        (blocks, bytes)
+    }
 }
 
 impl<S: ByteStorage + AsRef<[u8]>> NameArena<S> {

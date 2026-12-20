@@ -471,6 +471,40 @@ jobs:
           retention-days: 30
           if-no-files-found: warn
 
+  engine:
+    if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe engine arm64-pmu par mmap backend pnpm-ab', 'engine')
+    name: fs-body-engine
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: build real Core Engine layout bench
+        run: |
+          RUSTFLAGS='--cfg kernel_build' cargo build --release \
+            --manifest-path experiments/rust-fs/Cargo.toml \
+            -p kfs-engine-kernel --example ns_engine
+      - name: run real Core Engine layout bench
+        run: |
+          mkdir -p fs-body-engine/engine
+          BIN=experiments/rust-fs/target/release/examples/ns_engine
+          for wk in npm pnpm cargo; do
+            for lay in fixed16 packed; do
+              for mode in build lookup readdir rename unlink churn; do
+                "$BIN" "$lay" "$mode" "$wk" 200000 2000000 results/fs-body/workloads-names.csv \
+                  > "fs-body-engine/engine/out-${wk}-${lay}-${mode}.txt" 2>&1
+              done
+            done
+          done
+          cat fs-body-engine/engine/out-*.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fs-body-engine
+          path: fs-body-engine/
+          retention-days: 14
+          if-no-files-found: warn
+
   arm64-pmu:
     if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend pnpm-ab', 'arm64-pmu')
     name: fs-body-arm64-pmu
@@ -561,6 +595,25 @@ jobs:
             done
           done
           cat arm64-pmu/layouts/out-*.txt
+      - name: run real engine layout bench with arm64 PMU
+        run: |
+          RUSTFLAGS='--cfg kernel_build' cargo build --release \
+            --manifest-path experiments/rust-fs/Cargo.toml \
+            -p kfs-engine-kernel --example ns_engine
+          mkdir -p arm64-pmu/engine-layouts
+          BIN=experiments/rust-fs/target/release/examples/ns_engine
+          EVENTS="cycles,instructions,cache-references,cache-misses,L1-dcache-loads,L1-dcache-load-misses,L1-icache-load-misses,LLC-loads,LLC-load-misses,dTLB-loads,dTLB-load-misses,branch-instructions,branch-misses"
+          for wk in npm pnpm cargo; do
+            for lay in fixed16 packed; do
+              for mode in build lookup readdir rename unlink churn; do
+                sudo perf stat -x, -e "$EVENTS" \
+                  -o "arm64-pmu/engine-layouts/perf-${wk}-${lay}-${mode}.csv" -- \
+                  "$BIN" "$lay" "$mode" "$wk" 100000 1000000 results/fs-body/workloads-names.csv \
+                  > "arm64-pmu/engine-layouts/out-${wk}-${lay}-${mode}.txt" 2>&1
+              done
+            done
+          done
+          cat arm64-pmu/engine-layouts/out-*.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -14,7 +14,9 @@
 use core::ops::{Deref, DerefMut};
 
 use kfs_engine::name_arena::NameArena;
-use kfs_engine::namespace::{Child, NamespaceOver, Node, NodeStore, TableStore};
+use kfs_engine::namespace::{
+    Child, NamespaceOver, Node, NodeStore, SlotStore, TableStore,
+};
 use kfs_engine::{Error, Result};
 
 use crate::chunked::{ChunkSource, ChunkedVec};
@@ -516,6 +518,216 @@ impl<S: ChunkSource + Clone, const INLINE: usize, const INDEX: usize> TableStore
         off: usize,
     ) -> Result<usize> {
         ChunkedTables::image_read(self, base, span, off)
+    }
+}
+
+/// 4-byte hash-slot tables from a chunked slab, carved by a buddy
+/// allocator. Free blocks carry their order tag and doubly linked list in
+/// the first three slots (the minimum block is 8 slots / 32 bytes).
+pub struct ChunkedSlots<S: ChunkSource, const INLINE: usize, const INDEX: usize> {
+    mem: ChunkedVec<S, u32, INLINE, INDEX>,
+    free: [u64; MAX_ORDER as usize + 1],
+    total: usize,
+}
+
+const SLOT_FREE_BASE: u32 = 0xffff_0000;
+
+fn slot_free_tag(order: u8) -> u32 {
+    SLOT_FREE_BASE | order as u32
+}
+
+impl<S: ChunkSource + Clone, const INLINE: usize, const INDEX: usize>
+    ChunkedSlots<S, INLINE, INDEX>
+{
+    pub const fn new(src: S) -> Self {
+        Self {
+            mem: ChunkedVec::new(src),
+            free: [0; MAX_ORDER as usize + 1],
+            total: 0,
+        }
+    }
+
+    pub fn chunks(&self) -> usize {
+        self.mem.chunks()
+    }
+
+    /// Logical slots reserved in the chunked table arena.
+    pub fn slots(&self) -> usize {
+        self.mem.len()
+    }
+
+    fn push(&mut self, order: u8, off: usize) -> Result<()> {
+        let head = self.free.get(order as usize).copied().unwrap_or(0);
+        let tag = slot_free_tag(order);
+        let Some(a) = self.mem.get_mut(off) else {
+            return Err(Error::Invalid);
+        };
+        *a = if head > u32::MAX as u64 { 0 } else { head as u32 };
+        if let Some(b) = self.mem.get_mut(off + 1) {
+            *b = 0;
+        } else {
+            return Err(Error::Invalid);
+        }
+        if let Some(c) = self.mem.get_mut(off + 2) {
+            *c = tag;
+        } else {
+            return Err(Error::Invalid);
+        }
+        if head != 0 {
+            let h = head as usize - 1;
+            if let Some(p) = self.mem.get_mut(h + 1) {
+                *p = off as u32 + 1;
+            } else {
+                return Err(Error::Invalid);
+            }
+        }
+        if let Some(f) = self.free.get_mut(order as usize) {
+            *f = off as u64 + 1;
+        }
+        Ok(())
+    }
+
+    fn unlink(&mut self, order: u8, off: usize) {
+        let next = self.mem.get(off).copied().unwrap_or(0);
+        let prev = self.mem.get(off + 1).copied().unwrap_or(0);
+        if prev == 0 {
+            if let Some(f) = self.free.get_mut(order as usize) {
+                *f = next as u64;
+            }
+        } else if let Some(p) = self.mem.get_mut(prev as usize - 1) {
+            *p = next;
+        }
+        if next != 0 {
+            if let Some(n) = self.mem.get_mut(next as usize - 1 + 1) {
+                *n = prev;
+            }
+        }
+    }
+
+    fn clear(&mut self, off: usize, order: u8) {
+        let n = 1usize << order;
+        for i in 0..n {
+            if let Some(s) = self.mem.get_mut(off + i) {
+                *s = 0;
+            }
+        }
+    }
+
+    fn alloc_order(&mut self, order: u8) -> Result<u64> {
+        if order < MIN_ORDER || order > MAX_ORDER {
+            return Err(Error::NoMem);
+        }
+        for o in order..=MAX_ORDER {
+            if self.free.get(o as usize).copied().unwrap_or(0) != 0 {
+                let off = (self.free[o as usize] - 1) as usize;
+                self.unlink(o, off);
+                let cur = off;
+                let mut co = o;
+                while co > order {
+                    co -= 1;
+                    let buddy = cur + (1usize << co);
+                    self.push(co, buddy)?;
+                }
+                self.clear(cur, order);
+                return Ok(pack(order, cur));
+            }
+        }
+        let need = 1usize << order;
+        let aligned = self.total.div_ceil(need) * need;
+        let new_total = core::cmp::max(self.total.saturating_mul(2), aligned + need);
+        if new_total > (1usize << 31) {
+            return Err(Error::NoMem);
+        }
+        while self.mem.len() < new_total {
+            self.mem.push(0)?;
+        }
+        let mut off = self.total;
+        let mut size = new_total - self.total;
+        while size > 0 {
+            let by_size = usize::BITS - 1 - size.leading_zeros();
+            let by_align = if off == 0 {
+                by_size
+            } else {
+                off.trailing_zeros()
+            };
+            let o = core::cmp::min(by_size, by_align) as u8;
+            self.push(o, off)?;
+            off += 1usize << o;
+            size -= 1usize << o;
+        }
+        self.total = new_total;
+        for o in order..=MAX_ORDER {
+            if self.free.get(o as usize).copied().unwrap_or(0) != 0 {
+                return self.alloc_order(order);
+            }
+        }
+        Err(Error::NoMem)
+    }
+
+    fn free_order(&mut self, order: u8, off: usize) -> Result<()> {
+        if order < MIN_ORDER || order > MAX_ORDER || off >= self.total {
+            return Err(Error::Invalid);
+        }
+        let mut o = order;
+        let mut a = off;
+        loop {
+            if o >= MAX_ORDER {
+                return self.push(o, a);
+            }
+            let buddy = a ^ (1usize << o);
+            let is_free = buddy < self.total
+                && self
+                    .mem
+                    .get(buddy + 2)
+                    .is_some_and(|c| *c == slot_free_tag(o));
+            if !is_free {
+                return self.push(o, a);
+            }
+            self.unlink(o, buddy);
+            a = core::cmp::min(a, buddy);
+            o += 1;
+        }
+    }
+}
+
+impl<S: ChunkSource + Clone, const INLINE: usize, const INDEX: usize> SlotStore
+    for ChunkedSlots<S, INLINE, INDEX>
+{
+    fn alloc(&mut self, min: usize) -> Result<u64> {
+        let need = min.max(1 << MIN_ORDER).next_power_of_two();
+        let order = need.trailing_zeros() as u8;
+        self.alloc_order(order)
+    }
+
+    fn cap(&self, t: u64) -> usize {
+        if t == 0 {
+            0
+        } else {
+            1usize << order_of(t)
+        }
+    }
+
+    fn get(&self, t: u64, i: usize) -> u32 {
+        if t == 0 || i >= self.cap(t) {
+            return 0;
+        }
+        self.mem.get(off_of(t) + i).copied().unwrap_or(0)
+    }
+
+    fn set(&mut self, t: u64, i: usize, v: u32) {
+        if t == 0 || i >= self.cap(t) {
+            return;
+        }
+        if let Some(s) = self.mem.get_mut(off_of(t) + i) {
+            *s = v;
+        }
+    }
+
+    fn free(&mut self, t: u64) {
+        if t == 0 {
+            return;
+        }
+        let _ = self.free_order(order_of(t), off_of(t));
     }
 }
 

@@ -1084,6 +1084,123 @@ def summarize_pnpm_ab(root, out):
 
 
 
+def summarize_engine_layouts(root, out):
+    """Real Core Engine layout benchmark output (ns_engine), x86 and arm64."""
+    dirs = [
+        ("x86_64", os.path.join(root, "engine")),
+        ("arm64", os.path.join(root, "arm64-pmu", "engine-layouts")),
+    ]
+    rows = []
+    pmu_fields = [
+        "cycles", "instructions", "cache-references", "cache-misses",
+        "L1-dcache-loads", "L1-dcache-load-misses",
+        "L1-icache-load-misses", "LLC-loads", "LLC-load-misses",
+        "dTLB-loads", "dTLB-load-misses",
+        "branch-instructions", "branch-misses",
+    ]
+
+    def read_out(path):
+        if not os.path.exists(path):
+            return {}
+        lines = [l.strip() for l in open(path, errors="replace") if l.strip()]
+        if not lines:
+            return {}
+        res = {}
+        for part in lines[-1].split(","):
+            if "=" in part:
+                k, v = part.split("=", 1)
+                res[k] = v
+        return res
+
+    def read_perf(path):
+        vals = {}
+        if not os.path.exists(path):
+            return vals
+        for line in open(path, errors="replace"):
+            if not line.strip() or line.startswith("#"):
+                continue
+            toks = [t.strip() for t in line.split(",")]
+            if len(toks) < 3 or toks[0] == "<not supported>":
+                continue
+            v = num(toks[0])
+            if v is not None:
+                vals[toks[2]] = v
+        return vals
+
+    for runner, d in dirs:
+        if not os.path.isdir(d):
+            continue
+        perf_cache = {}
+        for fname in sorted(os.listdir(d)):
+            if not fname.startswith("out-") or not fname.endswith(".txt"):
+                continue
+            stem = fname[len("out-"):-len(".txt")]
+            parts = stem.split("-")
+            if len(parts) != 3:
+                continue
+            wk, lay, mode = parts
+            info = read_out(os.path.join(d, fname))
+            if not info:
+                continue
+            n = int(float(info.get("n", 0) or 0))
+            ops = float(info.get("ops", 0) or 0)
+            if ops <= 0:
+                continue
+            row = {
+                "runner": runner, "workload": wk, "layout": lay,
+                "mode": mode, "n": n,
+                "dirs": int(float(info.get("dirs", 0) or 0)),
+                "ops": int(ops),
+                "ns_per_op": round(float(info.get("ns_per_op", 0) or 0), 3),
+                "build_ns": int(float(info.get("build_ns", 0) or 0)),
+                "mem_bytes": int(float(info.get("mem_bytes", 0) or 0)),
+                "struct_bytes": int(float(info.get("struct_bytes", 0) or 0)),
+                "table_slots": int(float(info.get("table_slots", 0) or 0)),
+                "record_live_bytes": int(float(info.get("record_live_bytes", 0) or 0)),
+                "record_arena_bytes": int(float(info.get("record_arena_bytes", 0) or 0)),
+                "record_free_bytes": int(float(info.get("record_free_bytes", 0) or 0)),
+                "record_reuses": int(float(info.get("record_reuses", 0) or 0)),
+                "record_frees": int(float(info.get("record_frees", 0) or 0)),
+                "probes_per_op": round(
+                    float(info.get("probes", 0) or 0) / ops, 3),
+            }
+            if runner == "arm64":
+                pf = os.path.join(d, f"perf-{stem}.csv")
+                if os.path.exists(pf):
+                    vals = read_perf(pf)
+                    perf_cache[(wk, lay, mode)] = (ops, vals)
+                    bkey = (wk, lay, "build")
+                    bops, bvals = perf_cache.get(bkey, (0, {}))
+                    b_info = read_out(os.path.join(d, f"out-{wk}-{lay}-build.txt"))
+                    bscale_ops = float(b_info.get("n", 0) or 0) if b_info else 0
+                    for ev in pmu_fields:
+                        if ev not in vals:
+                            continue
+                        v = vals[ev]
+                        if mode != "build" and ev in bvals and bscale_ops:
+                            # Build process has the same n build entries; its
+                            # per-op baseline is subtracted from the op run.
+                            v -= bvals[ev] * (n / bscale_ops) if bscale_ops else 0
+                        row[ev.replace("-", "_") + "_per_op"] = round(v / ops, 3)
+                    l1l = row.get("L1_dcache_loads_per_op")
+                    l1m = row.get("L1_dcache_load_misses_per_op")
+                    if l1l and l1m is not None:
+                        row["l1_miss_pct"] = round(100.0 * l1m / l1l, 2)
+            rows.append(row)
+    if not rows:
+        return
+    cols = [
+        "runner", "workload", "layout", "mode", "n", "dirs", "ops",
+        "ns_per_op", "build_ns", "mem_bytes", "struct_bytes", "table_slots",
+        "record_live_bytes", "record_arena_bytes", "record_free_bytes",
+        "record_reuses", "record_frees", "probes_per_op",
+    ]
+    for ev in pmu_fields:
+        cols.append(ev.replace("-", "_") + "_per_op")
+    cols.append("l1_miss_pct")
+    write_csv(os.path.join(out, "engine-layouts.csv"), rows, cols)
+
+
 def main():
     if len(sys.argv) != 3:
         sys.exit("usage: fs_body_summary.py <artifact-root> <outdir>")
@@ -1118,6 +1235,7 @@ def main():
         summarize_backend(root, out)
     if os.path.isdir(os.path.join(root, "pnpm-ab")):
         summarize_pnpm_ab(root, out)
+    summarize_engine_layouts(root, out)
     print(f"wrote summaries to {out}")
 
 

@@ -16,4 +16,4 @@ pub mod chunked;
 pub mod namespace_kernel;
 
 pub use chunked::{ChunkSource, ChunkedExtents, CHUNK_BYTES};
-pub use namespace_kernel::{ChunkedNodes, ChunkedTables, KernelNamespace};
+pub use namespace_kernel::{ChunkedNodes, ChunkedSlots, ChunkedTables, KernelNamespace};

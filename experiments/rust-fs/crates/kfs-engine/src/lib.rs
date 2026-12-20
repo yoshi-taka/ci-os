@@ -42,8 +42,10 @@ pub use extent::{Extent, ExtentMap, Segment};
 pub use log::{Rec, RecKind, Super};
 pub use name_arena::{ByteStorage, NameArena, NameRange};
 #[cfg(not(kernel_build))]
-pub use namespace::{Namespace, VecNodes, VecTables};
+pub use namespace::{Namespace, VecNodes, VecSlots, VecTables};
+#[cfg(not(kernel_build))]
+pub use namespace::{PackedNamespace, PackedNamespaceOver};
 pub use namespace::{
-    Child, Ino, Kind, Node, NodeStore, Stat, Stats, TableStore,
+    Child, Ino, Kind, Node, NodeStore, PackedName, RecordArena, SlotStore, Stat, Stats, TableStore,
 };
 pub use pool::Pool;
