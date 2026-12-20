@@ -328,6 +328,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
       - name: probe arm64 PMU availability
         run: |
           sudo apt-get update -qq || true
@@ -359,6 +360,36 @@ jobs:
             perf stat -x, -e cycles,instructions,cache-misses -- true 2>&1 || true
           ' > arm64-pmu/probe.txt 2>&1
           cat arm64-pmu/probe.txt
+      - name: build independent engine PMU bench
+        run: |
+          RUSTFLAGS='--cfg kernel_build' cargo build --release \
+            --manifest-path experiments/rust-fs/Cargo.toml \
+            -p kfs-engine-kernel --example ns_pmu
+      - name: run independent engine PMU bench
+        run: |
+          mkdir -p arm64-pmu/engine
+          BIN=experiments/rust-fs/target/release/examples/ns_pmu
+          EVENTS="cycles,instructions,cache-references,cache-misses,L1-dcache-loads,L1-dcache-load-misses,L1-icache-load-misses,LLC-loads,LLC-load-misses,dTLB-loads,dTLB-load-misses,branch-instructions,branch-misses"
+          for n in 10000 100000 1000000; do
+            dirs=$(( n / 100 ))
+            [ "$dirs" -gt 128 ] && dirs=128
+            [ "$dirs" -lt 1 ] && dirs=1
+            sudo perf stat -x, -e "$EVENTS" \
+              -o "arm64-pmu/engine/perf-build-n${n}.csv" -- \
+              "$BIN" build "$n" "$dirs" 0 1 \
+              > "arm64-pmu/engine/out-build-n${n}.txt" 2>&1
+            sudo perf stat -x, -e "$EVENTS" \
+              -o "arm64-pmu/engine/perf-lookup-n${n}.csv" -- \
+              "$BIN" lookup "$n" "$dirs" 10000000 1 \
+              > "arm64-pmu/engine/out-lookup-n${n}.txt" 2>&1
+            reps=$(( (10000000 + n - 1) / n ))
+            [ "$reps" -gt 10000 ] && reps=10000
+            sudo perf stat -x, -e "$EVENTS" \
+              -o "arm64-pmu/engine/perf-readdir-n${n}.csv" -- \
+              "$BIN" readdir "$n" "$dirs" 0 "$reps" \
+              > "arm64-pmu/engine/out-readdir-n${n}.txt" 2>&1
+          done
+          cat arm64-pmu/engine/out-*.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:

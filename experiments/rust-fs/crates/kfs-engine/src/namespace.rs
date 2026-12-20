@@ -717,11 +717,6 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
         self.find_with_hash(n, name, hash)
     }
 
-    fn child(&self, dir: Ino, name: &[u8]) -> Result<Ino> {
-        let (_, c) = self.child_slot(dir, name)?;
-        Ok(c.ino as Ino + 1)
-    }
-
     fn child_slot(&self, dir: Ino, name: &[u8]) -> Result<(usize, Child)> {
         let n = self.dir(dir)?;
         let hash = self.hash_name(name);
@@ -841,6 +836,7 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
         if let Some(n) = self.nodes.get_mut(Self::handle(dir)?) {
             n.table = new;
         }
+        #[cfg(not(kernel_build))]
         let old_cap = if old != 0 { self.tables.cap(old) } else { 0 };
         if old != 0 {
             self.tables.free(old);
