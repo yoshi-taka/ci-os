@@ -446,6 +446,7 @@ jobs:
           git worktree add --detach "$OLD" "${{ inputs.old_ref || 'f24fded' }}"
           make -j"$(nproc)" -C "$OLD/experiments/rust-freestanding/vfs_probe"
           cp "$OLD/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" "$RUNNER_TEMP/rustfs_old.ko"
+          cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
       - name: run interleaved pnpm A/B
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
