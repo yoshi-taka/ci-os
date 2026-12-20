@@ -425,11 +425,16 @@ mkdir -p "$CMNT/l0" "$CMNT/l1"
 t0=$(date +%s%N)
 mount -t rustfs "$CKBACK" "$CMNT/l0" || fail "lifecycle mount0"
 t1=$(date +%s%N)
+echo "from-a" > "$CMNT/l0/secret" || fail "lifecycle write a"
 umount "$CMNT/l0" || fail "lifecycle clear0"
 t2=$(date +%s%N)
 [ "$(cat "$LP/rustfs_release_pending")" -ge 1 ] || fail "lifecycle not pending"
-# A new workspace is usable while the old one is only logically cleared.
+# A new workspace is usable while the old one is only logically cleared, and
+# the cleared workspace's private data is not visible in it.
 mount -t rustfs "$CKBACK" "$CMNT/l1" || fail "lifecycle mount1"
+[ ! -e "$CMNT/l1/secret" ] || fail "lifecycle data leaked"
+echo "from-b" > "$CMNT/l1/secret" || fail "lifecycle write b"
+[ "$(cat "$CMNT/l1/secret")" = from-b ] || fail "lifecycle data aliased"
 umount "$CMNT/l1" || fail "lifecycle clear1"
 [ "$(cat "$LP/rustfs_release_pending")" -ge 2 ] || fail "lifecycle pending growth"
 sleep 4

@@ -21,6 +21,28 @@ CI および Coding Agent 向けに、大量のファイルを含む短命な作
 | R6 | 既存 CI/Agent ツールの動作 |
 | R7 | 正常稼働中のデータ保全と隔離 |
 
+## 2.1 Workspace lifecycle（中心抽象化）
+
+Workspace を VM の launch / reset / terminate に対応する状態機械として扱う。
+
+| 操作 | 意味 | 現行の実装 |
+|---|---|---|
+| Allocate | 空の Workspace を確保 | 空 backing への mount、`Ctx` とルート namespace のみ確保 |
+| Restore | image から復元 | checkpoint 付き mount（chunk 参照のみ、file copy なし） |
+| Clone | 共有 image から複製 | clone mount + private backing + COW |
+| Clear | 論理破棄 | `put_super`。`rustfs_defer_release=1` では retired list へ O(1) で移動 |
+| Release | 物理回収 | release kthread が ctx 破棄、private の unlink、image ref の detach |
+
+- Allocate / Clear / Release はファイル数に比例する処理を可能な限り持たない。
+  空 Workspace は `Ctx`（5,992 B）とルート namespace chunk だけを確保し、
+  データとディスクは必要になった時点で確保する。
+- Clear / Release はファイル単位の削除ではなく Workspace 単位の状態破棄を
+  基本とする。
+- 論理破棄（Clear）と物理回収（Release）を分けて測る。測定は
+  `rustfs_release_pending` と `rustfs_release_total_ns`（module parameter）で行う。
+- 世代履歴と任意時点への rollback は要求しない。
+- GitHub-hosted VM の終了時に不要となる処理は省略する。
+
 ## 3. 評価指標
 
 | ID | 指標 | 主な測定手段 |
@@ -59,7 +81,7 @@ Lazy Restore は独立した実験機能として扱い、FS 本体の完成条�
 | R2 | base/private backing file、file page cache、direct data path | **達成** | データは backing file 上。private は mount ごと |
 | R3 | 48 B node、密な inode 番号、共有 checkpoint image、`Ctx` 5,992 B、chunk 単位 COW | **一部** | metadata 主体では ext4/OverlayFS より低い（512 MiB, W=16 で 222 vs 285/524 MiB）。build 主体では OverlayFS より高い（W=4 で 3.5 vs 2.3 GiB）。1M image 164 MiB は cgroup 外 |
 | R4 | per-ctx lock、4 KiB data path、SIMD なし | **一部** | lock 待ちは 8.86 s → 0.19 s（OSS W=4）。CPU 時間・メモリ帯域の専用測定は未実施 |
-| R5 | checkpoint からの clone mount、private backing、ctx 一括破棄 | **達成** | 10k: 生成 43 ms、破棄 421 ms。64 workspace を 1 GiB で完走 |
+| R5 | Workspace lifecycle（Allocate/Restore/Clone/Clear/Release）、private backing、Clear と Release の分離 | **達成（機構）／測定は一部** | mount 3 ms、Clear 2 ms（in-kernel 3 µs）、Release 合計 100 µs（2 回）。64 workspace を 1 GiB で完走。0/10k/100k/1M の sweep は未完 |
 | R6 | VFS: read/write、mmap、truncate、rename、unlink、hardlink、symlink、mode、readdir | **一部** | ripgrep の `cargo build` が RustFS 上で完走。git/pnpm/go を含む実 CI ツール列の通し確認は未完了 |
 | R7 | mount ごとの namespace/data、base の read-only、COW 失敗時の旧データ保持、per-ctx lock | **達成** | 64 同時 mount で隔離・hash 不変・部分上書き・COW 失敗を確認 |
 
@@ -101,7 +123,10 @@ Lazy Restore は独立した実験機能として扱い、FS 本体の完成条�
 3. **R6**: git、cargo build/test、pnpm install、go build を RustFS 上で通す。
    失敗する操作を列挙し、POSIX 完全準拠ではない範囲を明記する。
 4. **R7 / R5**: 同時 mount・unmount、I/O エラー、COW 失敗、ctx 上限の
-   回帰試験を継続する。
+   回帰試験を継続する。Workspace lifecycle は 0 / 10k / 100k / 1M files で
+   Allocate・Clear・Release・物理回収・反復時の資源増加・次 Workspace が
+   使えるまでの時間を測り、遅延回収を繰り返した際の参照寿命とデータ漏洩も
+   確認する。
 5. **R1**: 1M files を VFS 経由で操作する試験（ingest だけでなく）。
 6. **M8**: 対応カーネル範囲、module の build/install 手順、cache 生成・
    転送・mount の費用を文書化する。
