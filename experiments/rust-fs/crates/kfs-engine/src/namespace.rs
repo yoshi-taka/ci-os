@@ -486,9 +486,10 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
     ) -> Result<()> {
         check_name(new_name)?;
         let new_hash = self.hash_name(new_name);
-        let (old_at, old_c) = self.child_slot(old_dir, old_name)?;
+        let (mut old_at, mut old_c) = self.child_slot(old_dir, old_name)?;
         let ino = old_c.ino as Ino + 1;
         let kind = self.node(ino)?.kind;
+        let old_table = self.node(old_dir)?.table;
         if old_dir == new_dir && same_bytes(old_name, new_name) {
             return Ok(());
         }
@@ -523,6 +524,12 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
 
         // Reserve before mutating: hash table room and the new name bytes.
         self.child_reserve(new_dir, 1)?;
+        // A same-directory reserve can rehash the table and move slots.
+        if old_dir == new_dir && self.node(old_dir)?.table != old_table {
+            let (at, c) = self.child_slot(old_dir, old_name)?;
+            old_at = at;
+            old_c = c;
+        }
         let name = self.names.alloc(new_name)?;
 
         if let Some(t) = target {

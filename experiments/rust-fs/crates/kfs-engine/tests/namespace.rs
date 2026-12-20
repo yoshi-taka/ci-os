@@ -109,6 +109,47 @@ fn rename_dir_over_empty_dir_and_errors() {
 }
 
 #[test]
+fn rename_same_dir_survives_table_rehash() {
+    let mut n = ns();
+    for i in 0..6 {
+        n.create(ROOT, format!("f{i}").as_bytes(), Kind::File).unwrap();
+    }
+    // cap=8 with 6 live entries: renaming in the same dir triggers a
+    // rehash to cap=16 in child_reserve, which moves the old slot.
+    n.rename(ROOT, b"f0", ROOT, b"g0").unwrap();
+    assert_eq!(n.lookup(ROOT, b"f0").unwrap(), None);
+    let ino = n.lookup(ROOT, b"g0").unwrap().unwrap();
+    assert!(n.stat(ino).is_some());
+    for i in 1..6 {
+        assert!(n.lookup(ROOT, format!("f{i}").as_bytes()).unwrap().is_some());
+    }
+    let mut names: Vec<_> = n
+        .readdir(ROOT)
+        .unwrap()
+        .map(|(name, _)| name.to_vec())
+        .collect();
+    names.sort();
+    let mut want = vec![b"g0".to_vec()];
+    for i in 1..6 {
+        want.push(format!("f{i}").into_bytes());
+    }
+    want.sort();
+    assert_eq!(names, want);
+
+    // Rename over an existing target in the same directory also rehashes.
+    for i in 0..4 {
+        n.create(ROOT, format!("k{i}").as_bytes(), Kind::File).unwrap();
+    }
+    n.create(ROOT, b"h0", Kind::File).unwrap();
+    n.create(ROOT, b"h1", Kind::File).unwrap();
+    assert_eq!(n.readdir(ROOT).unwrap().count(), 12);
+    n.rename(ROOT, b"h0", ROOT, b"h1").unwrap();
+    assert_eq!(n.lookup(ROOT, b"h0").unwrap(), None);
+    assert!(n.lookup(ROOT, b"h1").unwrap().is_some());
+    assert_eq!(n.readdir(ROOT).unwrap().count(), 11);
+}
+
+#[test]
 fn readdir_ranges_reports_kinds_without_node_lookup() {
     let mut n = ns();
     let f = n.create(ROOT, b"file", Kind::File).unwrap();
