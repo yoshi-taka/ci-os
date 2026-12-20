@@ -1126,10 +1126,6 @@ backend_mount() { # cfg label
 		RUSTFS_MOUNT_OPTS="backend=mem"
 		mount_fs rustfs "$label"
 		;;
-	single_evict)
-		RUSTFS_MOUNT_OPTS="backend=single,cache=evict"
-		mount_fs rustfs "$label"
-		;;
 	direct)
 		RUSTFS_MOUNT_OPTS="backend=direct"
 		mount_fs rustfs "$label"

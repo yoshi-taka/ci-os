@@ -646,7 +646,7 @@ os.unlink(os.path.join(root, "b.bin"))
 PY
 	rm -rf "$dir"
 }
-for spec in "backend=multi,shards=4" "backend=cpu,shards=4" "backend=mem" "backend=single,cache=evict" "backend=direct"; do
+for spec in "backend=multi,shards=4" "backend=cpu,shards=4" "backend=mem" "backend=direct"; do
 	rm -f /tmp/rustfs-be.img /tmp/rustfs-be.img.b*
 	insmod "$HERE/rustfs_probe.ko" rustfs_mem_blocks=0 || fail "be insmod $spec"
 	truncate -s 64M /tmp/rustfs-be.img

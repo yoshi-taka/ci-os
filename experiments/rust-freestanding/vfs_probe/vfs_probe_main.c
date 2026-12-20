@@ -124,7 +124,6 @@ struct rustfs_backend {
 	char *priv_paths[RUSTFS_BACKEND_MAX];
 	u32 nbase;
 	u32 npriv;
-	bool evict_cache;
 	u64 mem_len;
 	struct xarray pages;
 };
@@ -142,7 +141,6 @@ struct rustfs_fs_context {
 	char *build_dir;
 	char *priv_dir;
 	char *backend;
-	char *cache;
 	int shards;
 };
 
@@ -1315,15 +1313,6 @@ static int rustfs_be_open(struct rustfs_mount *m, struct fs_context *fc,
 		return -ENOMEM;
 	be->kind = kind;
 	be->shards = shards;
-	if (fctx && fctx->cache) {
-		if (!strcmp(fctx->cache, "evict"))
-			be->evict_cache = true;
-		else {
-			m->be = NULL;
-			kfree(be);
-			return -EINVAL;
-		}
-	}
 	if (kind == RUSTFS_BE_MEM)
 		xa_init(&be->pages);
 	m->be = be;
@@ -1394,36 +1383,6 @@ fail:
 	kfree(privbase);
 	rustfs_be_destroy(m);
 	return err;
-}
-
-/* Single-owner cache experiment: after mmap copies data between a backing
- * file and the VFS folio cache, flush dirty backing pages to storage and
- * evict the backing page cache so only the VFS page cache retains data. */
-static void rustfs_be_evict_range(struct rustfs_mount *m, u64 doff, size_t len)
-{
-	struct rustfs_backend *be = m ? m->be : NULL;
-	bool priv;
-
-	if (!be || !be->evict_cache || be->kind == RUSTFS_BE_MEM)
-		return;
-	priv = doff >= RUSTFS_BASE_LIMIT;
-	if (priv)
-		doff -= RUSTFS_BASE_LIMIT;
-	while (len) {
-		struct rustfs_be_dest d;
-		size_t l;
-
-		if (rustfs_be_resolve(m, priv, doff, &d))
-			break;
-		l = min_t(size_t, len, d.contig);
-		filemap_write_and_wait_range(d.f->f_mapping, d.off,
-					     d.off + (loff_t)l - 1);
-		invalidate_inode_pages2_range(d.f->f_mapping,
-					      d.off >> PAGE_SHIFT,
-					      (d.off + (loff_t)l - 1) >> PAGE_SHIFT);
-		doff += l;
-		len -= l;
-	}
 }
 
 static int rustfs_be_fsync_range(struct rustfs_mount *m, bool priv, u64 off,
@@ -1710,9 +1669,6 @@ static ssize_t rustfs_read_kbuf_direct(struct rustfs_mount *m, u32 ctx,
 
 				if (n < 0)
 					return n;
-				if (n > 0)
-					rustfs_be_evict_range(m, doffs[i],
-							 (size_t)n);
 				if ((size_t)n < l)
 					memset(dst + n, 0, l - (size_t)n);
 			}
@@ -1760,7 +1716,6 @@ static ssize_t rustfs_write_kbuf_direct(struct rustfs_mount *m, u32 ctx,
 				return done ? (ssize_t)done : n;
 			if (!n)
 				return done ? (ssize_t)done : -EIO;
-			rustfs_be_evict_range(m, doffs[i], (size_t)n);
 			if (is_new[i]) {
 				cr = rustfs_write_commit(ctx, h, pos + done,
 							 doffs[i], (u64)n);
@@ -3486,15 +3441,6 @@ static int rustfs_parse_monolithic(struct fs_context *fc, void *data)
 			}
 			kfree(fctx->backend);
 			fctx->backend = v;
-		} else if (!strcmp(p, "cache")) {
-			char *v = kstrdup(eq, GFP_KERNEL);
-
-			if (!v) {
-				kfree(opts);
-				return -ENOMEM;
-			}
-			kfree(fctx->cache);
-			fctx->cache = v;
 		} else if (!strcmp(p, "shards")) {
 			int n = 0, r = kstrtoint(eq, 0, &n);
 
@@ -3519,7 +3465,6 @@ static void rustfs_free_fs_context(struct fs_context *fc)
 	kfree(fctx->build_dir);
 	kfree(fctx->priv_dir);
 	kfree(fctx->backend);
-	kfree(fctx->cache);
 	kfree(fctx);
 	fc->fs_private = NULL;
 }
