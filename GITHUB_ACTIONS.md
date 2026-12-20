@@ -11,9 +11,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-unknown-none
+      # No Rust toolchain or kernel headers are needed for the prebuilt path.
       - uses: yoshi-taka/ci-os@main
         id: ws
         with:
@@ -28,8 +26,7 @@ jobs:
 
 Inputs: `mount-point` (required), `source`, `checkpoint`, `mem-blocks`
 (default 0), `reuse-backing` (default false), `prebuilt-module`,
-`prebuilt-sha256`, `fallback` (default true), `github-token` (default
-`github.token`).
+`prebuilt-sha256`, `fallback` (default true).
 Outputs: `mounted`, `fallback`, `module-source` (`prebuilt`, `build`, or
 `fallback`), `timings` (`download_ms`, `verify_ms`, `build_ms`, `insmod_ms`,
 `mount_ms`, `total_ms` for the steps that ran).
@@ -110,9 +107,11 @@ anything.
 
 ## Supported kernels
 
-Tested on the GitHub-hosted `ubuntu-24.04` x86_64 runner (Linux 7.0 Azure
-kernel). Any kernel with matching headers and module loading enabled should
-work; the action falls back if it does not.
+Tested on the GitHub-hosted `ubuntu-24.04` x86_64 runners (Linux 7.0 Azure
+and AWS kernels). The `modules` release carries an attested module for each
+published kernel release; any kernel without a matching asset uses the
+source-build path when headers and `rustc` are available, and falls back
+otherwise.
 
 ## Benchmarks
 
@@ -127,6 +126,15 @@ runner, 4 vCPU, 16 GiB):
   ext4 copy.
 - Checkpoint image: 1.6 MB at 10k files, 14.6 MiB at 100k, 164 MiB at 1M.
 - Module build ~8-10 s, `insmod` 4-11 ms, mount 2-3 ms.
+- Prebuilt release acquisition (download + Node Sigstore verification + insmod +
+  mount): 0.42-0.60 s in single-run timing and 0.34-0.63 s across 8 runners
+  (runs `50621757003`, `50621795535`, `50621832065`, `50621881475`); no rustc,
+  kernel headers, or `gh` CLI required.
+- 100k-file cache restore through the action (same runner, random order, 5
+  repeats, run `50621958898`): total p50 3.57 s RustFS vs 12.23 s ext4 (0.29x),
+  peak memory 1.29 GiB vs 2.91 GiB, image 15.3 MB vs 1.06 GB. OSS build/test
+  is near parity/slightly faster overall; pnpm cold install is slower in its
+  install phase (0.58 s vs 0.17 s) and shows no consistent total advantage.
 
 Build-heavy workloads are the weak case: at W=4 with ripgrep, RustFS peaked at
 3.5 GiB versus 2.3 GiB for OverlayFS because the private backing's page cache

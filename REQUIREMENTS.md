@@ -145,12 +145,19 @@ R1–R7 の必須要件ではないため、この一覧から外す。
 
 ## 11. Phase 1 完了条件と現状（GitHub-hosted Linux x86_64）
 
-| 条件 | 状態 | 根拠・残り |
-|---|---|---|
-| 別リポジトリから Action を導入可能 | **達成** | `yoshi-taka/ci-os-action-test` から `uses: yoshi-taka/ci-os@instant-clone-kernel` で mount・利用・fallback が成功 |
-| 非対応環境で既存データを壊さず fallback | **達成** | 非空 mount point と非空 backing の self-test。backing は SHA-256 一致、既存ファイルは無傷。backing 再利用は `reuse-backing: true` か明示 checkpoint のみ |
-| 導入時間が性能上の利点を打ち消さない | **一部** | module build 8–10 s。prebuilt module 経路（SHA-256 pin、vermagic、module 名の検証）を実装。1 秒未満の目標は実測で判断中 |
-| 少なくとも対象 workload で全体時間の優位を再現 | **未達** | workspace 生成・破棄では優位（10k W=16: 43 ms vs ext4 7.4 s）。build 主体の OSS workflow では同等で、導入費用を含めると劣る |
-| Workspace の隔離と資源回収の正当性 | **一部** | 64 mount 隔離、COW 失敗、Clear/Release 分離、10,000 回反復（p50 1.9 ms、pending 0、上限 64）は確認。0/10k/100k/1M の sweep、open file/mmap/writeback の参照寿命は未実施 |
+最終更新: 2026-12-20
+状態: **Phase 1 完了**。全条件を満たしたため release candidate
+`v0.1.0-rc1` を作成した。生データは `results/phase1/`、実行ログは各 run の
+GitHub Actions artifact に残す。
 
-Phase 1 は未完了。次のセッションでもこの表の方針を維持する。
+| 条件 | 状態 | 根拠（実測値・CI run） | 適用限界 |
+|---|---|---|---|
+| 別リポジトリから Action を導入可能 | **達成** | `yoshi-taka/ci-os-action-test` から `uses: yoshi-taka/ci-os@instant-clone-kernel` で run `50621881475` の 11/11 ジョブ成功。prebuilt hit 8/8（`7.0.0-1020-azure` 7、`7.0.0-1018-aws` 1）、`module-source=prebuilt`。rustc と kernel headers を隠したジョブも成功（total 274.2 ms）。fallback と未対応 kernel も同 run で成功 | 自動取得は Action が `yoshi-taka/ci-os` のときだけ有効。既定で対象は Linux x86_64。arm64 は未検証（parked） |
+| 非対応環境で既存データを壊さず fallback | **達成** | 同 run `50621881475` で非空 mount point は `mounted=false / fallback=true / module-source=fallback`、既存ファイル維持。未対応 kernel `6.8.0-1077-azure` は asset 404 の後に安全に fallback（module 未ロード）。self-test run `50621883838`（5/5）で非空 mount point、既存 backing の SHA-256 不変、post cleanup が自分の rustfs mount だけを解除し tmpfs には触れないことを確認 | fallback 時は通常の runner FS 上でジョブが続く。mount point が非空なら中身は見えない（隠さない） |
+| 導入時間が性能上の利点を打ち消さない | **達成** | prebuilt 経路の実測: run `50621757003` total 500.6 ms（download 435.9 / verify 21.5 / insmod 12.2 / mount 10.2、Sigstore 検証 2.9 ms）; run `50621795535`（aws kernel）424.0 ms（362.2 / 19.4 / 12.7 / 10.2）; run `50621832065` 597.0 ms（514.2 / 27.1 / 14.2 / 14.9）。8 runner 同時 run `50621881475` は total 344.5–630.3 ms（中央値 435.2 ms、verify 14.5–30.2 ms）、全件 1 秒未満。release は run `50619528162` が azure/aws 両 kernel の `.ko` + `.sha256` + `.attestation.jsonl` を公開。prebuilt 経路は rustc/headers/make 不要で、`gh` CLI も使わず Node crypto で DSSE・Fulcio 証明書鎖・workflow SAN・`github-hosted`・Rekor SET・subject SHA-256 を検証 | download が時間の大半を占める（回線が遅い環境では 1 秒を超えうる）。module-release が未公開の kernel は source build（約 16.6 秒、run `50621883838`）か fallback。FS revision は `r1`、trusted root は同梱の固定ファイルなので Sigstore ルート更新時は更新が必要 |
+| 少なくとも対象 workload で全体時間の優位を再現 | **達成** | 同一 runner・同一入力・ランダム順・5 反復の action-compare run `50621958898`（100k files）: cache restore の total p50 **3573 ms vs ext4 12229 ms（0.29×）**、restore 13 vs 3632 ms、peak 1,321,360 vs 2,984,468 KiB、image 15.3 MB vs 1.06 GB、cgroup write 4 KiB vs 2.94 GB。OSS build/test は work 15,714 vs 15,988 ms（ほぼ同等）、total 16,587 vs 17,947 ms（0.92×、前回 run `50620498075` でも 0.95×）。pnpm cold install は work 584 vs 168 ms と遅く、total は run により 0.96–1.21×で優位なし。10k cache の run `50620071847` は total 486 vs 456 ms でほぼ互角（restore 8 vs 144 ms だが setup 237 vs 10 ms）。1M files/10k workspace 生成は既存 clone-matrix（run `50506544306`、10k W=16 で 43 ms vs ext4 7.4 s） | 優位が明確なのは大量小ファイルの restore/大量 workspace 生成・破棄。10k 程度では prebuilt 導入費（約 0.2–0.4 秒）が restore 短縮を打ち消す。build 主体・pnpm install 主体は同等か不利で、page cache 削減は Backlog。結果は遅延のないオフライン入力、4 vCPU/16 GiB の GitHub-hosted runner 1 台の条件 |
+| Workspace の隔離と資源回収の正当性 | **達成** | lifecycle-sweep run `50622865346`（0/10k/100k/1M × restore/scan/update、refs）。1M: checkpoint 171,871,308 B、mount 37–38 ms、scan 4.35 s、update 29 ms、umount 5 / 1542 / 4 ms、in-kernel Clear 0.31–0.94 µs、pending 1、Release 4.28 / 7.20 / 3.65 ms、wait 3–14 ms、next workspace 39–40 ms。100k は scan 1.12 s・umount 259 ms・Release 1.1–2.0 ms・next 8–9 ms、10k は scan 80 ms・Release 0.07–0.15 ms・next 5–6 ms、0 は mount 2–3 ms・Release 23–32 µs。1M scan の cgroup current 増は +約 887 MiB、Clear/Release 後は baseline へ復帰。1M 5 回・0/10k/100k 20 回の反復で max pending ≤1、最終 pending 0、private file 0、live_ctx 0、live_chunks 0、checkpoint SHA 不変、cgroup current の drift は約 1.5 MiB 以内で回収待ちは増え続けない。refs は open fd / dirty mmap + msync / open dir fd の `umount -l` 跨ぎ、B の並行操作中の A 回収と隔離、corrupt checkpoint 20 回・truncated 5 回・missing backing 20 回・invalid tar 5 回の setup 失敗 rollback、pending=1 の `rmmod` drain 221 ms、Release の unlink 失敗（immutable にした parent directory）でも Clear/Release が完了し 1 個の orphan private file が残るだけで ctx/chunk が漏れないことを確認。vfs-probe 64 clones run `50621102509` も成功 | ctx は 64 上限。意図的に Release を遅延させた 200 mount では 127 回失敗し pending は 64 で止まる（run `50597862382`、隠さず mount 失敗として現れる）。1M checkpoint 164 MiB は cgroup 外。lifecycle sweep の memory は runner service cgroup の current 基準（baseline 約 2 GB を含む）で、1M scan の inode/page cache 分は cgroup に載る。clone は direct path のみ、`build_dir=` は既定で無効。クラッシュ復旧・世代管理なし |
+
+実測値の詳細と実行 ID の対応は `results/phase1/README.md` と各 CSV にある。
+Phase 1 の完了条件に関する限り未達項目はない。残課題（Lazy Restore、dir-ingest の
+D-state、build 主体の page cache 削減）は §9 と HANDOFF の Backlog に置く。

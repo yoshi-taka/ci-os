@@ -1,7 +1,9 @@
 # HANDOFF: Phase 1（GitHub-hosted Linux x86_64 Actions）
 
 最終更新: 2026-12-20
-次のセッションはこの文書と `REQUIREMENTS.md`（特に §11）から始める。
+状態: **Phase 1 完了**（release candidate `v0.1.0-rc1`）。
+次のセッションはこの文書と `REQUIREMENTS.md`（特に §11）、
+`results/phase1/README.md` から始める。
 
 ## 立場
 
@@ -12,47 +14,62 @@
   ロックフリー化、汎用 FS 化、Agent 向け追加機構、他クラウド対応。
 - 新しい研究課題を見つけても、Phase 1 を妨げない限り backlog に書くだけ。
 
-## ブランチと状態
+## 直近の green
 
-- 作業ブランチ: `instant-clone-kernel`（`main` は workflow 登録用の commit を含む）。
-- 権威ある文書: `REQUIREMENTS.md` §11（完了条件と現状）、`GITHUB_ACTIONS.md`。
-- 直近の green:
+- 最終検証:
+  - 第三者 prebuilt/fallback: `50621881475`（`yoshi-taka/ci-os-action-test`、11/11）
+  - Action self-test: `50621883838`（5/5、post cleanup 所有権含む）
+  - prebuilt 導入時間: `50621757003`, `50621795535`, `50621832065`（424–597 ms）
+  - module-release（azure + aws、attestation bundle）: `50619528162`
+  - lifecycle sweep 0/10k/100k/1M + refs: `50622865346`（5/5）
+  - action-compare 100k: `50621958898`（5 反復、ランダム順、同一 runner）
+  - vfs-probe 64 clones: `50621102509`
+  - 手元の結果: `results/phase1/`
+- 以前の記録:
   - vfs-probe 64 clones: `50537558010`, `50585113984`
-  - rustfs-action self-test: `50613470840`（4 ジョブ）
-  - module-release: `50613468607`
+  - module-release 初回: `50613468607`
   - 第三者利用: `50603312078`（`yoshi-taka/ci-os-action-test`）
   - lifecycle 10,000 回: `50597862382`
   - clone matrix 1M: `50506544306`
+
+## ブランチと状態
+
+- 作業ブランチ: `instant-clone-kernel`（`main` は workflow 登録用の commit を含む）。
+- 権威ある文書: `REQUIREMENTS.md` §11（完了条件と実測値）、`GITHUB_ACTIONS.md`、
+  `results/phase1/`。
 
 ## 実装済み
 
 - カーネルモジュール `experiments/rust-freestanding/vfs_probe/`:
   per-mount `Ctx`、共有 checkpoint image（refcount）、private backing への COW、
-  per-ctx lock、Clear（論理破棄）と Release（kthread による物理回収）の分離。
+  per-ctx lock、Clear（論理破棄）と Release（kthread による物理回収）の分離、
+  lifecycle 計測用の module parameter（clear/release ns、live_ctx、live_chunks）。
 - 導入 Action: リポジトリ直下 `action.yml`（main + post cleanup）。
-  - kernel/arch/headers/rustc の確認、module build/load、空 mount point への mount、
-    post で unmount/rmmod。
+  - 対応 kernel の prebuilt を `modules` release から自動取得し、検証後 insmod/mount。
+    検証は Node crypto によるオフラインの Sigstore 検証（DSSE、Fulcio 鎖、
+    workflow SAN、github-hosted、Rekor SET、subject SHA-256）と vermagic・
+    module 名・FS revision。prebuilt 経路は rustc / kernel headers / gh CLI 不要。
+  - `module-source`（prebuilt / build / fallback）と `timings` を出力。
   - 非空 mount point・非空 backing は拒否して fallback（既存データを壊さない）。
-  - `prebuilt-module` + `prebuilt-sha256`、または release asset の自動取得
-    （`rustfs_probe-<uname -r>-<arch>-r1.ko` + `.sha256`、vermagic と module 名を検証）。
-- `module-release` workflow が kernel-matched module を `modules` release へ公開。
+  - post cleanup は `/proc/self/mountinfo` で自分の rustfs mount だけを解除。
+  - `prebuilt-module` + `prebuilt-sha256` の明示指定にも対応。
+- `module-release` workflow が複数 runner kernel 向けの module、`.sha256`、
+  `.attestation.jsonl` を `modules` release へ公開。
 
-## 未達（Phase 1 の blocker）
+## 完了した検証
 
-1. **導入時間**: release module の自動取得が実際に hit する条件の確認と、
-   取得・検証・insmod・mount の合計 1 秒未満の実測。
-2. **Lifecycle 最終検証**: 0 / 10k / 100k / 1M files ×
-   restore 直後 / 全走査後 / 生成・更新後の Allocate・umount 全体・
-   put_super 内部・Release 完了・次 Workspace 利用可能時間・メモリ・ディスク・
-   回収待ち数。open file / mmap / writeback / 並行操作の参照寿命、隔離、
-   setup 途中失敗の rollback、post cleanup の mount 識別と所有権、
-   回収失敗時の挙動。
-3. **実 CI 比較**: 別リポジトリから Action を導入し、ext4 と同一 runner・
-   同一入力・ランダム順・複数回反復で比較。対象は pnpm cold install、
-   大量小ファイルの cache restore、OSS build/test。p50・ばらつき・成功率・
-   peak memory・物理 I/O・ディスク・導入費用を含める。
-4. **§11 の更新**: 各項目に実測値と CI run を紐付け、達成 / 未達 / 適用限界を
-   明記する。全項目達成時のみ release candidate を作る。
+1. **導入時間**: prebuilt 自動取得 8/8 hit（azure/aws）、rustc/headers を隠しても成功。
+   total 424–597 ms（8 runner 中央値 435 ms）、verify 14–30 ms。
+   fallback と未対応 kernel も安全に確認。
+2. **Lifecycle 最終検証**: 0/10k/100k/1M × restore/scan/update、反復 20/5 回、
+   1M の Clear / Release / 次 workspace 利用可能時間、open fd / dirty mmap +
+   writeback / dir fd / 並行操作 / setup 失敗 rollback / Release unlink 失敗 /
+   pending 中の rmmod drain、post cleanup 所有権まで確認。
+3. **実 CI 比較**: 同一 runner・同一入力・ランダム順・5 反復。
+   100k cache restore は total 3573 vs ext4 12229 ms（0.29×）、peak memory
+   1.29 vs 2.91 GiB。OSS build/test は同等〜やや優位、pnpm cold install は
+   install 相が遅く優位なし。詳細と run ID は `REQUIREMENTS.md` §11。
+4. **§11 の更新と RC**: 全条件に実測値と CI run を紐付け、`v0.1.0-rc1` を作成。
 
 ## 既知の制約と罠
 
@@ -74,10 +91,12 @@
 
 ## 次のセッションの手順
 
-1. `git switch instant-clone-kernel && git status` と直近の green を確認。
-2. `REQUIREMENTS.md` §11 の未達項目から作業を選ぶ。commit message に
-   要件 ID（R1–R7 / M1–M8）を書く。
-3. 各作業の後、実測値と CI run を §11 に追記する。
+1. `git switch instant-clone-kernel && git status` と `REQUIREMENTS.md` §11、
+   `results/phase1/README.md` を確認。
+2. Phase 1 は完了済み。新しいアーキテクチャ（CAS、SIMD、Lazy Restore 追加開発、
+   世代管理、独自キャッシュ等）には、明示的な指示なしに着手しない。
+3. 追加作業を行う場合は要件 ID（R1–R7 / M1–M8）を commit message に書き、
+   実測値と CI run を §11 に追記する。
 
 ## 主なコマンド
 
@@ -91,6 +110,11 @@ gh workflow run use.yml --repo yoshi-taka/ci-os-action-test
 
 # Prebuilt module release
 gh workflow run module-release.yml --ref instant-clone-kernel
+
+# Lifecycle / action comparison
+gh workflow run lifecycle-sweep.yml --ref instant-clone-kernel
+gh workflow run action-compare.yml --ref instant-clone-kernel \
+  -f reps=5 -f n_files=100000
 
 # Workspace matrix
 gh workflow run clone-matrix.yml --ref instant-clone-kernel \

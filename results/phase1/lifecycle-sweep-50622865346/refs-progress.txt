@@ -1,0 +1,24 @@
+[12:07:02] creating small checkpoint (about 200 files) via tar ingest
+[12:07:02] checkpoint ready: bytes=49904 sha=e1a09be9a9a42a814a1e1bc42c0ace4a9b1f0122dd5d52667b4494e33c77c3b2
+[12:07:02] refs test 1: open file fd + lazy umount
+[12:07:03] refs test 1 OK: pending stayed 0 while fd held, then drained after close; base intact
+[12:07:03] refs test 2: dirty mmap + msync/writeback + lazy umount
+[12:07:05] refs test 2 OK: dirty mapping and msync/writeback survived lazy umount, base unchanged
+[12:07:05] refs test 3a: concurrent A clear/release while B churns
+[12:07:05] refs test 3a OK: B operations succeeded, A released cleanly, isolation held
+[12:07:05] refs test 3b: open dir fd operations across lazy umount
+[12:07:06] refs test 3b OK: dir_fd create/read/rename/unlink across lazy umount, base intact
+[12:07:06] refs test 4a: corrupt checkpoint (64-byte truncation), 20 failed clone mounts
+[12:07:06] refs test 4a OK: 20/20 corrupt-checkpoint mounts failed and rolled back
+[12:07:06] refs test 4b: truncated checkpoint (<32 bytes), 5 failed clone mounts
+[12:07:06] refs test 4b OK: 5/5 truncated-checkpoint mounts failed and rolled back
+[12:07:06] refs test 4c: valid checkpoint loaded, 20 failed clones (missing backing), then valid clone
+[12:07:06] refs test 4c OK: 20/20 failed mounts rolled back; valid clone still works
+[12:07:06] refs test 4d: invalid build tar, 5 failed mounts, then valid clone
+[12:07:06] refs test 4d OK: 5/5 invalid-build-tar mounts failed and rolled back
+[12:07:06] refs test 5: rmmod with pending retired workspace (delay=200ms)
+[12:07:07] refs test 5: rmmod drained retired workspace and unloaded in 221ms
+[12:07:07] refs test 5 OK: reloaded module and valid clone works
+[12:07:07] refs test 6: Release unlink failure on immutable backing directory
+[12:07:07] refs test 6: Release completed after unlink failure; pending=0 and 1 orphan private file(s) remain
+[12:07:07] refs test 6 OK: cleanup failure did not hang Clear/Release or leak ctx/chunks; orphan private removed after unblocking unlink

@@ -1,0 +1,14 @@
+size=0
+cycles=20
+checkpoint_bytes=4896
+checkpoint_sha=3fca06a183cfee82e0082d165c462b4fceb5dce67e91fed0203bcc17217af693
+max_pending=0
+pending_final=0
+private_files_final=0
+live_ctx_baseline=0
+live_chunks_baseline=0
+cgroup_current_first=1233657856
+cgroup_current_last=1234616320
+cgroup_current_min=1233272832
+cgroup_current_max=1234972672
+status=OK

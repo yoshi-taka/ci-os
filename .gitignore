@@ -1,5 +1,7 @@
 probe-*.log
-results/
+results/*
+!results/phase1/
+!results/phase1/**
 .work/
 *.o
 rust_panic_stubs.c

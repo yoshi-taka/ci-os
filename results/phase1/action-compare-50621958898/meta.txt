@@ -1,0 +1,24 @@
+date=Sun Dec 20 11:58:36 UTC 2026
+Linux runnervmdxvd2 7.0.0-1020-azure #21~24.04.2-Ubuntu SMP PREEMPT Tue Nov 10 01:36:36 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux
+nproc=4
+               total        used        free      shared  buff/cache   available
+Mem:            15Gi       1.3Gi       9.7Gi        48Mi       5.0Gi        14Gi
+Swap:          3.0Gi          0B       3.0Gi
+rustc 1.100.1 (20ddd0171 2026-11-25)
+binary: rustc
+commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
+commit-date: 2026-11-25
+host: x86_64-unknown-linux-gnu
+release: 1.100.1
+LLVM version: 23.1.5
+cargo 1.100.1 (3acc79c0c 2026-11-05)
+v22.23.5
+12.30.1
+git version 2.56.1
+Python 3.12.3
+reps=5 seed=1 workloads=pnpm cache oss mem_limit=8G n_files=100000 img_mb=4096
+oss_repo=https://github.com/BurntSushi/ripgrep oss_commit=3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f
+cache_tar=/tmp/action-compare-work-50621958898/prep/cache.tar bytes=1305241600
+cache_ckpt=/tmp/action-compare-work-50621958898/prep/cache.ckpt bytes=15305948
+rustfs_ko=/home/runner/work/ci-os/ci-os/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko sha256=a9093dd6847526d916af298563e25bc61a5ed53d44e9d48de4a55c06efc4870b
+done Sun Dec 20 12:03:05 UTC 2026
