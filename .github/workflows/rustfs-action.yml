@@ -86,3 +86,30 @@ jobs:
           test "${{ steps.ws.outputs.fallback }}" = true
           sha256sum -c "${{ runner.temp }}/bk/hash"
           test "$(cat "${{ runner.temp }}/bk/backing.img")" = precious
+
+  prebuilt:
+    name: prebuilt module
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+      - name: build once
+        run: make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
+      - name: pin the module
+        id: pin
+        run: echo "sha=$(sha256sum experiments/rust-freestanding/vfs_probe/rustfs_probe.ko | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: mount with the prebuilt module
+        id: ws
+        uses: ./
+        with:
+          mount-point: ${{ runner.temp }}/ws
+          prebuilt-module: ${{ github.workspace }}/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko
+          prebuilt-sha256: ${{ steps.pin.outputs.sha }}
+      - name: use the workspace
+        if: steps.ws.outputs.mounted == 'true'
+        run: |
+          echo prebuilt > "${{ runner.temp }}/ws/x"
+          test "$(cat "${{ runner.temp }}/ws/x")" = prebuilt

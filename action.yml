@@ -18,6 +18,12 @@ inputs:
     description: Explicitly allow appending to an existing non-empty backing file
     required: false
     default: "false"
+  prebuilt-module:
+    description: Prebuilt rustfs_probe.ko to use instead of building
+    required: false
+  prebuilt-sha256:
+    description: Required SHA-256 pin for prebuilt-module
+    required: false
   fallback:
     description: Skip mounting with a warning when the environment is unsupported
     required: false

@@ -112,11 +112,31 @@ if (!fs.existsSync(source)) {
 console.log(`Building rustfs for ${release} (${arch})`);
 const makeArgs = ["-j" + os.cpus().length, "-C", path.join(actionPath, "experiments/rust-freestanding/vfs_probe")];
 if (arch === "arm64") makeArgs.push("ARCH=arm64");
-if (!run("make", makeArgs)) {
+
+let ko = path.join(actionPath, "experiments/rust-freestanding/vfs_probe/rustfs_probe.ko");
+const prebuilt = input("prebuilt-module");
+if (prebuilt) {
+  // A prebuilt module is accepted only when it is pinned by hash, reports the
+  // running kernel's vermagic and is the expected module. Nothing is loaded
+  // from an unpinned or shared-cache path.
+  const pin = input("prebuilt-sha256").toLowerCase();
+  if (!pin) unsupported("prebuilt-sha256 is required with prebuilt-module", fallback);
+  if (!fs.existsSync(prebuilt)) unsupported(`${prebuilt} does not exist`, fallback);
+  const actual = capture("sha256sum", [prebuilt]).out.split(/\s+/)[0].toLowerCase();
+  if (actual !== pin) unsupported(`prebuilt module hash ${actual} != ${pin}`, fallback);
+  const vermagic = capture("modinfo", ["-F", "vermagic", prebuilt]);
+  if (!vermagic.ok || !vermagic.out.includes(release)) {
+    unsupported(`prebuilt module vermagic "${vermagic.out}" is not ${release}`, fallback);
+  }
+  if (capture("modinfo", ["-F", "name", prebuilt]).out !== "rustfs_probe") {
+    unsupported("prebuilt module is not rustfs_probe", fallback);
+  }
+  ko = prebuilt;
+  console.log(`Using prebuilt ${prebuilt} (${actual})`);
+} else if (!run("make", makeArgs)) {
   unsupported("module build failed", fallback);
 }
 
-const ko = path.join(actionPath, "experiments/rust-freestanding/vfs_probe/rustfs_probe.ko");
 const modArgs = ["insmod", ko, `rustfs_mem_blocks=${memBlocks}`];
 if (checkpoint) modArgs.push(`rustfs_checkpoint=${checkpoint}`);
 if (!run("sudo", modArgs)) {
