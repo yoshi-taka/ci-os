@@ -997,18 +997,7 @@ pub extern "C" fn rustfs_ns_readdir(
     let Some(ns) = ns_of(ctx) else { return -5 };
     let nsr: &Ns = ns;
     let mut buf = [0u8; 255];
-    let r = nsr.readdir_ranges_from(ino, start as usize, |slot, child, kind, c| {
-        if let Some(s) = c.inline_name() {
-            return emit(
-                emit_ctx,
-                slot as u64,
-                child,
-                kind_code(kind),
-                s.as_ptr(),
-                s.len(),
-            );
-        }
-        let Some(range) = c.arena_range() else { return false };
+    let r = nsr.readdir_ranges_from(ino, start as usize, |slot, child, kind, range| {
         if let Some(s) = nsr.name_slice(range) {
             return emit(
                 emit_ctx,
