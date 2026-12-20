@@ -94,6 +94,7 @@ extern "C" {
     fn kfs_unlock(ctx: u32);
     fn kfs_trace(step: u32, a: u64, b: u64);
     fn kfs_stat_extent();
+    static rustfs_stats_enabled: i32;
     fn kfs_report_extents(
         files: u64,
         extents: u64,
@@ -555,6 +556,13 @@ macro_rules! ctx_field {
     }};
 }
 
+#[inline(always)]
+fn stat_extent() {
+    if unsafe { core::ptr::read_volatile(&rustfs_stats_enabled) } != 0 {
+        unsafe { kfs_stat_extent() };
+    }
+}
+
 /// Serializes engine/store calls for one mount context. The kernel can enter
 /// the VFS concurrently; each mount has its own lock, and the only shared
 /// state left is the chunk registry and the base image lifetime, which have
@@ -627,9 +635,6 @@ fn dense_alloc(id: u32, len: u64) -> Option<u64> {
             return None;
         }
         *p = end;
-        if let Some(s) = stats_of(id) {
-            s.data_alloc += len;
-        }
         Some(if clone { BASE_LIMIT + off } else { off })
     }
 }
@@ -640,15 +645,6 @@ fn clone_of(id: u32) -> bool {
 
 fn stats_of(id: u32) -> Option<&'static mut CtxStats> {
     unsafe { ctx_field!(id, stats).map(|p| &mut *p) }
-}
-
-fn note_write(ctx: u32, r: isize) {
-    if let Some(s) = stats_of(ctx) {
-        s.write_calls += 1;
-        if r > 0 {
-            s.write_bytes += r as u64;
-        }
-    }
 }
 
 // ---------------- statistics ----------------
@@ -1445,7 +1441,7 @@ fn fill_zeros(buf: *mut u8, from: usize, len: usize) {
 #[no_mangle]
 pub extern "C" fn rustfs_read(ctx: u32, h: u32, buf: *mut u8, n: usize, pos: u64) -> isize {
     let _g = Guard::new(ctx);
-    unsafe { kfs_stat_extent() };
+    stat_extent();
     if buf.is_null() {
         return -22;
     }
@@ -1465,12 +1461,6 @@ pub extern "C" fn rustfs_read(ctx: u32, h: u32, buf: *mut u8, n: usize, pos: u64
         match seg.doff {
             Some(d) if !cached => {
                 let r = unsafe { read_at(ctx, d, buf.add(at), l) };
-                if let Some(s) = stats_of(ctx) {
-                    s.read_calls += 1;
-                    if r > 0 {
-                        s.read_bytes += r as u64;
-                    }
-                }
                 if r < 0 {
                     return if done > 0 { done as isize } else { -5 };
                 }
@@ -1562,7 +1552,7 @@ pub extern "C" fn rustfs_read_segments(
     count: *mut u32,
 ) -> i64 {
     let _g = Guard::new(ctx);
-    unsafe { kfs_stat_extent() };
+    stat_extent();
     if doffs.is_null() || lens.is_null() || count.is_null() || max == 0 {
         return -22;
     }
@@ -1603,7 +1593,7 @@ pub extern "C" fn rustfs_write_prepare(
     count: *mut u32,
 ) -> i64 {
     let _g = Guard::new(ctx);
-    unsafe { kfs_stat_extent() };
+    stat_extent();
     if doffs.is_null() || lens.is_null() || is_new.is_null() || count.is_null() || max == 0 {
         return -22;
     }
@@ -1658,7 +1648,7 @@ pub extern "C" fn rustfs_write_commit(
     len: u64,
 ) -> i64 {
     let _g = Guard::new(ctx);
-    unsafe { kfs_stat_extent() };
+    stat_extent();
     if store_of(ctx).is_some() {
         return -95;
     }
@@ -1673,7 +1663,7 @@ pub extern "C" fn rustfs_write_commit(
 /// Direct-path write: a clone never reuses a base extent, so a partial
 /// overwrite splits the map and leaves the untouched base parts in place.
 fn dense_write(ctx: u32, h: u32, buf: *const u8, n: usize, pos: u64) -> isize {
-    unsafe { kfs_stat_extent() };
+    stat_extent();
     let want = n as u64;
     let clone = clone_of(ctx);
     let mut reuse = None;
@@ -1688,7 +1678,6 @@ fn dense_write(ctx: u32, h: u32, buf: *const u8, n: usize, pos: u64) -> isize {
     }
     if let Some(d) = reuse {
         let r = unsafe { write_at(ctx, d, buf, n) };
-        note_write(ctx, r);
         return if r == n as isize { n as isize } else { -5 };
     }
 
@@ -1698,7 +1687,6 @@ fn dense_write(ctx: u32, h: u32, buf: *const u8, n: usize, pos: u64) -> isize {
     };
     // Write first: if the backing write fails the old mapping is untouched.
     let r = unsafe { write_at(ctx, d, buf, n) };
-    note_write(ctx, r);
     if r != n as isize {
         unsafe { kfs_trace(2, ctx as u64, r as u64) };
         return -5;

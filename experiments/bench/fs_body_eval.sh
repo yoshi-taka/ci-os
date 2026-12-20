@@ -348,6 +348,7 @@ suite_counters() {
 			continue
 		fi
 		local LP=/sys/module/rustfs_probe/parameters
+		echo 1 > "$LP/rustfs_stats_enable"
 		# Create one 1 MiB file, then reset counters and time read / write.
 		timeout 120 "$BENCH" -d "$MNT/c" -n 1 -t 1 -s 1048576 --dirs 1 --ops create > /dev/null 2>&1
 		echo 1 > "$LP/rustfs_data_stats_reset"
@@ -729,14 +730,16 @@ PY
 		pnpm)
 			cp "$TMPL/package.json" "$TMPL/pnpm-lock.yaml" "$MNT/ws/" || true ;;
 		esac
-		if [ "$fs" = rustfs ] && [ -w "$LP/rustfs_data_stats_reset" ]; then
+		local want_stats=${WORKLOAD_DATA_COUNTERS:-0}
+		if [ "$want_stats" = 1 ] && [ "$fs" = rustfs ] && [ -w "$LP/rustfs_data_stats_reset" ]; then
+			echo 1 > "$LP/rustfs_stats_enable"
 			echo 1 > "$LP/rustfs_data_stats_reset"
 		fi
 		bash "$MEMRUN" "${WORKLOAD_MEM_LIMIT:-8G}" "$label" "$rd" -- \
 			bash "$SELF" --workload-cell "$fs" "$wk" "$rep" "$rd" \
 			> "$rd/stdout.log" 2> "$rd/stderr.log"
 		local rc=$?
-		if [ "$fs" = rustfs ]; then
+		if [ "$want_stats" = 1 ] && [ "$fs" = rustfs ]; then
 			local rs
 			rs=$(cat "$LP/rustfs_data_stats" 2>/dev/null || true)
 			if [ -n "$rs" ]; then
@@ -790,6 +793,9 @@ suite_par() {
 			if ! mount_fs "$fs" "par-$fs-r$rep"; then
 				echo "mount failed par $fs r$rep" >> "$OUT/errors.log"
 				continue
+			fi
+			if [ "$fs" = rustfs ] && [ -w /sys/module/rustfs_probe/parameters/rustfs_stats_enable ]; then
+				echo 1 > /sys/module/rustfs_probe/parameters/rustfs_stats_enable
 			fi
 			for T in $threads_list; do
 				for mode in same_file_read same_file_write same_file_write_off \
@@ -881,6 +887,9 @@ suite_pnpmprobe() {
 			if ! mount_fs "$fs" "pnpmprobe-${fs}-r${rep}"; then
 				echo "mount failed pnpmprobe $fs r$rep" >> "$OUT/errors.log"
 				continue
+			fi
+			if [ "$fs" = rustfs ] && [ -w /sys/module/rustfs_probe/parameters/rustfs_stats_enable ]; then
+				echo 1 > /sys/module/rustfs_probe/parameters/rustfs_stats_enable
 			fi
 			for run in clean strace; do
 				rm -rf "$MNT/ws"

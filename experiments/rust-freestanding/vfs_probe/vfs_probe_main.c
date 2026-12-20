@@ -178,19 +178,44 @@ static atomic64_t rustfs_stat_copy_bytes = ATOMIC64_INIT(0);
 static atomic64_t rustfs_stat_bounce_bytes = ATOMIC64_INIT(0);
 static atomic64_t rustfs_stat_temp_alloc_bytes = ATOMIC64_INIT(0);
 
-void kfs_stat_extent(void) { atomic64_inc(&rustfs_stat_extents); }
-void kfs_stat_backing_call(void) { atomic64_inc(&rustfs_stat_backing_calls); }
+/*
+ * Evaluation counters are compiled in but disabled on the normal hot path.
+ * The stat functions are called only when this switch is set so ordinary
+ * benchmarks do not pay global atomic traffic or alter lock timing.
+ */
+int rustfs_stats_enabled;
+module_param_named(rustfs_stats_enable, rustfs_stats_enabled, int, 0644);
+MODULE_PARM_DESC(rustfs_stats_enable, "enable data/lock statistics counters");
+
+void kfs_stat_extent(void)
+{
+	if (unlikely(!rustfs_stats_enabled))
+		return;
+	atomic64_inc(&rustfs_stat_extents);
+}
+void kfs_stat_backing_call(void)
+{
+	if (unlikely(!rustfs_stats_enabled))
+		return;
+	atomic64_inc(&rustfs_stat_backing_calls);
+}
 void kfs_stat_copy(unsigned long events, unsigned long bytes)
 {
+	if (unlikely(!rustfs_stats_enabled))
+		return;
 	atomic64_add(events, &rustfs_stat_copy_events);
 	atomic64_add(bytes, &rustfs_stat_copy_bytes);
 }
 void kfs_stat_bounce(unsigned long bytes)
 {
+	if (unlikely(!rustfs_stats_enabled))
+		return;
 	atomic64_add(bytes, &rustfs_stat_bounce_bytes);
 }
 void kfs_stat_temp_alloc(unsigned long bytes)
 {
+	if (unlikely(!rustfs_stats_enabled))
+		return;
 	atomic64_add(bytes, &rustfs_stat_temp_alloc_bytes);
 }
 
@@ -237,16 +262,21 @@ module_param_cb(rustfs_data_stats_reset, &rustfs_data_stats_reset_ops, NULL,
 void kfs_lock(u32 ctx)
 {
 	u64 t0;
+	bool stats = READ_ONCE(rustfs_stats_enabled);
 
-	atomic64_inc(&rustfs_stat_locks);
+	if (stats)
+		atomic64_inc(&rustfs_stat_locks);
 	if (ctx >= RUSTFS_MAX_CTX)
 		return;
 	if (likely(mutex_trylock(&rustfs_ctx_locks[ctx])))
 		return;
-	atomic_inc(&rustfs_lock_contended);
-	t0 = ktime_get_ns();
+	if (stats) {
+		atomic_inc(&rustfs_lock_contended);
+		t0 = ktime_get_ns();
+	}
 	mutex_lock(&rustfs_ctx_locks[ctx]);
-	atomic64_add(ktime_get_ns() - t0, &rustfs_lock_wait_ns);
+	if (stats)
+		atomic64_add(ktime_get_ns() - t0, &rustfs_lock_wait_ns);
 }
 
 void kfs_unlock(u32 ctx)
