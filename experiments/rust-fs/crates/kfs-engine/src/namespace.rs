@@ -743,6 +743,17 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
         Ok(())
     }
 
+    /// Apply create-time metadata and mark a new node open in one node lookup.
+    pub fn set_created_meta(&mut self, ino: Ino, mode: u16, aux: u64, open: bool) -> Result<()> {
+        let n = self.node_mut(ino)?;
+        n.mode = mode & 0o7777;
+        n.aux = aux;
+        if open {
+            n.opens += 1;
+        }
+        Ok(())
+    }
+
     // ---------------- internals ----------------
 
     fn handle(ino: Ino) -> Result<u32> {

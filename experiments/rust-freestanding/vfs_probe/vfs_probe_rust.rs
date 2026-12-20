@@ -793,22 +793,11 @@ pub extern "C" fn rustfs_ns_create_file(
         Ok(i) => i,
         Err(e) => return errno(e),
     };
-    if ns.set_mode(ino, (mode & 0o7777) as u16).is_err() {
-        let _ = ns.unlink(parent, name);
-        return -5;
-    }
     let Some(h) = alloc_file_data(ctx) else {
         let _ = ns.unlink(parent, name);
         return -12;
     };
-    if ns.set_aux(ino, h as u64 + 1).is_err() {
-        if let Some(ff) = file_free_of(ctx) {
-            let _ = ff.push(h);
-        }
-        let _ = ns.unlink(parent, name);
-        return -5;
-    }
-    if ns.open(ino).is_err() {
+    if ns.set_created_meta(ino, (mode & 0o7777) as u16, h as u64 + 1, true).is_err() {
         if let Some(ff) = file_free_of(ctx) {
             let _ = ff.push(h);
         }
