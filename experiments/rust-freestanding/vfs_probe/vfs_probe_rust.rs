@@ -123,10 +123,10 @@ const BASE_LIMIT: u64 = 1 << 40;
 // Mount contexts are a fixed array; exceeding it is an explicit mount error.
 const MAX_CTX: usize = 64;
 
-// Extents stay inline for small files; only files that outgrow
-// INLINE_EXTENTS take a range in the shared arena. Empty files hold no data
-// management area at all.
-const INLINE_EXTENTS: usize = 2;
+// One inline extent keeps FileData at 40 B/file; a second extent (or a
+// rewrite split) spills to a 4-slot range in the shared extent arena. Most
+// files have <= 1 extent, so this saves 24 B/file versus two inline slots.
+const INLINE_EXTENTS: usize = 1;
 const EXTENT_INLINE: usize = 8;
 const EXTENT_INDEX: usize = 64;
 const MAX_EXTENT_ORDER: u8 = 20;
@@ -499,6 +499,8 @@ impl extent::ExtentStore for FileExtents {
 struct FileData {
     map: extent::ExtentMap<FileExtents>,
 }
+
+const _: () = assert!(core::mem::size_of::<FileData>() <= 40);
 
 impl FileData {
     fn new() -> Self {

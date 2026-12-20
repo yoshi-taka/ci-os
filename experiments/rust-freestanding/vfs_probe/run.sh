@@ -605,6 +605,59 @@ umount "$MNT" || fail "small umount2"
 rmmod rustfs_probe || fail "small rmmod"
 umount "$SMALL" || fail "small tmpfs umount"
 
+stamp "== storage backends: multi/cpu/mem/block =="
+be_check() { # label
+	local label=$1 dir
+	dir=/tmp/rustfs-be-work
+	rm -rf "$dir"; mkdir -p "$dir"
+	python3 - "$MNT" <<'PY' || fail "backend $label io"
+import mmap, os, sys
+root = sys.argv[1]
+a = os.path.join(root, "a.bin")
+data = bytes((i * 37 + 11) & 255 for i in range(200000))
+with open(a, "wb") as f:
+    f.write(data)
+assert open(a, "rb").read() == data
+with open(a, "r+b") as f:
+    f.seek(70000)
+    f.write(b"Z" * 5000)
+with open(a, "rb") as f:
+    got = f.read()
+assert got[70000:75000] == b"Z" * 5000 and len(got) == len(data)
+with open(a, "rb") as f:
+    with mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ) as m:
+        assert bytes(m[:4096]) == data[:4096]
+os.rename(a, os.path.join(root, "b.bin"))
+assert sorted(os.listdir(root)) == ["b.bin"]
+os.unlink(os.path.join(root, "b.bin"))
+PY
+	rm -rf "$dir"
+}
+for spec in "backend=multi,shards=4" "backend=cpu,shards=4" "backend=mem"; do
+	rm -f /tmp/rustfs-be.img /tmp/rustfs-be.img.b*
+	insmod "$HERE/rustfs_probe.ko" rustfs_mem_blocks=0 || fail "be insmod $spec"
+	truncate -s 64M /tmp/rustfs-be.img
+	mount -t rustfs -o "$spec" /tmp/rustfs-be.img "$MNT" || fail "be mount $spec"
+	be_check "$spec"
+	umount "$MNT" || fail "be umount $spec"
+	rmmod rustfs_probe || fail "be rmmod $spec"
+	rm -f /tmp/rustfs-be.img /tmp/rustfs-be.img.b*
+done
+if command -v losetup >/dev/null 2>&1 && losetup -f >/dev/null 2>&1; then
+	rm -f /tmp/rustfs-be-block.img
+	truncate -s 64M /tmp/rustfs-be-block.img
+	LOOP=$(losetup --find --show /tmp/rustfs-be-block.img) || LOOP=
+	if [ -n "${LOOP:-}" ]; then
+		insmod "$HERE/rustfs_probe.ko" rustfs_mem_blocks=0 || fail "be block insmod"
+		mount -t rustfs -o backend=block "$LOOP" "$MNT" || fail "be block mount"
+		be_check "block"
+		umount "$MNT" || fail "be block umount"
+		rmmod rustfs_probe || fail "be block rmmod"
+		losetup -d "$LOOP" || true
+	fi
+	rm -f /tmp/rustfs-be-block.img
+fi
+
 [ "${EVICTIONS:-0}" -gt 0 ] || fail "no cache evictions in LRU mode"
 cat "$CSV"
 
