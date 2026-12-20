@@ -5,7 +5,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 
-const actionPath = process.env.GITHUB_ACTION_PATH;
+const actionPath = process.env.GITHUB_ACTION_PATH || path.resolve(__dirname, "../..");
 const runnerTemp = process.env.RUNNER_TEMP || os.tmpdir();
 const stateFile = path.join(runnerTemp, "rustfs-action-state.json");
 
