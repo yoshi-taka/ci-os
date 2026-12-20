@@ -1,13 +1,17 @@
 name: module-release
 
-# Build a kernel-matched prebuilt module and publish it as a release asset.
-# The workspace action looks for rustfs_probe-<release>-<arch>-r<rev>.ko plus
-# its .sha256 in the "modules" release and falls back to building when absent.
+# Build a kernel-matched prebuilt module, attest its provenance and publish it
+# as a release asset. The workspace action looks for
+# rustfs_probe-<release>-<arch>-r<rev>.ko plus its .sha256 in the "modules"
+# release, verifies the GitHub artifact attestation and falls back to building
+# when the asset is absent or fails verification.
 on:
   workflow_dispatch:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   publish:
@@ -25,9 +29,8 @@ jobs:
           sudo apt-get install -y -qq build-essential "linux-headers-$(uname -r)"
       - name: build
         run: make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
-      - name: publish
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: name
+        id: meta
         run: |
           set -euo pipefail
           rel=$(uname -r)
@@ -35,8 +38,19 @@ jobs:
           name="rustfs_probe-${rel}-${arch}-r1.ko"
           cp experiments/rust-freestanding/vfs_probe/rustfs_probe.ko "/tmp/$name"
           ( cd /tmp && sha256sum "$name" > "$name.sha256" )
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+      - name: attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: /tmp/${{ steps.meta.outputs.name }}
+      - name: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAME: ${{ steps.meta.outputs.name }}
+        run: |
+          set -euo pipefail
           gh release view modules > /dev/null 2>&1 || \
             gh release create modules --title "RustFS modules" \
               --notes "Kernel-matched prebuilt modules for the workspace action."
-          gh release upload modules "/tmp/$name" "/tmp/$name.sha256" --clobber
-          echo "published $name"
+          gh release upload modules "/tmp/$NAME" "/tmp/$NAME.sha256" --clobber
+          echo "published $NAME"

@@ -18,7 +18,32 @@ try {
 function run(cmd, args) {
   return spawnSync(cmd, args, { stdio: "inherit" }).status === 0;
 }
-if (s.mounted && s.mountPoint) {
+function unescapeMountPath(p) {
+  return p.replace(/\\([0-7]{3})/g, (_, oct) => String.fromCharCode(parseInt(oct, 8)));
+}
+// Only unmount the exact path if it is still a rustfs mount. A different
+// filesystem mounted at the same path, or an already unmounted path, belongs
+// to someone else and must not be touched.
+function isRustfsMount(mountPoint) {
+  let text;
+  try {
+    text = fs.readFileSync("/proc/self/mountinfo", "utf8");
+  } catch {
+    return false;
+  }
+  for (const line of text.split("\n")) {
+    if (!line) continue;
+    const sep = line.indexOf(" - ");
+    if (sep < 0) continue;
+    const left = line.slice(0, sep).split(" ");
+    const right = line.slice(sep + 3).split(" ");
+    if (left.length < 5) continue;
+    const mp = unescapeMountPath(left[4]);
+    if (mp === mountPoint && right[0] === "rustfs") return true;
+  }
+  return false;
+}
+if (s.mounted && s.mountPoint && isRustfsMount(s.mountPoint)) {
   run("sudo", ["umount", s.mountPoint]);
 }
 if (s.module) {

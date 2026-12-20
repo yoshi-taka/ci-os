@@ -1014,6 +1014,19 @@ pub extern "C" fn rustfs_ctx_max() -> u64 {
     MAX_CTX as u64
 }
 
+#[no_mangle]
+pub extern "C" fn rustfs_ctx_live() -> u32 {
+    let mut n = 0u32;
+    let mut i = 0usize;
+    while i < MAX_CTX {
+        if unsafe { CTX_USED[i] } {
+            n += 1;
+        }
+        i += 1;
+    }
+    n
+}
+
 /// Drop one context and everything it owns: namespace stores, file extents,
 /// the extent arena, cached data blocks. Private chunks are returned to the
 /// kernel chunk registry; chunks still shared with the base image are skipped

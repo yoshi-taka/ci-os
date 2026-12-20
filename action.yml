@@ -28,11 +28,19 @@ inputs:
     description: Skip mounting with a warning when the environment is unsupported
     required: false
     default: "true"
+  github-token:
+    description: Token used to verify the module release attestation
+    required: false
+    default: ${{ github.token }}
 outputs:
   mounted:
     description: "true when a workspace was mounted"
   fallback:
     description: "true when the environment check skipped the mount"
+  module-source:
+    description: "prebuilt (release or pinned module), build, or fallback"
+  timings:
+    description: "download_ms, verify_ms, build_ms, insmod_ms, mount_ms, total_ms (only measured steps)"
 runs:
   using: node24
   main: .github/rustfs-action/main.js

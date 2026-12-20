@@ -44,6 +44,7 @@ extern u32 rustfs_restore(u32 id, const u8 *src, size_t len);
 extern ssize_t rustfs_checkpoint(u32 id, u8 *dst, size_t cap);
 extern u64 rustfs_ctx_size(void);
 extern u64 rustfs_ctx_max(void);
+extern u32 rustfs_ctx_live(void);
 extern void rustfs_exit(void);
 extern void rustfs_stats(void);
 extern u32 rustfs_new_file(u32 ctx);
@@ -424,6 +425,9 @@ static void *rustfs_chunks[RUSTFS_CHUNKS_MAX];
 static u32 rustfs_chunk_reuse[RUSTFS_CHUNKS_MAX];
 static u32 rustfs_nchunks;
 static u32 rustfs_nreuse;
+static unsigned int rustfs_live_chunks;
+module_param(rustfs_live_chunks, uint, 0444);
+MODULE_PARM_DESC(rustfs_live_chunks, "live kernel chunks owned by the module");
 
 void *kfs_chunk_alloc(size_t bytes)
 {
@@ -447,6 +451,7 @@ void *kfs_chunk_alloc(size_t bytes)
 	h->magic = RUSTFS_CHUNK_MAGIC;
 	h->index = i;
 	rustfs_chunks[i] = h;
+	rustfs_live_chunks++;
 	mutex_unlock(&rustfs_chunk_lock);
 	return h + 1;
 }
@@ -467,6 +472,8 @@ void kfs_chunk_free(void *p, size_t bytes)
 		rustfs_chunks[i] = NULL;
 		if (rustfs_nreuse < RUSTFS_CHUNKS_MAX)
 			rustfs_chunk_reuse[rustfs_nreuse++] = i;
+		if (rustfs_live_chunks)
+			rustfs_live_chunks--;
 		dead = h;
 	}
 	mutex_unlock(&rustfs_chunk_lock);
@@ -1697,10 +1704,30 @@ static unsigned long rustfs_release_pending;
 module_param(rustfs_release_pending, ulong, 0444);
 static unsigned long long rustfs_release_total_ns;
 module_param(rustfs_release_total_ns, ullong, 0444);
+static unsigned long long rustfs_release_last_ns;
+module_param(rustfs_release_last_ns, ullong, 0444);
+static unsigned long long rustfs_clear_total_ns;
+module_param(rustfs_clear_total_ns, ullong, 0444);
+static unsigned long long rustfs_clear_last_ns;
+module_param(rustfs_clear_last_ns, ullong, 0444);
+
+static int rustfs_live_ctx_get(char *buf, const struct kernel_param *kp)
+{
+	(void)kp;
+	return scnprintf(buf, PAGE_SIZE, "%u\n", rustfs_ctx_live());
+}
+
+static const struct kernel_param_ops rustfs_live_ctx_ops = {
+	.get = rustfs_live_ctx_get,
+};
+
+module_param_cb(rustfs_live_ctx, &rustfs_live_ctx_ops, NULL, 0444);
+MODULE_PARM_DESC(rustfs_live_ctx, "live mount contexts in the fixed table");
 
 static void rustfs_release_one(struct rustfs_mount *m)
 {
 	u64 t0 = ktime_get_ns();
+	u64 dur;
 
 	rustfs_ctx_destroy(m->ctx);
 	rustfs_remove_private(m);
@@ -1713,10 +1740,11 @@ static void rustfs_release_one(struct rustfs_mount *m)
 	rustfs_reserved[m->ctx] = false;
 	mutex_unlock(&rustfs_global_lock);
 	kfree(m);
+	dur = ktime_get_ns() - t0;
 	mutex_lock(&rustfs_retired_lock);
 	WRITE_ONCE(rustfs_release_pending, rustfs_release_pending - 1);
-	WRITE_ONCE(rustfs_release_total_ns,
-		   rustfs_release_total_ns + (ktime_get_ns() - t0));
+	WRITE_ONCE(rustfs_release_last_ns, dur);
+	WRITE_ONCE(rustfs_release_total_ns, rustfs_release_total_ns + dur);
 	mutex_unlock(&rustfs_retired_lock);
 }
 
@@ -1765,10 +1793,17 @@ static void rustfs_put_super(struct super_block *sb)
 		mutex_lock(&rustfs_retired_lock);
 		list_add_tail(&m->node, &rustfs_retired);
 		WRITE_ONCE(rustfs_release_pending, rustfs_release_pending + 1);
+		{
+			u64 dur = ktime_get_ns() - t0;
+
+			WRITE_ONCE(rustfs_clear_last_ns, dur);
+			WRITE_ONCE(rustfs_clear_total_ns,
+				   rustfs_clear_total_ns + dur);
+			pr_info("rustfs: cleared ctx=%d in %llu ns (release deferred)\n",
+				m->ctx, dur);
+		}
 		mutex_unlock(&rustfs_retired_lock);
 		wake_up(&rustfs_release_wait);
-		pr_info("rustfs: cleared ctx=%d in %llu ns (release deferred)\n",
-			m->ctx, ktime_get_ns() - t0);
 		return;
 	}
 	rustfs_ctx_destroy(m->ctx);
@@ -1784,6 +1819,14 @@ static void rustfs_put_super(struct super_block *sb)
 	rustfs_detach_image(m->clone);
 	sb->s_fs_info = NULL;
 	kfree(m);
+	{
+		u64 dur = ktime_get_ns() - t0;
+
+		mutex_lock(&rustfs_retired_lock);
+		WRITE_ONCE(rustfs_clear_last_ns, dur);
+		WRITE_ONCE(rustfs_clear_total_ns, rustfs_clear_total_ns + dur);
+		mutex_unlock(&rustfs_retired_lock);
+	}
 	pr_info("rustfs: remove times ns_unlink=%llu vfs_unlink=%llu trunc=%llu drop=%llu close=%llu invalidated=%llu busy=%llu\n",
 		t_unlink_ns, t_vfs_unlink_ns, t_trunc_ns, t_drop_ns, t_close_ns,
 		t_inval_pages, t_inval_busy);
@@ -2105,6 +2148,7 @@ static void __exit rustfs_probe_exit(void)
 	}
 	rustfs_nchunks = 0;
 	rustfs_nreuse = 0;
+	rustfs_live_chunks = 0;
 	mutex_unlock(&rustfs_chunk_lock);
 	pr_info("rustfs: unregistered\n");
 }
@@ -2113,3 +2157,4 @@ module_init(rustfs_probe_init);
 module_exit(rustfs_probe_exit);
 MODULE_LICENSE("GPL");
 MODULE_DESCRIPTION("minimal VFS shim over a freestanding Rust namespace and data path");
+MODULE_INFO(rustfs_fs_rev, "1");

@@ -35,8 +35,10 @@ jobs:
           ls "${{ runner.temp }}/ws"
       - name: report
         run: |
-          echo "mounted=${{ steps.ws.outputs.mounted }} fallback=${{ steps.ws.outputs.fallback }}"
+          echo "mounted=${{ steps.ws.outputs.mounted }} fallback=${{ steps.ws.outputs.fallback }} module-source=${{ steps.ws.outputs.module-source }} timings=${{ steps.ws.outputs.timings }}"
           test "${{ steps.ws.outputs.mounted }}" = true
+          test "${{ steps.ws.outputs.module-source }}" = prebuilt -o "${{ steps.ws.outputs.module-source }}" = build
+          test -n "${{ steps.ws.outputs.timings }}"
 
   fallback:
     name: non-empty mount point
@@ -58,6 +60,7 @@ jobs:
         run: |
           test "${{ steps.ws.outputs.mounted }}" = false
           test "${{ steps.ws.outputs.fallback }}" = true
+          test "${{ steps.ws.outputs.module-source }}" = fallback
           test "$(cat "${{ runner.temp }}/busy/file")" = keep
 
   backing:
@@ -84,6 +87,7 @@ jobs:
         run: |
           test "${{ steps.ws.outputs.mounted }}" = false
           test "${{ steps.ws.outputs.fallback }}" = true
+          test "${{ steps.ws.outputs.module-source }}" = fallback
           sha256sum -c "${{ runner.temp }}/bk/hash"
           test "$(cat "${{ runner.temp }}/bk/backing.img")" = precious
 
@@ -111,5 +115,7 @@ jobs:
       - name: use the workspace
         if: steps.ws.outputs.mounted == 'true'
         run: |
+          echo "module-source=${{ steps.ws.outputs.module-source }} timings=${{ steps.ws.outputs.timings }}"
+          test "${{ steps.ws.outputs.module-source }}" = prebuilt
           echo prebuilt > "${{ runner.temp }}/ws/x"
           test "$(cat "${{ runner.temp }}/ws/x")" = prebuilt
