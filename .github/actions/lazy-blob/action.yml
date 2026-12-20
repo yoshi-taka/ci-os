@@ -1,0 +1,20 @@
+name: lazy blob
+description: Store or resolve a raw blob through the GitHub cache service (Azure Blob signed URLs)
+inputs:
+  command:
+    description: put or url
+    required: true
+  key:
+    description: cache key
+    required: true
+  blob:
+    description: blob to upload for put
+    required: false
+    default: /tmp/lazy-restore/blob.zst
+  out:
+    description: file that receives the signed download URL for url
+    required: false
+    default: /tmp/lazy-restore/url.txt
+runs:
+  using: node24
+  main: index.cjs

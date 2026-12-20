@@ -50,7 +50,7 @@ jobs:
             bash experiments/bench/lazy_restore.sh full lazy-full
           sudo chown -R "$(id -u):$(id -g)" lazy-full
           sudo chown -R "$(id -u):$(id -g)" /tmp/lazy-restore
-      - name: frame payload and store it in the cache service
+      - name: frame payload
         run: |
           set -euo pipefail
           CHUNK="${{ github.event.inputs.chunk_bytes || '1048576' }}"
@@ -59,9 +59,16 @@ jobs:
             /tmp/lazy-restore/index.txt "$CHUNK"
           echo "chunk_bytes=$CHUNK" > /tmp/lazy-restore/framed.csv
           echo "blob_bytes=$(stat -c %s /tmp/lazy-restore/blob.zst)" >> /tmp/lazy-restore/framed.csv
-          bun experiments/bench/cache_blob.js put "lazy-${{ github.run_id }}"
-          bun experiments/bench/cache_blob.js url "lazy-${{ github.run_id }}" \
-            /tmp/lazy-restore/url.txt
+      - name: store payload in the cache service
+        uses: ./.github/actions/lazy-blob
+        with:
+          command: put
+          key: lazy-${{ github.run_id }}
+      - name: resolve signed Azure Blob URL
+        uses: ./.github/actions/lazy-blob
+        with:
+          command: url
+          key: lazy-${{ github.run_id }}
       - name: lazy restore
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" \
