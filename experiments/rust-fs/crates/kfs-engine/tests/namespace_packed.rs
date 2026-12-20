@@ -126,7 +126,8 @@ fn rename_over_target_and_same_dir_rehash() {
 #[test]
 fn readdir_visit_resumes_from_slot() {
     let mut n = ns();
-    for i in 0..150 {
+    let count = if cfg!(miri) { 20 } else { 150 };
+    for i in 0..count {
         n.create(ROOT, format!("entry-{i:03}").as_bytes(), Kind::File)
             .unwrap();
     }
@@ -136,7 +137,7 @@ fn readdir_visit_resumes_from_slot() {
         true
     })
     .unwrap();
-    assert_eq!(all.len(), 150);
+    assert_eq!(all.len(), count);
     let mut resumed = Vec::new();
     let mut start = 0;
     loop {
@@ -159,8 +160,10 @@ fn churn_reuses_records_and_slots_and_bounds_memory() {
     let mut n = ns();
     let d = n.mkdir(ROOT, b"work").unwrap();
     // Warm up every size class used by the name set.
+    let n_names = if cfg!(miri) { 12 } else { 300 };
+    let rounds = if cfg!(miri) { 2 } else { 40 };
     let mut names = Vec::new();
-    for i in 0..300 {
+    for i in 0..n_names {
         let len = 1 + (i * 37) % 200;
         let mut name = format!("{i:03}").into_bytes();
         while name.len() < len {
@@ -179,7 +182,7 @@ fn churn_reuses_records_and_slots_and_bounds_memory() {
     assert_eq!(frees as usize, names.len());
     let free_after_unlink = n.record_memory();
     assert!(free_after_unlink.2 > 0, "freed blocks must be tracked");
-    for _round in 0..40 {
+    for _round in 0..rounds {
         for name in &names {
             n.create(d, name, Kind::File).unwrap();
         }
@@ -189,9 +192,9 @@ fn churn_reuses_records_and_slots_and_bounds_memory() {
     }
     let (allocs, reuses, frees) = n.record_stats();
     assert!(reuses > 0, "records must be reused");
-    assert_eq!(frees as usize, names.len() * 41);
+    assert_eq!(frees as usize, names.len() * (rounds + 1));
     assert!(
-        reuses >= names.len() as u64 * 30,
+        reuses >= names.len() as u64 * (rounds - 1).max(1) as u64,
         "churn must reuse existing records: allocs={allocs} reuses={reuses}"
     );
     let arena_now = n.record_memory().1;
@@ -214,13 +217,14 @@ fn single_byte_names_are_reused_too() {
     n.create(d, b"a", Kind::File).unwrap();
     n.unlink(d, b"a").unwrap();
     let before = n.record_memory().1;
-    for _ in 0..1000 {
+    let cycles = if cfg!(miri) { 20 } else { 1000 };
+    for _ in 0..cycles {
         n.create(d, b"a", Kind::File).unwrap();
         n.unlink(d, b"a").unwrap();
     }
     assert_eq!(n.record_memory().1, before);
     let (allocs, reuses, _) = n.record_stats();
-    assert!(reuses > 900, "short records must be reusable (allocs={allocs})");
+    assert!(reuses > cycles - 5, "short records must be reusable (allocs={allocs})");
 }
 
 #[test]
@@ -230,14 +234,16 @@ fn mixed_churn_fragmentation_is_measured_without_unbounded_growth() {
     // repeated fixed-size mix.
     let mut n = ns();
     let d = n.mkdir(ROOT, b"mix").unwrap();
+    let n_entries = if cfg!(miri) { 16 } else { 200 };
+    let n_rounds = if cfg!(miri) { 2 } else { 30 };
     let mut live = Vec::new();
-    for i in 0..200 {
+    for i in 0..n_entries {
         let name = format!("long-lived-entry-{i:04}").into_bytes();
         n.create(d, &name, Kind::File).unwrap();
         live.push(name);
     }
     let mut short = Vec::new();
-    for i in 0..200 {
+    for i in 0..n_entries {
         let name = format!("s{i}").into_bytes();
         short.push(name);
     }
@@ -245,7 +251,7 @@ fn mixed_churn_fragmentation_is_measured_without_unbounded_growth() {
         n.create(d, name, Kind::File).unwrap();
     }
     let _warm = n.record_memory().1;
-    for _ in 0..30 {
+    for _ in 0..n_rounds {
         for name in &short {
             n.unlink(d, name).unwrap();
         }
