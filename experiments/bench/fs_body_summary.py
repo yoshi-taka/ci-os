@@ -882,6 +882,44 @@ def summarize_backend(root, out):
                    "fs_alloc_bytes", "disk_write_bytes", "dev"])
 
 
+    memdir = os.path.join(bdir, "memory")
+    if os.path.isdir(memdir):
+        recs = {}
+        for p in sorted(glob.glob(os.path.join(memdir, "be-*", "*.series"))):
+            label = os.path.basename(p)[:-len(".series")]
+            if not label.startswith("be-"):
+                continue
+            try:
+                cfg, rep = label[3:].rsplit("-r", 1)
+            except ValueError:
+                continue
+            vals, peak = _parse_series_max(p)
+            memp = os.path.join(os.path.dirname(p), label + ".mem")
+            sec = _parse_mem_sections(memp)
+            recs.setdefault(cfg, []).append({
+                "peak": peak / 1024.0,
+                "file": vals.get("file", 0) / 1024.0,
+                "kernel": vals.get("kernel", 0) / 1024.0,
+                "slab": vals.get("slab", 0) / 1024.0,
+                "anon": vals.get("anon", 0) / 1024.0,
+                "shmem": vals.get("shmem", 0) / 1024.0,
+                "dirty": vals.get("file_dirty", 0) / 1024.0,
+                "cg_before": sec.get("cgroup memory.current before", 0) / 1024.0,
+            })
+        res = []
+        for cfg in sorted(recs):
+            g = recs[cfg]
+            row = {"cfg": cfg, "reps": len(g)}
+            for k in ("peak", "file", "kernel", "slab", "anon", "shmem",
+                      "dirty", "cg_before"):
+                row[k + "_kb"] = round(med([r[k] for r in g]), 0)
+            res.append(row)
+        write_csv(os.path.join(out, "backend-memory.csv"), res,
+                  ["cfg", "reps", "peak_kb", "file_kb", "kernel_kb",
+                   "slab_kb", "anon_kb", "shmem_kb", "dirty_kb",
+                   "cg_before_kb"])
+
+
 
 def main():
     if len(sys.argv) != 3:

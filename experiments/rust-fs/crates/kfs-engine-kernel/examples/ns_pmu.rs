@@ -41,16 +41,31 @@ impl kfs_engine::pool::ChunkSource<kfs_engine::Node> for LeakSource {
 
 type Ns = KernelNamespace<LeakSource, 8, 128, 8, 128, 8, 128>;
 
-fn fmt_name(i: usize, out: &mut [u8; 16]) -> &[u8] {
+fn fmt_name<'a>(i: usize, width: usize, out: &'a mut [u8; 64]) -> &'a [u8] {
+    if width == 10 {
+        out[0] = b'f';
+        let mut v = i;
+        let mut pos = 10;
+        while pos > 1 {
+            pos -= 1;
+            out[pos] = b'0' + (v % 10) as u8;
+            v /= 10;
+        }
+        return &out[..10];
+    }
+    for b in out[..width].iter_mut() {
+        *b = b'x';
+    }
     out[0] = b'f';
+    let digits = core::cmp::min(6, width - 1);
     let mut v = i;
-    let mut pos = 10;
+    let mut pos = 1 + digits;
     while pos > 1 {
         pos -= 1;
         out[pos] = b'0' + (v % 10) as u8;
         v /= 10;
     }
-    &out[..10]
+    &out[..width]
 }
 
 fn main() {
@@ -60,6 +75,7 @@ fn main() {
     let dirs_arg: usize = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(0);
     let ops_arg: usize = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(1_000_000);
     let reps_arg: usize = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(1);
+    let name_len: usize = args.get(6).and_then(|s| s.parse().ok()).unwrap_or(10).clamp(2, 64);
     let dirs = if dirs_arg > 0 {
         dirs_arg.min(n.max(1))
     } else {
@@ -73,11 +89,11 @@ fn main() {
         dir_inos.push(ns.mkdir(ROOT, nm.as_bytes()).unwrap());
     }
 
-    let mut buf = [0u8; 16];
+    let mut buf = [0u8; 64];
     let t_build = Instant::now();
     for i in 0..n {
         let dir = dir_inos[i % dirs];
-        let nm = fmt_name(i, &mut buf);
+        let nm = fmt_name(i, name_len, &mut buf);
         ns.create(dir, nm, Kind::File).unwrap();
     }
     let build_ns = t_build.elapsed().as_nanos() as u64;
@@ -95,7 +111,7 @@ fn main() {
                 x ^= x << 8;
                 let i = (x as usize) % n;
                 let dir = dir_inos[i % dirs];
-                let nm = fmt_name(i, &mut buf);
+                let nm = fmt_name(i, name_len, &mut buf);
                 sum = sum.wrapping_add(ns.lookup(dir, nm).unwrap().unwrap_or(0));
             }
             let dt = t.elapsed().as_nanos() as u64;

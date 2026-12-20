@@ -312,3 +312,20 @@ fn dead_open_dir_rejects_new_entries() {
     assert_eq!(n.link(f, d, b"y"), Err(Error::NotFound));
     n.close(d).unwrap();
 }
+
+#[test]
+fn node40_parent_aux_and_create_meta() {
+    let mut n = ns();
+    let d = n.mkdir(ROOT, b"dir").unwrap();
+    let f = n.create(d, b"file", Kind::File).unwrap();
+    n.set_created_meta(f, 0o640, 0xffff_ffff, true).unwrap();
+    assert_eq!(n.aux(f).unwrap(), 0xffff_ffff);
+    n.set_aux(f, 123).unwrap();
+    assert_eq!(n.aux(f).unwrap(), 123);
+    assert_eq!(n.set_aux(f, 1u64 << 32), Err(Error::Overflow));
+    let st = n.stat(f).unwrap();
+    assert_eq!((st.parent, st.mode, st.nlink), (d, 0o640, 1));
+    n.close(f).unwrap();
+    n.unlink(d, b"file").unwrap();
+    assert_eq!(n.stat(f), None);
+}

@@ -1014,6 +1014,23 @@ backend_mount() { # cfg label
 	esac
 }
 
+backend_mem_cell_exec() { # cfg label rd
+	local cfg=$1 label=$2 rd=$3
+
+	cleanup_fs
+	if ! backend_mount "$cfg" "mem-$label"; then
+		echo "backend cell mount failed $cfg $label" >&2
+		return 1
+	fi
+	trap 'cleanup_fs' EXIT
+	timeout 120 "$MMAP" -d "$MNT/mm" --op prepare -n 16 -s 4194304 >/dev/null 2>&1
+	timeout 120 "$MMAP" -d "$MNT/mm" --op write -n 16 -s 4194304 >/dev/null 2>&1
+	local rc=$?
+	cleanup_fs
+	trap - EXIT
+	return $rc
+}
+
 suite_backend() {
 	mkdir -p "$OUT/backend"
 	[ -x "$PAR" ] || { echo "missing $PAR" >> "$OUT/errors.log"; return 1; }
@@ -1039,14 +1056,16 @@ suite_backend() {
 				continue
 			fi
 			append_bench "$OUT/backend/ops.csv" backend "$cfg" "$rep" "ops-4k-1k" 300 -- \
-				"$BENCH" -d "$MNT/ops" -n 1000 -t 1 -s 4096 --dirs 16 \
+				-d "$MNT/ops" -n 1000 -t 1 -s 4096 --dirs 16 \
 				--ops create,stat,open,read,write,readdir,rename,unlink
 			local extra=""
-			[ "$cfg" = single ] || [ "$cfg" = multi4 ] || [ "$cfg" = cpu4 ] || [ "$cfg" = mem ] || [ "$cfg" = block ] && extra="--stats"
+			case "$cfg" in
+			single|multi4|cpu4|mem|block) extra="--stats" ;;
+			esac
 			for T in 1 4 16; do
 				for mode in $modes; do
 					tmp="$WORK/be-par.$$.csv"
-					if timeout 120 "$PAR" -d "$MNT/par" --mode "$mode" -t "$T" -n 80 -s 65536 $extra > "$tmp" 2>> "$OUT/errors.log"; then
+					if timeout 120 "$PAR" -d "$MNT/par" --mode "$mode" -t "$T" -n 80 -s 65536 --pin $extra > "$tmp" 2>> "$OUT/errors.log"; then
 						row=$(tail -1 "$tmp")
 						[ -n "$row" ] && printf '%s,%s,%s\n' "$cfg" "$rep" "$row" >> "$OUT/backend/par.csv"
 					else
@@ -1071,6 +1090,12 @@ suite_backend() {
 				[ "$cfg" = ext4 ] || [ "$cfg" = tmpfs ] && alloc=$used
 				printf '%s,%s,mmap_write,%d,%d,%d,%s\n' "$cfg" "$rep" $((128 * 65536)) "$alloc" "$wb" "$dev" >> "$OUT/backend/io.csv"
 				rm -f "$WORK/be-mmap.$$.csv" "$WORK/be-disk0.$$" "$WORK/be-disk1.$$"
+				local rd="$OUT/backend/memory/be-$cfg-r$rep"
+				mkdir -p "$rd"
+				export WORK MNT KO BENCH PAR MMAP
+				bash "$MEMRUN" 1G "be-$cfg-r$rep" "$rd" -- \
+					bash "$SELF" --backend-cell "$cfg" "$cfg-r$rep" "$rd" \
+					> "$rd/bench.csv" 2> "$rd/bench.err" || true
 			else
 				echo "backend mmap prepare failed $cfg r$rep" >> "$OUT/errors.log"
 			fi
@@ -1093,6 +1118,11 @@ fi
 if [ "${1:-}" = "--memory-cell" ]; then
 	shift
 	memory_cell_exec "$@"
+	exit $?
+fi
+if [ "${1:-}" = "--backend-cell" ]; then
+	shift
+	backend_mem_cell_exec "$@"
 	exit $?
 fi
 ulimit -n 65536 2>/dev/null || true

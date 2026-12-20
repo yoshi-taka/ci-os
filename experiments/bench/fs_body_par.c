@@ -13,6 +13,9 @@
 #include <fcntl.h>
 #include <inttypes.h>
 #include <pthread.h>
+#ifdef __linux__
+#include <sched.h>
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,6 +26,7 @@
 
 #define STATS_DIR "/sys/module/rustfs_probe/parameters/"
 static int opt_stats;
+static int opt_pin;
 static unsigned long long st_locks, st_extents, st_backing, st_copy_events,
 	st_copy_bytes, st_bounce, st_temp, st_wait;
 static int st_contended;
@@ -242,6 +246,22 @@ static int pwrite_full(int fd, const void *buf, size_t len, off_t off)
 	return 0;
 }
 
+static void pin_to_tid(int tid)
+{
+#ifdef __linux__
+	long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+	cpu_set_t set;
+
+	if (ncpu <= 0)
+		return;
+	CPU_ZERO(&set);
+	CPU_SET((size_t)(tid % (int)ncpu), &set);
+	(void)pthread_setaffinity_np(pthread_self(), sizeof(set), &set);
+#else
+	(void)tid;
+#endif
+}
+
 static void fmt_path(char *dst, size_t len, const char *root, int dir,
 		     const char *prefix, int tid, uint64_t i)
 {
@@ -279,12 +299,37 @@ static int mode_is_write(enum mode m)
 	       m == M_SAME_DIR_INODE_WRITE || m == M_DIFF_INODE_WRITE;
 }
 
+struct setup_file_arg {
+	char *path;
+	int tid;
+	size_t size;
+	const unsigned char *zero;
+	int err;
+};
+
+static void *setup_inode_file(void *arg)
+{
+	struct setup_file_arg *a = arg;
+	int fd;
+
+	if (opt_pin)
+		pin_to_tid(a->tid);
+	fd = open(a->path, O_CREAT | O_TRUNC | O_RDWR, 0644);
+	if (fd < 0 || write_full(fd, a->zero, a->size) != 0 ||
+	    close(fd) < 0)
+		a->err = 1;
+	return NULL;
+}
+
 static void *worker_main(void *arg)
 {
 	struct worker *w = arg;
 	uint64_t i;
 	int rc = 0;
 	int ok = 1;
+
+	if (opt_pin)
+		pin_to_tid(w->tid);
 	int dir = (w->mode == M_DIFF_INODE_READ ||
 		   w->mode == M_DIFF_INODE_WRITE ||
 		   w->mode == M_DIFF_DIR_CREATE ||
@@ -441,9 +486,11 @@ int main(int argc, char **argv)
 				return 2;
 		} else if (strcmp(argv[i], "--stats") == 0) {
 			opt_stats = 1;
+		} else if (strcmp(argv[i], "--pin") == 0) {
+			opt_pin = 1;
 		} else {
 			fprintf(stderr, "usage: %s -d ROOT --mode MODE [-t T] "
-				"[-n ITERS] [-s SIZE]\n", argv[0]);
+				"[-n ITERS] [-s SIZE] [--stats] [--pin]\n", argv[0]);
 			return 2;
 		}
 	}
@@ -509,19 +556,59 @@ int main(int argc, char **argv)
 	}
 	if (mode == M_SAME_DIR_INODE_READ || mode == M_SAME_DIR_INODE_WRITE ||
 	    mode == M_DIFF_INODE_READ || mode == M_DIFF_INODE_WRITE) {
-		for (i = 0; i < (int)threads; i++) {
-			char path[512 + 96];
-			int d = (mode == M_DIFF_INODE_READ ||
-				 mode == M_DIFF_INODE_WRITE) ? i : 0;
+		if (opt_pin && (mode == M_DIFF_INODE_READ ||
+				mode == M_DIFF_INODE_WRITE)) {
+			pthread_t *st = calloc((size_t)threads, sizeof(*st));
+			struct setup_file_arg *sa = calloc((size_t)threads,
+							  sizeof(*sa));
+			int bad = !st || !sa;
 
-			snprintf(path, sizeof(path), "%s/t%02d/file%02d", root,
-				 d, i);
-			fd = open(path, O_CREAT | O_TRUNC | O_RDWR, 0644);
-			if (fd < 0)
+			if (!bad) {
+				for (i = 0; i < (int)threads; i++) {
+					sa[i].path = malloc(plen);
+					if (!sa[i].path) {
+						bad = 1;
+						break;
+					}
+					snprintf(sa[i].path, plen,
+						 "%s/t%02d/file%02d", root, i, i);
+					sa[i].tid = i;
+					sa[i].size = (size_t)size;
+					sa[i].zero = zero;
+					if (pthread_create(&st[i], NULL,
+							   setup_inode_file,
+							   &sa[i]) != 0) {
+						sa[i].err = 1;
+						st[i] = 0;
+					}
+				}
+				for (i = 0; i < (int)threads; i++) {
+					if (st[i])
+						pthread_join(st[i], NULL);
+					if (sa[i].err)
+						bad = 1;
+					free(sa[i].path);
+				}
+			}
+			free(st);
+			free(sa);
+			if (bad)
 				goto out_free_zero;
-			if (write_full(fd, zero, (size_t)size) != 0 ||
-			    close(fd) < 0)
-				goto out_free_zero;
+		} else {
+			for (i = 0; i < (int)threads; i++) {
+				char path[512 + 96];
+				int d = (mode == M_DIFF_INODE_READ ||
+					 mode == M_DIFF_INODE_WRITE) ? i : 0;
+
+				snprintf(path, sizeof(path), "%s/t%02d/file%02d",
+					 root, d, i);
+				fd = open(path, O_CREAT | O_TRUNC | O_RDWR, 0644);
+				if (fd < 0)
+					goto out_free_zero;
+				if (write_full(fd, zero, (size_t)size) != 0 ||
+				    close(fd) < 0)
+					goto out_free_zero;
+			}
 		}
 	}
 	if (mode_is_rename(mode) || mode_is_unlink(mode)) {
