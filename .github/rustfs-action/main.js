@@ -132,28 +132,42 @@ const githubToken = input("github-token");
 function verify_module(p, pin) {
   if (!fs.existsSync(p)) return "missing";
   if (!pin) return "missing sha256 pin";
+  const tHash = process.hrtime.bigint();
   const actual = capture("sha256sum", [p]).out.split(/\s+/)[0].toLowerCase();
+  console.log(`rustfs-action: hash_ms=${since(tHash)}`);
   if (actual !== pin.toLowerCase()) return `hash ${actual} != ${pin}`;
-  const vm = capture("modinfo", ["-F", "vermagic", p]);
-  if (!vm.ok) return "modinfo failed";
-  if (!vm.out.split(/\s+/).includes(release)) {
-    return `vermagic "${vm.out}" is not ${release}`;
+  const tMod = process.hrtime.bigint();
+  const mi = capture("modinfo", [p]);
+  console.log(`rustfs-action: modinfo_ms=${since(tMod)}`);
+  if (!mi.ok) return "modinfo failed";
+  const fields = {};
+  for (const line of mi.out.split("\n")) {
+    const i = line.indexOf(":");
+    if (i > 0) fields[line.slice(0, i).trim()] = line.slice(i + 1).trim();
   }
-  if (capture("modinfo", ["-F", "name", p]).out !== "rustfs_probe") {
+  const vm = fields.vermagic || "";
+  if (!vm.split(/\s+/).includes(release)) {
+    return `vermagic "${vm}" is not ${release}`;
+  }
+  if (fields.name !== "rustfs_probe") {
     return "not rustfs_probe";
   }
-  const fr = capture("modinfo", ["-F", "rustfs_fs_rev", p]);
-  if (!fr.ok || fr.out !== fsRev) {
-    return `fs revision "${fr.out}" is not ${fsRev}`;
+  if (fields.rustfs_fs_rev !== fsRev) {
+    return `fs revision "${fields.rustfs_fs_rev}" is not ${fsRev}`;
   }
   return null;
 }
 
 function verify_attestation(p, bundlePath) {
   if (!fs.existsSync(trustedRoot)) return "trusted root is missing";
-  if (!capture("gh", ["--version"]).ok) return "gh CLI is unavailable";
+  const t = process.hrtime.bigint();
+  const ghOk = capture("gh", ["--version"]).ok;
+  console.log(`rustfs-action: gh_version_ms=${since(t)}`);
+  if (!ghOk) return "gh CLI is unavailable";
   const env = { ...process.env };
   if (githubToken) env.GH_TOKEN = githubToken;
+  env.GH_NO_UPDATE_NOTIFIER = "1";
+  env.GH_PROMPT_DISABLED = "1";
   const args = [
     "attestation",
     "verify",
@@ -168,11 +182,13 @@ function verify_attestation(p, bundlePath) {
     "--custom-trusted-root",
     trustedRoot,
   ];
+  const t2 = process.hrtime.bigint();
   const r = spawnSync("gh", args, {
     encoding: "utf8",
     env,
     maxBuffer: 16 * 1024 * 1024,
   });
+  console.log(`rustfs-action: gh_verify_ms=${since(t2)}`);
   if (r.status !== 0) {
     const detail = `${r.stderr || ""}${r.stdout || ""}`.trim().split("\n").slice(-2).join(" | ");
     return detail || "attestation verification failed";
