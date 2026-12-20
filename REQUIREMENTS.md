@@ -21,7 +21,25 @@ CI および Coding Agent 向けに、大量のファイルを含む短命な作
 | R6 | 既存 CI/Agent ツールの動作 |
 | R7 | 正常稼働中のデータ保全と隔離 |
 
-## 2.1 Workspace lifecycle（中心抽象化）
+## 2.1 FS 本体性能と補助機能の区別
+
+評価と主張は、常に次の二つを分けて記録する。
+
+| 区分 | 対象 | 評価に含めるもの | 評価に含めないもの |
+|---|---|---|---|
+| **FS 本体性能** | 通常のマウント（checkpoint / clone なし）上のファイルシステム操作そのもの | create / open / stat / read / write / unlink / rename / readdir、小〜大ファイル、ファイル数・並列度スケール、同一メモリ予算、CPU/cycles/instructions/キャッシュ・TLB、ディスク使用量・物理 I/O・書き込み増幅、npm/pnpm/cargo などの実ワークロード | Action 起動、module 配布、checkpoint 生成/転送、clone 生成、Clear/Release、post cleanup |
+| **補助機能** | Workspace 管理、Instant Clone、Checkpoint/Restore、Action 化、module 配布 | 上記補助機能の時間・メモリ・回収・安全性 | FS 本体の read/write/meta 操作性能としての主張 |
+
+- Action 化や Workspace 複製（生成・破棄・restore）の優位を、FS 本体性能の優位として
+  計上したり代替したりしない。
+- Phase 1 の完了条件（§11）は補助機能と導入・回収の成立条件であり、
+  FS 本体の性能評価を完了させたものではない。
+- 以後の比較表・commit message・文書では、どちらの区分の結果かを明示する。
+  checkpoint / clone を含む測定は、含むことを明記し、FS 本体の操作性能の表に
+  混ぜない。
+- FS 本体の比較対象は少なくとも ext4 と tmpfs とし、通常の FS 操作を独立して測る。
+
+## 2.2 Workspace lifecycle（中心抽象化）
 
 Workspace を VM の launch / reset / terminate に対応する状態機械として扱う。
 
@@ -143,6 +161,9 @@ R1–R7 の必須要件ではないため、この一覧から外す。
 対応するかを commit message と説明に明記する。要件に対応しない作業は
 行わない。
 
+性能の記録は §2.1 の区分（FS 本体性能 / 補助機能）を必ず明記する。
+補助機能の測定値は FS 本体の性能値として引用しない。
+
 ## 11. Phase 1 完了条件と現状（GitHub-hosted Linux x86_64）
 
 最終更新: 2026-12-20
@@ -161,3 +182,9 @@ GitHub Actions artifact に残す。
 実測値の詳細と実行 ID の対応は `results/phase1/README.md` と各 CSV にある。
 Phase 1 の完了条件に関する限り未達項目はない。残課題（Lazy Restore、dir-ingest の
 D-state、build 主体の page cache 削減）は §9 と HANDOFF の Backlog に置く。
+
+注記: この §11 の測定は主に Action・prebuilt 配置・checkpoint/clone・
+Clear/Release という補助機能と導入経路の検証である。§2.1 の **FS 本体性能**
+（checkpoint/clone なしの通常操作、read/write/meta、スケール、キャッシュ・TLB、
+メモリ予算、ディスク増幅、npm/pnpm/cargo）の独立評価は別途行い、その結果を
+FS 本体性能として記録する。§11 の優位を FS 本体性能の根拠にしない。
