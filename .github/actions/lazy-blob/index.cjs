@@ -17,6 +17,8 @@ if (!command || !key || !base || !token) {
   process.exit(2);
 }
 const version = createHash("sha256").update("lazy-restore|1.0").digest("hex");
+const _u = new URL(base);
+console.log(`cache host=${_u.host} path=${_u.pathname} v2=${process.env.ACTIONS_CACHE_SERVICE_V2 || ""}`);
 const auth = { authorization: `Bearer ${token}` };
 const accept = { accept: "application/json;api-version=6.0-preview.1" };
 
