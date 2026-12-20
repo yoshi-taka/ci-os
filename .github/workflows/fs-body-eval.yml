@@ -517,30 +517,75 @@ jobs:
           RUSTFLAGS='--cfg kernel_build' cargo build --release \
             --manifest-path experiments/rust-fs/Cargo.toml \
             -p kfs-engine-kernel --example ns_engine
-      - name: run final same-runner FS-body suites (old/new RustFS, ext4, tmpfs)
+      - name: final micro
+        continue-on-error: true
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
             "RUSTFS_KO_OLD=$RUNNER_TEMP/rustfs_old.ko" \
             "FS_LIST=rustfs_old rustfs ext4 tmpfs" \
+            SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '2' }}" \
+            timeout 900 bash experiments/bench/fs_body_eval.sh micro fs-body-final
+      - name: final read
+        continue-on-error: true
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            "RUSTFS_KO_OLD=$RUNNER_TEMP/rustfs_old.ko" \
+            "FS_LIST=rustfs_old rustfs ext4 tmpfs" \
+            SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '2' }}" \
+            timeout 600 bash experiments/bench/fs_body_eval.sh read fs-body-final
+      - name: final scale
+        continue-on-error: true
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            "RUSTFS_KO_OLD=$RUNNER_TEMP/rustfs_old.ko" \
+            "FS_LIST=rustfs_old rustfs ext4 tmpfs" \
+            SEED="${{ inputs.seed || '1' }}" SCALE_REPS=1 \
+            timeout 1200 bash experiments/bench/fs_body_eval.sh scale fs-body-final
+      - name: final memory
+        continue-on-error: true
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            "RUSTFS_KO_OLD=$RUNNER_TEMP/rustfs_old.ko" \
+            "FS_LIST=rustfs_old rustfs ext4 tmpfs" \
+            SEED="${{ inputs.seed || '1' }}" MEM_REPS=1 \
+            timeout 600 bash experiments/bench/fs_body_eval.sh memory fs-body-final
+      - name: final disk
+        continue-on-error: true
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            "RUSTFS_KO_OLD=$RUNNER_TEMP/rustfs_old.ko" \
+            "FS_LIST=rustfs_old rustfs ext4 tmpfs" \
+            SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '2' }}" \
+            timeout 600 bash experiments/bench/fs_body_eval.sh disk fs-body-final
+      - name: final workloads
+        continue-on-error: true
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            "RUSTFS_KO_OLD=$RUNNER_TEMP/rustfs_old.ko" \
+            "FS_LIST=rustfs_old rustfs ext4 tmpfs" \
+            SEED="${{ inputs.seed || '1' }}" WORKLOAD_REPS="${{ inputs.workload_reps || '2' }}" \
+            WORKLOAD_MMAP_STATS=1 \
+            timeout 1200 bash experiments/bench/fs_body_eval.sh workloads fs-body-final
+      - name: final mmap
+        continue-on-error: true
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            "RUSTFS_KO_OLD=$RUNNER_TEMP/rustfs_old.ko" \
+            "FS_LIST=rustfs_old rustfs ext4 tmpfs" \
+            SEED="${{ inputs.seed || '1' }}" MMAP_REPS=2 \
+            timeout 600 bash experiments/bench/fs_body_eval.sh mmap fs-body-final
+      - name: final backend
+        continue-on-error: true
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            "RUSTFS_KO_OLD=$RUNNER_TEMP/rustfs_old.ko" \
             "BACKEND_CFGS=single multi4 mmapdirect memvfs direct ext4 tmpfs" \
             "BACKEND_MMAP_READ_MEM=1" \
-            "SCALE_REPS=1" \
-            "MEM_REPS=1" \
-            SEED="${{ inputs.seed || '1' }}" \
-            REPS="${{ inputs.reps || '2' }}" \
-            WORKLOAD_REPS="${{ inputs.workload_reps || '2' }}" \
-            WORKLOAD_MMAP_STATS="1" \
-            BACKEND_REPS="1" \
-            bash -c '
-              set -uo pipefail
-              mkdir -p fs-body-final
-              for suite in micro read scale memory disk workloads mmap backend; do
-                echo "=== final suite $suite $(date -u) ==="
-                bash experiments/bench/fs_body_eval.sh "$suite" fs-body-final || \
-                  echo "$suite failed" >> fs-body-final/errors.log
-              done
-            '
-          sudo chown -R "$(id -u):$(id -g)" fs-body-final || true
+            SEED="${{ inputs.seed || '1' }}" BACKEND_REPS=1 \
+            timeout 900 bash experiments/bench/fs_body_eval.sh backend fs-body-final
+      - name: final chown
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" fs-body-final || true
       - name: run Core Engine standalone bench (x86_64)
         run: |
           mkdir -p fs-body-final/engine
