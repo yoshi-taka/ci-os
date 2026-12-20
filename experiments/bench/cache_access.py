@@ -20,7 +20,8 @@ import sys
 from collections import defaultdict
 
 LINE = re.compile(
-    r"^(?:\[pid\s+(\d+)\]\s+)?(?:<\.\.\.\s+\w+\s+resumed>)?"
+    r"^(?:(\d+)\s+)?(?:\[pid\s+(\d+)\]\s+)?"
+    r"(?:<\.\.\.\s+\w+\s+resumed>)?"
     r"(\d{2}:\d{2}:\d{2}\.\d+)\s+(\w+)\((.*)\)\s+=\s+(-?\d+)(?:\s+(.*))?$"
 )
 
@@ -109,13 +110,13 @@ def main():
             m = LINE.match(line.rstrip("\n"))
             if not m:
                 continue
-            pid = int(m.group(1)) if m.group(1) else 1
-            t = secs(m.group(2))
+            pid = int(m.group(1) or m.group(2) or 1)
+            t = secs(m.group(3))
             if t0 is None:
                 t0 = t
-            name = m.group(3)
-            args = parse_args(m.group(4))
-            ret = int(m.group(5))
+            name = m.group(4)
+            args = parse_args(m.group(5))
+            ret = int(m.group(6))
             events += 1
 
             if name in ("openat", "open"):
@@ -154,7 +155,7 @@ def main():
                 if ret <= 0 or not args:
                     continue
                 fd, path = fd_path(pid, args[0], fds)
-                if fd is None or not path:
+                if fd is None or not path or not path.startswith(root):
                     continue
                 off = offs.get((pid, fd), 0)
                 ranges[path].append((off, ret))
@@ -171,7 +172,7 @@ def main():
                     off = int(args[-1])
                 except ValueError:
                     continue
-                if fd is None or not path:
+                if fd is None or not path or not path.startswith(root):
                     continue
                 ranges[path].append((off, ret))
                 reads[path] += ret
