@@ -93,6 +93,7 @@ extern "C" {
     fn kfs_lock(ctx: u32);
     fn kfs_unlock(ctx: u32);
     fn kfs_trace(step: u32, a: u64, b: u64);
+    fn kfs_stat_extent();
     fn kfs_report_extents(
         files: u64,
         extents: u64,
@@ -1415,6 +1416,7 @@ fn fill_zeros(buf: *mut u8, from: usize, len: usize) {
 #[no_mangle]
 pub extern "C" fn rustfs_read(ctx: u32, h: u32, buf: *mut u8, n: usize, pos: u64) -> isize {
     let _g = Guard::new(ctx);
+    unsafe { kfs_stat_extent() };
     if buf.is_null() {
         return -22;
     }
@@ -1490,6 +1492,7 @@ pub extern "C" fn rustfs_truncate_file(ctx: u32, h: u32, size: u64) {
 /// Direct-path write: a clone never reuses a base extent, so a partial
 /// overwrite splits the map and leaves the untouched base parts in place.
 fn dense_write(ctx: u32, h: u32, buf: *const u8, n: usize, pos: u64) -> isize {
+    unsafe { kfs_stat_extent() };
     let want = n as u64;
     let clone = clone_of(ctx);
     let mut reuse = None;

@@ -334,6 +334,53 @@ suite_perf() {
 	done
 }
 
+# ---------------------------------------------------------------- counters
+suite_counters() {
+	mkdir -p "$OUT/counters"
+	printf 'op,fs,rep,locks,extents,backing_calls,copy_events,copy_bytes,bounce_bytes,temp_alloc_bytes\n' > "$OUT/counters/results.csv"
+	local rep
+	for rep in $(seq 1 "$REPS"); do
+		log "counters rustfs r$rep"
+		if ! mount_fs rustfs "counters-r$rep"; then
+			echo "mount failed counters r$rep" >> "$OUT/errors.log"
+			continue
+		fi
+		local LP=/sys/module/rustfs_probe/parameters
+		# Create one 1 MiB file, then reset counters and time read / write.
+		timeout 120 "$BENCH" -d "$MNT/c" -n 1 -t 1 -s 1048576 --dirs 1 --ops create > /dev/null 2>&1
+		echo 1 > "$LP/rustfs_data_stats_reset"
+		timeout 120 "$BENCH" -d "$MNT/c" -n 1 -t 1 -s 1048576 --dirs 1 --ops read \
+			> "$OUT/counters/read-r$rep.csv" 2>&1
+		local rs
+		rs=$(cat "$LP/rustfs_data_stats")
+		append_stats_row "$OUT/counters/results.csv" read rustfs "$rep" "$rs"
+		echo 1 > "$LP/rustfs_data_stats_reset"
+		timeout 120 "$BENCH" -d "$MNT/c" -n 1 -t 1 -s 1048576 --dirs 1 --ops write \
+			> "$OUT/counters/write-r$rep.csv" 2>&1
+		rs=$(cat "$LP/rustfs_data_stats")
+		append_stats_row "$OUT/counters/results.csv" write rustfs "$rep" "$rs"
+		echo 1 > "$LP/rustfs_data_stats_reset"
+		timeout 120 "$BENCH" -d "$MNT/c-create" -n 1 -t 1 -s 1048576 --dirs 1 --ops create \
+			> "$OUT/counters/create-r$rep.csv" 2>&1
+		rs=$(cat "$LP/rustfs_data_stats")
+		append_stats_row "$OUT/counters/results.csv" create rustfs "$rep" "$rs"
+		cleanup_fs
+	done
+}
+
+append_stats_row() { # outfile op fs rep "locks=.. extents=.."
+	local out=$1 op=$2 fs=$3 rep=$4 stats=$5
+	local vals
+	vals=$(printf '%s\n' "$stats" | awk '{
+		for (i = 1; i <= NF; i++) {
+			split($i, kv, "=")
+			v[kv[1]] = kv[2]
+		}
+		printf "%s,%s,%s,%s,%s,%s,%s\n", v["locks"], v["extents"], v["backing_calls"], v["copy_events"], v["copy_bytes"], v["bounce_bytes"], v["temp_alloc_bytes"]
+	}')
+	printf '%s,%s,%s,%s\n' "$op" "$fs" "$rep" "$vals" >> "$out"
+}
+
 # ---------------------------------------------------------------- scale
 suite_scale() {
 	mkdir -p "$OUT/scale"
@@ -754,6 +801,7 @@ case "$SUITE" in
 micro) suite_micro ;;
 read) suite_read ;;
 perf) suite_perf ;;
+counters) suite_counters ;;
 scale) suite_scale ;;
 memory) suite_memory ;;
 disk) suite_disk ;;

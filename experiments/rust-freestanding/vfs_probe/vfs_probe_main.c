@@ -155,10 +155,80 @@ static atomic_t rustfs_lock_contended = ATOMIC_INIT(0);
 /* Protects the shared image refcount and the ctx -> mount table. */
 static DEFINE_MUTEX(rustfs_global_lock);
 
+/*
+ * Data-path accounting for FS-body A/B evaluation. Counters are read through
+ * the rustfs_data_stats module parameter and reset by writing
+ * rustfs_data_stats_reset. They do not affect behavior.
+ */
+static atomic64_t rustfs_stat_locks = ATOMIC64_INIT(0);
+static atomic64_t rustfs_stat_extents = ATOMIC64_INIT(0);
+static atomic64_t rustfs_stat_backing_calls = ATOMIC64_INIT(0);
+static atomic64_t rustfs_stat_copy_events = ATOMIC64_INIT(0);
+static atomic64_t rustfs_stat_copy_bytes = ATOMIC64_INIT(0);
+static atomic64_t rustfs_stat_bounce_bytes = ATOMIC64_INIT(0);
+static atomic64_t rustfs_stat_temp_alloc_bytes = ATOMIC64_INIT(0);
+
+void kfs_stat_extent(void) { atomic64_inc(&rustfs_stat_extents); }
+void kfs_stat_backing_call(void) { atomic64_inc(&rustfs_stat_backing_calls); }
+void kfs_stat_copy(unsigned long events, unsigned long bytes)
+{
+	atomic64_add(events, &rustfs_stat_copy_events);
+	atomic64_add(bytes, &rustfs_stat_copy_bytes);
+}
+void kfs_stat_bounce(unsigned long bytes)
+{
+	atomic64_add(bytes, &rustfs_stat_bounce_bytes);
+}
+void kfs_stat_temp_alloc(unsigned long bytes)
+{
+	atomic64_add(bytes, &rustfs_stat_temp_alloc_bytes);
+}
+
+static int rustfs_data_stats_get(char *buf, const struct kernel_param *kp)
+{
+	(void)kp;
+	return scnprintf(buf, PAGE_SIZE,
+			 "locks=%llu extents=%llu backing_calls=%llu copy_events=%llu copy_bytes=%llu bounce_bytes=%llu temp_alloc_bytes=%llu\n",
+			 (unsigned long long)atomic64_read(&rustfs_stat_locks),
+			 (unsigned long long)atomic64_read(&rustfs_stat_extents),
+			 (unsigned long long)atomic64_read(&rustfs_stat_backing_calls),
+			 (unsigned long long)atomic64_read(&rustfs_stat_copy_events),
+			 (unsigned long long)atomic64_read(&rustfs_stat_copy_bytes),
+			 (unsigned long long)atomic64_read(&rustfs_stat_bounce_bytes),
+			 (unsigned long long)atomic64_read(&rustfs_stat_temp_alloc_bytes));
+}
+
+static const struct kernel_param_ops rustfs_data_stats_ops = {
+	.get = rustfs_data_stats_get,
+};
+module_param_cb(rustfs_data_stats, &rustfs_data_stats_ops, NULL, 0444);
+
+static int rustfs_data_stats_reset_set(const char *val,
+				       const struct kernel_param *kp)
+{
+	(void)val;
+	(void)kp;
+	atomic64_set(&rustfs_stat_locks, 0);
+	atomic64_set(&rustfs_stat_extents, 0);
+	atomic64_set(&rustfs_stat_backing_calls, 0);
+	atomic64_set(&rustfs_stat_copy_events, 0);
+	atomic64_set(&rustfs_stat_copy_bytes, 0);
+	atomic64_set(&rustfs_stat_bounce_bytes, 0);
+	atomic64_set(&rustfs_stat_temp_alloc_bytes, 0);
+	return 0;
+}
+
+static const struct kernel_param_ops rustfs_data_stats_reset_ops = {
+	.set = rustfs_data_stats_reset_set,
+};
+module_param_cb(rustfs_data_stats_reset, &rustfs_data_stats_reset_ops, NULL,
+		0200);
+
 void kfs_lock(u32 ctx)
 {
 	u64 t0;
 
+	atomic64_inc(&rustfs_stat_locks);
 	if (ctx >= RUSTFS_MAX_CTX)
 		return;
 	if (likely(mutex_trylock(&rustfs_ctx_locks[ctx])))
@@ -348,20 +418,30 @@ ssize_t kfs_base_read(u32 ctx, u64 off, void *buf, size_t len)
 {
 	struct rustfs_mount *m = rustfs_mount_of(ctx);
 	loff_t pos = off;
+	ssize_t r;
 
 	if (!m || !m->base)
 		return -EIO;
-	return kernel_read(m->base, buf, len, &pos);
+	kfs_stat_backing_call();
+	r = kernel_read(m->base, buf, len, &pos);
+	if (r > 0)
+		kfs_stat_copy(1, (unsigned long)r);
+	return r;
 }
 
 ssize_t kfs_base_write(u32 ctx, u64 off, const void *buf, size_t len)
 {
 	struct rustfs_mount *m = rustfs_mount_of(ctx);
 	loff_t pos = off;
+	ssize_t r;
 
 	if (!m || !m->base)
 		return -EIO;
-	return kernel_write(m->base, buf, len, &pos);
+	kfs_stat_backing_call();
+	r = kernel_write(m->base, buf, len, &pos);
+	if (r > 0)
+		kfs_stat_copy(1, (unsigned long)r);
+	return r;
 }
 
 u64 kfs_priv_len(u32 ctx)
@@ -375,20 +455,30 @@ ssize_t kfs_priv_read(u32 ctx, u64 off, void *buf, size_t len)
 {
 	struct rustfs_mount *m = rustfs_mount_of(ctx);
 	loff_t pos = off;
+	ssize_t r;
 
 	if (!m || !m->priv)
 		return -EIO;
-	return kernel_read(m->priv, buf, len, &pos);
+	kfs_stat_backing_call();
+	r = kernel_read(m->priv, buf, len, &pos);
+	if (r > 0)
+		kfs_stat_copy(1, (unsigned long)r);
+	return r;
 }
 
 ssize_t kfs_priv_write(u32 ctx, u64 off, const void *buf, size_t len)
 {
 	struct rustfs_mount *m = rustfs_mount_of(ctx);
 	loff_t pos = off;
+	ssize_t r;
 
 	if (!m || !m->priv)
 		return -EIO;
-	return kernel_write(m->priv, buf, len, &pos);
+	kfs_stat_backing_call();
+	r = kernel_write(m->priv, buf, len, &pos);
+	if (r > 0)
+		kfs_stat_copy(1, (unsigned long)r);
+	return r;
 }
 
 /* ---------------- reports ---------------- */
@@ -577,6 +667,8 @@ static ssize_t rustfs_read_iter(struct kiocb *iocb, struct iov_iter *to)
 
 		if (n <= 0)
 			break;
+		kfs_stat_copy(1, (unsigned long)n);
+		kfs_stat_bounce(chunk);
 		copied = copy_to_iter(kbuf, n, to);
 		done += copied;
 		pos += copied;
@@ -622,6 +714,8 @@ static ssize_t rustfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 
 		if (!got)
 			break;
+		kfs_stat_copy(1, (unsigned long)got);
+		kfs_stat_bounce(got);
 		n = rustfs_write(ctx, rustfs_handle(inode),
 				 kbuf, got, (u64)pos);
 		if (n <= 0) {

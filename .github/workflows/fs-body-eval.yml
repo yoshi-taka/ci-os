@@ -20,14 +20,14 @@ on:
         default: "1000 10000 100000 1000000"
       suites:
         description: "space separated suites to run"
-        default: "micro read perf scale memory disk workloads"
+        default: "micro read perf counters scale memory disk workloads"
 
 permissions:
   contents: read
 
 jobs:
   micro:
-    if: contains(github.event.inputs.suites || 'micro read perf scale memory disk workloads', 'micro')
+    if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads', 'micro')
     name: fs-body-micro
     runs-on: ubuntu-24.04
     timeout-minutes: 150
@@ -61,7 +61,7 @@ jobs:
           if-no-files-found: warn
 
   read:
-    if: contains(github.event.inputs.suites || 'micro read perf scale memory disk workloads', 'read')
+    if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads', 'read')
     name: fs-body-read
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -95,7 +95,7 @@ jobs:
           if-no-files-found: warn
 
   perf:
-    if: contains(github.event.inputs.suites || 'micro read perf scale memory disk workloads', 'perf')
+    if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads', 'perf')
     name: fs-body-perf
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -131,8 +131,42 @@ jobs:
           retention-days: 30
           if-no-files-found: warn
 
+  counters:
+    if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads', 'counters')
+    name: fs-body-counters
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+      - name: build module and benchmark
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential python3 time util-linux
+          sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
+          make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
+          cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
+      - name: run data-path counters
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '3' }}" \
+            bash experiments/bench/fs_body_eval.sh counters fs-body-counters
+          sudo chown -R "$(id -u):$(id -g)" fs-body-counters || true
+      - name: kernel log
+        if: always()
+        run: sudo sh -c 'mkdir -p fs-body-counters && dmesg > fs-body-counters/dmesg-runner.txt' || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fs-body-counters
+          path: fs-body-counters/
+          retention-days: 30
+          if-no-files-found: warn
+
   scale:
-    if: contains(github.event.inputs.suites || 'micro read perf scale memory disk workloads', 'scale')
+    if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads', 'scale')
     name: fs-body-scale
     runs-on: ubuntu-24.04
     timeout-minutes: 240
@@ -168,7 +202,7 @@ jobs:
           if-no-files-found: warn
 
   memory:
-    if: contains(github.event.inputs.suites || 'micro read perf scale memory disk workloads', 'memory')
+    if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads', 'memory')
     name: fs-body-memory
     runs-on: ubuntu-24.04
     timeout-minutes: 180
@@ -202,7 +236,7 @@ jobs:
           if-no-files-found: warn
 
   disk:
-    if: contains(github.event.inputs.suites || 'micro read perf scale memory disk workloads', 'disk')
+    if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads', 'disk')
     name: fs-body-disk
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -236,7 +270,7 @@ jobs:
           if-no-files-found: warn
 
   workloads:
-    if: contains(github.event.inputs.suites || 'micro read perf scale memory disk workloads', 'workloads')
+    if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads', 'workloads')
     name: fs-body-workloads
     runs-on: ubuntu-24.04
     timeout-minutes: 180
