@@ -1,0 +1,42 @@
+name: module-release
+
+# Build a kernel-matched prebuilt module and publish it as a release asset.
+# The workspace action looks for rustfs_probe-<release>-<arch>-r<rev>.ko plus
+# its .sha256 in the "modules" release and falls back to building when absent.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    name: publish-x86_64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+      - name: tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential "linux-headers-$(uname -r)"
+      - name: build
+        run: make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
+      - name: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          rel=$(uname -r)
+          arch=x86_64
+          name="rustfs_probe-${rel}-${arch}-r1.ko"
+          cp experiments/rust-freestanding/vfs_probe/rustfs_probe.ko "/tmp/$name"
+          ( cd /tmp && sha256sum "$name" > "$name.sha256" )
+          gh release view modules > /dev/null 2>&1 || \
+            gh release create modules --title "RustFS modules" \
+              --notes "Kernel-matched prebuilt modules for the workspace action."
+          gh release upload modules "/tmp/$name" "/tmp/$name.sha256" --clobber
+          echo "published $name"
