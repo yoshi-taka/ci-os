@@ -9,6 +9,7 @@ const startedNs = process.hrtime.bigint();
 const actionPath = process.env.GITHUB_ACTION_PATH || path.resolve(__dirname, "../..");
 const runnerTemp = process.env.RUNNER_TEMP || os.tmpdir();
 const stateFile = path.join(runnerTemp, "rustfs-action-state.json");
+const trustedRoot = path.join(actionPath, ".github/rustfs-action/trusted_root.jsonl");
 
 // Step timings in milliseconds, recorded in the log and the `timings` output.
 // `total_ms` runs from the first line of this action to the mounted workspace.
@@ -148,7 +149,8 @@ function verify_module(p, pin) {
   return null;
 }
 
-function verify_attestation(p) {
+function verify_attestation(p, bundlePath) {
+  if (!fs.existsSync(trustedRoot)) return "trusted root is missing";
   if (!capture("gh", ["--version"]).ok) return "gh CLI is unavailable";
   const env = { ...process.env };
   if (githubToken) env.GH_TOKEN = githubToken;
@@ -161,8 +163,10 @@ function verify_attestation(p) {
     "--signer-workflow",
     `${expectedRepo}/.github/workflows/module-release.yml`,
     "--deny-self-hosted-runners",
-    "--format",
-    "json",
+    "--bundle",
+    bundlePath,
+    "--custom-trusted-root",
+    trustedRoot,
   ];
   const r = spawnSync("gh", args, {
     encoding: "utf8",
@@ -176,7 +180,16 @@ function verify_attestation(p) {
   return null;
 }
 
-function fetch_release_module() {
+async function fetchBuffer(url) {
+  const res = await fetch(url, {
+    headers: { "User-Agent": "rustfs-action" },
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return Buffer.from(await res.arrayBuffer());
+}
+
+async function fetch_release_module() {
   // Only auto-fetch when the action itself comes from the trusted repository,
   // so a fork cannot redirect the module source.
   if (process.env.GITHUB_ACTION_REPOSITORY !== expectedRepo) return null;
@@ -185,22 +198,31 @@ function fetch_release_module() {
   const name = `rustfs_probe-${release}-${arch}-r${fsRev}.ko`;
   const base = `https://github.com/${expectedRepo}/releases/download/modules`;
   const p = path.join(dir, name);
-  const get = (u, o) =>
-    spawnSync("curl", ["-fsSL", "--retry", "2", "--connect-timeout", "10", u, "-o", o], {
-      stdio: ["ignore", "ignore", "pipe"],
-    }).status === 0;
+  const shaPath = `${p}.sha256`;
+  const bundlePath = `${p}.attestation.jsonl`;
   const td = process.hrtime.bigint();
-  const got = get(`${base}/${name}`, p);
-  const gotSha = got && get(`${base}/${name}.sha256`, `${p}.sha256`);
-  timing("download", td);
-  if (!got || !gotSha) {
-    console.log(`rustfs-action: no release module for ${release} (${arch}, r${fsRev})`);
+  let blobs;
+  try {
+    // Module, digest text and signed attestation bundle are fetched together.
+    blobs = await Promise.all([
+      fetchBuffer(`${base}/${name}`),
+      fetchBuffer(`${base}/${name}.sha256`),
+      fetchBuffer(`${base}/${name}.attestation.jsonl`),
+    ]);
+  } catch (e) {
+    timing("download", td);
+    console.log(`rustfs-action: no release module for ${release} (${arch}, r${fsRev}): ${e.message}`);
     return null;
   }
+  fs.writeFileSync(p, blobs[0]);
+  fs.writeFileSync(shaPath, blobs[1]);
+  fs.writeFileSync(bundlePath, blobs[2]);
+  timing("download", td);
+
   const tv = process.hrtime.bigint();
-  const pin = fs.readFileSync(`${p}.sha256`, "utf8").trim().split(/\s+/)[0];
+  const pin = blobs[1].toString("utf8").trim().split(/\s+/)[0];
   let why = verify_module(p, pin);
-  if (!why) why = verify_attestation(p);
+  if (!why) why = verify_attestation(p, bundlePath);
   timing("verify", tv);
   if (why) {
     warn(`release module rejected: ${why}`);
@@ -232,64 +254,68 @@ function ensure_build_environment() {
   capture("rustup", ["target", "add", rustTarget]);
 }
 
-let moduleSource;
-if (prebuilt) {
-  // A prebuilt module is accepted only when it is pinned by hash, reports the
-  // running kernel's vermagic and FS revision, and is the expected module.
-  // Nothing is loaded from an unpinned or shared-cache path. Building headers
-  // or invoking rustc is intentionally not required on this path.
-  const pin = input("prebuilt-sha256");
-  if (!pin) unsupported("prebuilt-sha256 is required with prebuilt-module", fallback);
-  const tv = process.hrtime.bigint();
-  const why = verify_module(prebuilt, pin);
-  timing("verify", tv);
-  if (why) unsupported(`prebuilt module rejected: ${why}`, fallback);
-  ko = prebuilt;
-  moduleSource = "prebuilt";
-  console.log(`Using prebuilt ${prebuilt}`);
-} else {
-  const fromRelease = fetch_release_module();
-  if (fromRelease) {
-    ko = fromRelease;
+async function main() {
+  let moduleSource;
+  if (prebuilt) {
+    // A prebuilt module is accepted only when it is pinned by hash, reports the
+    // running kernel's vermagic and FS revision, and is the expected module.
+    // Nothing is loaded from an unpinned or shared-cache path. Building headers
+    // or invoking rustc is intentionally not required on this path.
+    const pin = input("prebuilt-sha256");
+    if (!pin) unsupported("prebuilt-sha256 is required with prebuilt-module", fallback);
+    const tv = process.hrtime.bigint();
+    const why = verify_module(prebuilt, pin);
+    timing("verify", tv);
+    if (why) unsupported(`prebuilt module rejected: ${why}`, fallback);
+    ko = prebuilt;
     moduleSource = "prebuilt";
+    console.log(`Using prebuilt ${prebuilt}`);
   } else {
-    // Only the source-build path needs kernel headers and rustc.
-    ensure_build_environment();
-    const tb = process.hrtime.bigint();
-    if (!run("make", makeArgs)) {
+    const fromRelease = await fetch_release_module();
+    if (fromRelease) {
+      ko = fromRelease;
+      moduleSource = "prebuilt";
+    } else {
+      // Only the source-build path needs kernel headers and rustc.
+      ensure_build_environment();
+      const tb = process.hrtime.bigint();
+      if (!run("make", makeArgs)) {
+        timing("build", tb);
+        unsupported("module build failed", fallback);
+      }
       timing("build", tb);
-      unsupported("module build failed", fallback);
+      moduleSource = "build";
     }
-    timing("build", tb);
-    moduleSource = "build";
   }
+
+  const ti = process.hrtime.bigint();
+  const modArgs = ["insmod", ko, `rustfs_mem_blocks=${memBlocks}`];
+  if (checkpoint) modArgs.push(`rustfs_checkpoint=${checkpoint}`);
+  const insmodOk = run("sudo", modArgs);
+  timing("insmod", ti);
+  if (!insmodOk) {
+    unsupported("module load failed (kernel mismatch or lockdown)", fallback);
+  }
+  state({ module: true, mounted: false });
+
+  const tm = process.hrtime.bigint();
+  const mountArgs = ["mount", "-t", "rustfs", source, mountPoint];
+  const mountOk = run("sudo", mountArgs);
+  timing("mount", tm);
+  if (!mountOk) {
+    run("sudo", ["rmmod", "rustfs_probe"]);
+    state({ module: false, mounted: false });
+    unsupported("mount failed", fallback);
+  }
+  state({ module: true, mounted: true, mountPoint });
+  // The mount runs as root; hand the workspace root to the job user so later
+  // steps can write to it.
+  run("sudo", ["chown", `${process.getuid()}:${process.getgid()}`, mountPoint]);
+  output("mounted", "true");
+  output("fallback", "false");
+  output("module-source", moduleSource);
+  output("timings", timingsText());
+  console.log(`RustFS workspace mounted at ${mountPoint} (module-source=${moduleSource}, ${timingsText()})`);
 }
 
-const ti = process.hrtime.bigint();
-const modArgs = ["insmod", ko, `rustfs_mem_blocks=${memBlocks}`];
-if (checkpoint) modArgs.push(`rustfs_checkpoint=${checkpoint}`);
-const insmodOk = run("sudo", modArgs);
-timing("insmod", ti);
-if (!insmodOk) {
-  unsupported("module load failed (kernel mismatch or lockdown)", fallback);
-}
-state({ module: true, mounted: false });
-
-const tm = process.hrtime.bigint();
-const mountArgs = ["mount", "-t", "rustfs", source, mountPoint];
-const mountOk = run("sudo", mountArgs);
-timing("mount", tm);
-if (!mountOk) {
-  run("sudo", ["rmmod", "rustfs_probe"]);
-  state({ module: false, mounted: false });
-  unsupported("mount failed", fallback);
-}
-state({ module: true, mounted: true, mountPoint });
-// The mount runs as root; hand the workspace root to the job user so later
-// steps can write to it.
-run("sudo", ["chown", `${process.getuid()}:${process.getgid()}`, mountPoint]);
-output("mounted", "true");
-output("fallback", "false");
-output("module-source", moduleSource);
-output("timings", timingsText());
-console.log(`RustFS workspace mounted at ${mountPoint} (module-source=${moduleSource}, ${timingsText()})`);
+main().catch((e) => fail(`unexpected action error: ${e && e.message ? e.message : e}`));

@@ -1,9 +1,10 @@
 name: module-release
 
-# Build a kernel-matched prebuilt module, attest its provenance and publish it
-# as a release asset. The workspace action looks for
-# rustfs_probe-<release>-<arch>-r<rev>.ko plus its .sha256 in the "modules"
-# release, verifies the GitHub artifact attestation and falls back to building
+# Build kernel-matched prebuilt modules, attest their provenance and publish
+# them as release assets. The workspace action looks for
+# rustfs_probe-<release>-<arch>-r<rev>.ko plus its .sha256 and
+# .attestation.jsonl in the "modules" release, verifies the attestation
+# offline against a pinned Sigstore trusted root and falls back to building
 # when the asset is absent or fails verification.
 on:
   workflow_dispatch:
@@ -12,10 +13,15 @@ permissions:
   contents: write
   id-token: write
   attestations: write
+  actions: read
 
 jobs:
-  publish:
-    name: publish-x86_64
+  build:
+    name: build-x86_64-${{ matrix.shard }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -29,28 +35,76 @@ jobs:
           sudo apt-get install -y -qq build-essential "linux-headers-$(uname -r)"
       - name: build
         run: make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
-      - name: name
-        id: meta
+      - name: stage
         run: |
           set -euo pipefail
           rel=$(uname -r)
-          arch=x86_64
-          name="rustfs_probe-${rel}-${arch}-r1.ko"
-          cp experiments/rust-freestanding/vfs_probe/rustfs_probe.ko "/tmp/$name"
-          ( cd /tmp && sha256sum "$name" > "$name.sha256" )
-          echo "name=$name" >> "$GITHUB_OUTPUT"
+          name="rustfs_probe-${rel}-x86_64-r1.ko"
+          mkdir -p /tmp/stage
+          cp experiments/rust-freestanding/vfs_probe/rustfs_probe.ko "/tmp/stage/$name"
+          echo "built $name"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: module-${{ matrix.shard }}
+          path: /tmp/stage/*.ko
+          retention-days: 1
+
+  publish:
+    name: publish-x86_64
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: module-*
+          merge-multiple: true
+          path: /tmp/modules
+      - name: checksums and names
+        run: |
+          set -euo pipefail
+          ls -l /tmp/modules
+          cd /tmp/modules
+          for f in *.ko; do sha256sum "$f" > "$f.sha256"; done
+          cat *.sha256
       - name: attest build provenance
         uses: actions/attest-build-provenance@v2
         with:
-          subject-path: /tmp/${{ steps.meta.outputs.name }}
+          subject-path: "/tmp/modules/*.ko"
+      - name: fetch attestation bundles
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd /tmp/modules
+          for f in *.ko; do
+            d=$(mktemp -d)
+            ok=0
+            for _ in 1 2 3 4 5 6 7 8 9 10; do
+              if ( cd "$d" && gh attestation download "/tmp/modules/$f" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 ); then
+                ok=1
+                break
+              fi
+              sleep 2
+            done
+            b=$(ls "$d"/*.jsonl 2>/dev/null | head -1 || true)
+            if [ "$ok" != 1 ] || [ -z "$b" ]; then
+              echo "no attestation bundle for $f"
+              exit 1
+            fi
+            cp "$b" "$f.attestation.jsonl"
+          done
+          ls -l /tmp/modules
       - name: publish
         env:
           GH_TOKEN: ${{ github.token }}
-          NAME: ${{ steps.meta.outputs.name }}
         run: |
           set -euo pipefail
           gh release view modules > /dev/null 2>&1 || \
             gh release create modules --title "RustFS modules" \
-              --notes "Kernel-matched prebuilt modules for the workspace action."
-          gh release upload modules "/tmp/$NAME" "/tmp/$NAME.sha256" --clobber
-          echo "published $NAME"
+              --notes "Kernel-matched prebuilt modules for the workspace action." || true
+          cd /tmp/modules
+          for f in *.ko; do
+            gh release upload modules "$f" "$f.sha256" "$f.attestation.jsonl" --clobber
+            echo "published $f"
+          done
