@@ -12,6 +12,7 @@ SUITE=${1:-}
 OUT_ARG=${2:-}
 KO=${RUSTFS_KO:-$ROOT/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko}
 KO_OLD=${RUSTFS_KO_OLD:-}
+export KO_OLD
 BENCH=${BENCH:-$HERE/fs_body_bench}
 PAR=${PAR:-$HERE/fs_body_par}
 MMAP=${MMAP:-$HERE/fs_body_mmap}
