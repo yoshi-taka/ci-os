@@ -27,6 +27,15 @@ on:
       workload_mmap_stats:
         description: "enable mmap folio stats during workloads (1/0)"
         default: "0"
+      workload_fs:
+        description: "space separated fs/configs for workloads (e.g. 'single multi4 ext4 tmpfs')"
+        default: "ext4 tmpfs rustfs"
+      backend_cfgs:
+        description: "space separated configs for backend suite (empty=script default)"
+        default: ""
+      backend_mmap_read_mem:
+        description: "run read-only mmap cgroup peak cell in backend suite (1/0)"
+        default: "0"
       scale_n:
         description: "file counts for the scale suite"
         default: "1000 10000 100000 1000000"
@@ -315,6 +324,7 @@ jobs:
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
             "WORKLOAD_MMAP_STATS=${{ inputs.workload_mmap_stats || '0' }}" \
+            "FS_LIST=${{ inputs.workload_fs || 'ext4 tmpfs rustfs' }}" \
             SEED="${{ inputs.seed || '1' }}" \
             WORKLOAD_REPS="${{ inputs.workload_reps || '3' }}" \
             bash experiments/bench/fs_body_eval.sh workloads fs-body-workloads
@@ -408,6 +418,8 @@ jobs:
       - name: run storage backend comparison
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" \
+            "BACKEND_CFGS=${{ inputs.backend_cfgs || '' }}" \
+            "BACKEND_MMAP_READ_MEM=${{ inputs.backend_mmap_read_mem || '0' }}" \
             SEED="${{ inputs.seed || '1' }}" \
             BACKEND_REPS="${{ inputs.reps || '3' }}" \
             bash experiments/bench/fs_body_eval.sh backend fs-body-backend || true
@@ -491,7 +503,9 @@ jobs:
           for wk in npm pnpm cargo; do
             for lay in fixed16 packed; do
               for mode in build lookup readdir rename unlink churn; do
-                "$BIN" "$lay" "$mode" "$wk" 200000 2000000 results/fs-body/workloads-names.csv \
+                ops=2000000
+                [ "$mode" = churn ] && ops=100000
+                "$BIN" "$lay" "$mode" "$wk" 200000 "$ops" results/fs-body/workloads-names.csv \
                   > "fs-body-engine/engine/out-${wk}-${lay}-${mode}.txt" 2>&1
               done
             done
@@ -606,9 +620,11 @@ jobs:
           for wk in npm pnpm cargo; do
             for lay in fixed16 packed; do
               for mode in build lookup readdir rename unlink churn; do
+                ops=1000000
+                [ "$mode" = churn ] && ops=100000
                 sudo perf stat -x, -e "$EVENTS" \
                   -o "arm64-pmu/engine-layouts/perf-${wk}-${lay}-${mode}.csv" -- \
-                  "$BIN" "$lay" "$mode" "$wk" 100000 1000000 results/fs-body/workloads-names.csv \
+                  "$BIN" "$lay" "$mode" "$wk" 100000 "$ops" results/fs-body/workloads-names.csv \
                   > "arm64-pmu/engine-layouts/out-${wk}-${lay}-${mode}.txt" 2>&1
               done
             done

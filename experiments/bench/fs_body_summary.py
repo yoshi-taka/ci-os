@@ -467,8 +467,11 @@ def summarize_counters(root, out):
 def summarize_workloads(root, out):
     cells = parse_csv(os.path.join(root, "workloads", "cells.csv"))
     res = []
+    all_fs = sorted({r.get("fs", "") for r in cells if r.get("fs")})
+    order = {"ext4": 0, "tmpfs": 1, "rustfs": 2}
+    ordered_fs = sorted(all_fs, key=lambda f: (order.get(f, 3), f))
     for wk in ("npm", "pnpm", "cargo"):
-        for fs in ("ext4", "tmpfs", "rustfs"):
+        for fs in ordered_fs:
             g = [r for r in cells if r["workload"] == wk and r["fs"] == fs]
             if not g:
                 continue

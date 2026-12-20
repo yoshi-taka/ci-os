@@ -3660,9 +3660,19 @@ static int rustfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	 * then be false and the kernel would never call a_ops->writepages:
 	 * dirty mmap pages would never reach the data path.
 	 */
-	err = super_setup_bdi(sb);
-	if (err)
-		return err;
+	/*
+	 * The page-cache-only memory prototype uses ram_aops (noop_dirty_folio):
+	 * it never accounts dirty pages to a bdi, so it must keep the default
+	 * non-writeback nodev bdi like ramfs. Calling super_setup_bdi would make
+	 * mapping_can_writeback() true and truncate would cancel dirty accounting
+	 * against a NULL inode writeback pointer.
+	 */
+	if (!(fctx && fctx->mem_pagecache && fctx->backend &&
+	      !strcmp(fctx->backend, "mem"))) {
+		err = super_setup_bdi(sb);
+		if (err)
+			return err;
+	}
 	sb->s_op = &rustfs_super_operations;
 
 	m = kzalloc(sizeof(*m), GFP_KERNEL);

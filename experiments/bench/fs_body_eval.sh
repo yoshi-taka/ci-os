@@ -34,6 +34,13 @@ to_ms() { echo $(( ($2 - $1) / 1000000 )); }
 
 log() { echo "[$(date -u +%H:%M:%S)] $*"; }
 
+is_rustfs_fs() {
+	case "$1" in
+	rustfs|single|multi2|multi4|multi8|multi16|cpu4|mem|memvfs|mmapdirect|mmapdirect4) return 0 ;;
+	*) return 1 ;;
+	esac
+}
+
 run() { "$@"; }
 
 cleanup_fs() {
@@ -717,7 +724,7 @@ workload_cell_exec() { # fs workload rep rd
 		return 2
 		;;
 	esac
-	if [ "$fs" = rustfs ]; then
+	if is_rustfs_fs "$fs"; then
 		python3 - "$ws" "$fs" "$wk" "$rep" "$rd/names.csv" <<'PY' || true
 import collections, os, sys
 root, fs, wk, rep, out = sys.argv[1:]
@@ -731,6 +738,20 @@ with open(out, "w") as f:
 PY
 	fi
 	return 0
+}
+
+mount_named_fs() { # cfg label
+	local cfg=$1 label=$2
+	RUSTFS_MOUNT_OPTS=""
+	case "$cfg" in
+	single) RUSTFS_MOUNT_OPTS="backend=single"; mount_fs rustfs "$label" ;;
+	multi4) RUSTFS_MOUNT_OPTS="backend=multi,shards=4"; mount_fs rustfs "$label" ;;
+	mmapdirect) RUSTFS_MOUNT_OPTS="backend=single,mmap_direct=1"; mount_fs rustfs "$label" ;;
+	mmapdirect4) RUSTFS_MOUNT_OPTS="backend=multi,shards=4,mmap_direct=1"; mount_fs rustfs "$label" ;;
+	memvfs) RUSTFS_MOUNT_OPTS="backend=mem,mem_storage=pagecache"; mount_fs rustfs "$label" ;;
+	mem) RUSTFS_MOUNT_OPTS="backend=mem"; mount_fs rustfs "$label" ;;
+	*) mount_fs "$cfg" "$label" ;;
+	esac
 }
 
 suite_workloads() {
@@ -766,7 +787,7 @@ PY
 		local rd="$OUT/workloads/cells/$label"
 		mkdir -p "$rd"
 		log "workload $wk $fs r$rep"
-		if ! mount_fs "$fs" "workload-${wk}-${fs}-r${rep}"; then
+		if ! mount_named_fs "$fs" "workload-${wk}-${fs}-r${rep}"; then
 			echo "$fs,$wk,$rep,$label,mount_failed,,,,,,,," >> "$OUT/workloads/cells.csv"
 			continue
 		fi
@@ -779,7 +800,7 @@ PY
 			cp "$TMPL/package.json" "$TMPL/pnpm-lock.yaml" "$MNT/ws/" || true ;;
 		esac
 		local want_stats=${WORKLOAD_DATA_COUNTERS:-0}
-		if [ "$fs" = rustfs ] && { [ "$want_stats" = 1 ] || [ "${WORKLOAD_MMAP_STATS:-0}" = 1 ]; } && [ -w "$LP/rustfs_stats_enable" ]; then
+		if is_rustfs_fs "$fs" && { [ "$want_stats" = 1 ] || [ "${WORKLOAD_MMAP_STATS:-0}" = 1 ]; } && [ -w "$LP/rustfs_stats_enable" ]; then
 			echo 1 > "$LP/rustfs_stats_enable"
 			echo 1 > "$LP/rustfs_data_stats_reset"
 		fi
@@ -787,7 +808,7 @@ PY
 			bash "$SELF" --workload-cell "$fs" "$wk" "$rep" "$rd" \
 			> "$rd/stdout.log" 2> "$rd/stderr.log"
 		local rc=$?
-		if [ "$fs" = rustfs ]; then
+		if is_rustfs_fs "$fs"; then
 			[ -f "$rd/names.csv" ] && cat "$rd/names.csv" >> "$OUT/workloads/names.csv"
 			if [ -r "$LP/rustfs_file_hist" ]; then
 				printf '%s,%s,%s\n' "$wk" "$rep" "$(cat "$LP/rustfs_file_hist")" >> "$OUT/workloads/file-hist.csv"
@@ -796,11 +817,11 @@ PY
 				printf '%s,%s,%s\n' "$wk" "$rep" "$(cat "$LP/rustfs_mmap_stats")" >> "$OUT/workloads/mmap-stats.csv"
 			fi
 		fi
-		if [ "$want_stats" = 1 ] && [ "$fs" = rustfs ]; then
+		if [ "$want_stats" = 1 ] && is_rustfs_fs "$fs"; then
 			local rs
 			rs=$(cat "$LP/rustfs_data_stats" 2>/dev/null || true)
 			if [ -n "$rs" ]; then
-				printf 'rustfs,%s,%s,%s\n' "$wk" "$rep" "$(stats_values "$rs")" >> "$OUT/workloads/data-counters.csv"
+				printf '%s,%s,%s,%s\n' "$fs" "$wk" "$rep" "$(stats_values "$rs")" >> "$OUT/workloads/data-counters.csv"
 			fi
 		fi
 		if [ -f "$rd/$label.time" ]; then
@@ -1039,7 +1060,7 @@ PYW
 		case "$cfg" in
 		old)
 			KO="$oldko" ;;
-		new)
+		new|single)
 			;;
 		ext4|tmpfs)
 			is_rustfs=0 ;;
@@ -1130,6 +1151,18 @@ backend_mount() { # cfg label
 		RUSTFS_MOUNT_OPTS="backend=direct"
 		mount_fs rustfs "$label"
 		;;
+	mmapdirect)
+		RUSTFS_MOUNT_OPTS="backend=single,mmap_direct=1"
+		mount_fs rustfs "$label"
+		;;
+	mmapdirect4)
+		RUSTFS_MOUNT_OPTS="backend=multi,shards=4,mmap_direct=1"
+		mount_fs rustfs "$label"
+		;;
+	memvfs)
+		RUSTFS_MOUNT_OPTS="backend=mem,mem_storage=pagecache"
+		mount_fs rustfs "$label"
+		;;
 	block)
 		# Safe experiment only: a dedicated loop block device, not a shared
 		# system device. The loop module is available on the ext4 runner.
@@ -1169,12 +1202,32 @@ backend_mem_cell_exec() { # cfg label rd
 	return $rc
 }
 
+backend_mmap_read_cell_exec() { # cfg label rd
+	local cfg=$1 label=$2 rd=$3
+
+	cleanup_fs
+	if ! backend_mount "$cfg" "mmapread-$label"; then
+		echo "mmap-read cell mount failed $cfg $label" >&2
+		return 1
+	fi
+	trap 'cleanup_fs' EXIT
+	timeout 120 "$MMAP" -d "$MNT/mm" --op prepare -n 16 -s 4194304 >/dev/null 2>&1
+	sync
+	echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true
+	timeout 120 "$MMAP" -d "$MNT/mm" --op read -n 16 -s 4194304 >/dev/null 2>&1
+	local rc=$?
+	sleep 0.35
+	cleanup_fs
+	trap - EXIT
+	return $rc
+}
+
 suite_backend() {
 	mkdir -p "$OUT/backend"
 	[ -x "$PAR" ] || { echo "missing $PAR" >> "$OUT/errors.log"; return 1; }
 	[ -x "$MMAP" ] || { echo "missing $MMAP" >> "$OUT/errors.log"; return 1; }
 	local reps=${BACKEND_REPS:-2}
-	local cfgs=${BACKEND_CFGS:-"single multi2 multi4 multi8 multi16 mem block direct ext4 tmpfs"}
+	local cfgs=${BACKEND_CFGS:-"single multi2 multi4 multi8 multi16 mem block direct mmapdirect memvfs ext4 tmpfs"}
 	local scale_ns=${BACKEND_SCALE_NS:-"10000 100000"}
 	local modes="same_file_read same_file_write diff_inode_read diff_inode_write same_dir_create diff_dir_create"
 	local LP=/sys/module/rustfs_probe/parameters
@@ -1252,6 +1305,13 @@ suite_backend() {
 			bash "$MEMRUN" 1G "be-$cfg-r$rep" "$rd" -- \
 				bash "$SELF" --backend-cell "$cfg" "$cfg-r$rep" "$rd" \
 				> "$rd/bench.csv" 2> "$rd/bench.err" || true
+			if [ "${BACKEND_MMAP_READ_MEM:-0}" = 1 ]; then
+				local rdr="$OUT/backend/memory/be-$cfg-mmapread-r$rep"
+				mkdir -p "$rdr"
+				bash "$MEMRUN" 1G "be-$cfg-mmapread-r$rep" "$rdr" -- \
+					bash "$SELF" --backend-mmap-read-cell "$cfg" "$cfg-mmapread-r$rep" "$rdr" \
+					> "$rdr/bench.csv" 2> "$rdr/bench.err" || true
+			fi
 		done
 		"$MMAP" -d "$WORK" --op anon -n 128 -s 65536 > "$WORK/be-anon.$$.csv" 2>> "$OUT/errors.log" || true
 		tail -n +2 "$WORK/be-anon.$$.csv" 2>/dev/null | sed "s/^/anon,$rep,anon,/" >> "$OUT/backend/mmap.csv"
@@ -1274,6 +1334,11 @@ fi
 if [ "${1:-}" = "--backend-cell" ]; then
 	shift
 	backend_mem_cell_exec "$@"
+	exit $?
+fi
+if [ "${1:-}" = "--backend-mmap-read-cell" ]; then
+	shift
+	backend_mmap_read_cell_exec "$@"
 	exit $?
 fi
 ulimit -n 65536 2>/dev/null || true
