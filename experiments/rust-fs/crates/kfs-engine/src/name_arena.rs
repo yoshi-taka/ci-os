@@ -270,13 +270,10 @@ impl<S: ByteStorage> NameArena<S> {
 
     /// Compare a stored name with `name` (binary-search friendly).
     pub fn cmp(&self, r: NameRange, name: &[u8]) -> Ordering {
-        let n = r.len as usize;
-        if n <= 256 {
-            let mut buf = [0u8; 256];
-            if self.store.read_bytes(r.off as usize, &mut buf[..n]) {
-                return buf[..n].cmp(name);
-            }
+        if let Some(s) = self.slice_ref(r) {
+            return s.cmp(name);
         }
+        let n = r.len as usize;
         let m = core::cmp::min(n, name.len());
         for i in 0..m {
             let (Some(a), Some(&b)) = (self.store.get(r.off as usize + i), name.get(i)) else {
@@ -292,17 +289,11 @@ impl<S: ByteStorage> NameArena<S> {
 
     /// Compare two stored names.
     pub fn cmp_range(&self, a: NameRange, b: NameRange) -> Ordering {
+        if let (Some(sa), Some(sb)) = (self.slice_ref(a), self.slice_ref(b)) {
+            return sa.cmp(sb);
+        }
         let an = a.len as usize;
         let bn = b.len as usize;
-        if an <= 256 && bn <= 256 {
-            let mut sa = [0u8; 256];
-            let mut sb = [0u8; 256];
-            if self.store.read_bytes(a.off as usize, &mut sa[..an])
-                && self.store.read_bytes(b.off as usize, &mut sb[..bn])
-            {
-                return sa[..an].cmp(&sb[..bn]);
-            }
-        }
         let n = core::cmp::min(an, bn);
         for i in 0..n {
             let (Some(x), Some(y)) = (
@@ -324,6 +315,10 @@ impl<S: ByteStorage> NameArena<S> {
         if out.len() < r.len as usize {
             return false;
         }
+        if let Some(s) = self.slice_ref(r) {
+            out[..s.len()].copy_from_slice(s);
+            return true;
+        }
         self.store
             .read_bytes(r.off as usize, &mut out[..r.len as usize])
     }
@@ -335,18 +330,15 @@ impl<S: ByteStorage> NameArena<S> {
 
     /// FNV-1a hash of a stored name without per-byte storage dispatch.
     pub fn hash(&self, r: NameRange) -> u64 {
-        let n = r.len as usize;
         let mut h = 0xcbf2_9ce4_8422_2325u64;
-        if n <= 256 {
-            let mut buf = [0u8; 256];
-            if self.store.read_bytes(r.off as usize, &mut buf[..n]) {
-                for &b in &buf[..n] {
-                    h ^= b as u64;
-                    h = h.wrapping_mul(0x100_0000_01b3);
-                }
-                return h;
+        if let Some(s) = self.slice_ref(r) {
+            for &b in s {
+                h ^= b as u64;
+                h = h.wrapping_mul(0x100_0000_01b3);
             }
+            return h;
         }
+        let n = r.len as usize;
         for i in 0..n {
             if let Some(b) = self.store.get(r.off as usize + i) {
                 h ^= b as u64;

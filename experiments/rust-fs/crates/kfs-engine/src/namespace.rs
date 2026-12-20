@@ -47,55 +47,167 @@ pub struct Stat {
     pub mode: u16,
 }
 
-/// One open-addressing slot. `name_len == 0` is empty, `u16::MAX` is a
-/// tombstone. `ino` is the node handle; the public inode number is
-/// `ino + 1`.
-fn child_kind_tag(kind: Kind) -> u8 {
-    match kind {
+/// One open-addressing hash slot. meta == 0 is empty, u16::MAX is a
+/// tombstone. Short names (<= 10 bytes) are stored inline in the slot, so a
+/// lookup does not touch the name arena. Longer names keep a NameArena range
+/// in the first four bytes of the inline area.
+const INLINE_NAME_MAX: usize = 10;
+const META_KIND_SHIFT: u16 = 8;
+const META_LONG: u16 = 0x0400;
+
+fn child_kind_tag(kind: Kind) -> u16 {
+    (match kind {
         Kind::File => 0,
         Kind::Dir => 1,
         Kind::Symlink => 2,
-    }
+    }) << META_KIND_SHIFT
 }
 
 #[derive(Clone, Copy)]
 pub struct Child {
-    pub name_off: u32,
-    pub name_len: u16,
-    pub kind: u8,
     pub ino: u32,
+    pub meta: u16,
+    pub name: [u8; INLINE_NAME_MAX],
+}
+
+/// Owned name view for readdir callers; short names do not reference the
+/// arena and can be copied out of the hash slot.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StoredName {
+    Inline { len: u8, bytes: [u8; INLINE_NAME_MAX] },
+    Arena(NameRange),
+}
+
+impl StoredName {
+    pub fn len(&self) -> usize {
+        match self {
+            StoredName::Inline { len, .. } => *len as usize,
+            StoredName::Arena(r) => r.len as usize,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn inline(&self) -> Option<&[u8]> {
+        match self {
+            StoredName::Inline { len, bytes } => Some(&bytes[..*len as usize]),
+            StoredName::Arena(_) => None,
+        }
+    }
+
+    pub fn arena_range(&self) -> Option<NameRange> {
+        match self {
+            StoredName::Arena(r) => Some(*r),
+            StoredName::Inline { .. } => None,
+        }
+    }
 }
 
 impl Child {
     pub const EMPTY: Child = Child {
-        name_off: 0,
-        name_len: 0,
-        kind: 0,
         ino: 0,
+        meta: 0,
+        name: [0; INLINE_NAME_MAX],
     };
     pub const TOMB: Child = Child {
-        name_off: 0,
-        name_len: u16::MAX,
-        kind: 0,
         ino: 0,
+        meta: u16::MAX,
+        name: [0; INLINE_NAME_MAX],
     };
 
     pub fn is_live(&self) -> bool {
-        self.name_len != 0 && self.name_len != u16::MAX
+        self.meta != 0 && self.meta != u16::MAX
+    }
+
+    pub fn name_len(&self) -> usize {
+        (self.meta & 0xff) as usize
     }
 
     /// Entry kind cached in the hash slot, so readdir does not touch the
     /// node pool for every entry.
     pub fn kind(&self) -> Kind {
-        match self.kind {
+        match (self.meta >> META_KIND_SHIFT) & 3 {
             1 => Kind::Dir,
             2 => Kind::Symlink,
             _ => Kind::File,
         }
     }
+
+    pub fn new_inline(name: &[u8], ino: u32, kind: Kind) -> Self {
+        let mut bytes = [0u8; INLINE_NAME_MAX];
+        bytes[..name.len()].copy_from_slice(name);
+        Child {
+            ino,
+            meta: name.len() as u16 | child_kind_tag(kind),
+            name: bytes,
+        }
+    }
+
+    pub fn new_arena(r: NameRange, ino: u32, kind: Kind) -> Self {
+        let mut name = [0u8; INLINE_NAME_MAX];
+        name[..4].copy_from_slice(&r.off.to_le_bytes());
+        Child {
+            ino,
+            meta: (r.len as u16 & 0xff) | child_kind_tag(kind) | META_LONG,
+            name,
+        }
+    }
+
+    pub fn inline_name(&self) -> Option<&[u8]> {
+        if self.meta & META_LONG == 0 {
+            Some(&self.name[..self.name_len()])
+        } else {
+            None
+        }
+    }
+
+    pub fn arena_range(&self) -> Option<NameRange> {
+        if self.meta & META_LONG != 0 {
+            let off = u32::from_le_bytes([self.name[0], self.name[1], self.name[2], self.name[3]]);
+            Some(NameRange {
+                off,
+                len: self.name_len() as u32,
+            })
+        } else {
+            None
+        }
+    }
+
+    pub fn stored(&self) -> StoredName {
+        if let Some(s) = self.inline_name() {
+            let mut bytes = [0u8; INLINE_NAME_MAX];
+            bytes[..s.len()].copy_from_slice(s);
+            StoredName::Inline {
+                len: s.len() as u8,
+                bytes,
+            }
+        } else {
+            StoredName::Arena(self.arena_range().unwrap_or(NameRange { off: 0, len: 0 }))
+        }
+    }
+
+    pub fn free_header(tag: u16, next: u32, prev: u32) -> Self {
+        let mut name = [0u8; INLINE_NAME_MAX];
+        name[..4].copy_from_slice(&prev.to_le_bytes());
+        Child {
+            ino: next,
+            meta: tag,
+            name,
+        }
+    }
+
+    pub fn free_prev(&self) -> u32 {
+        u32::from_le_bytes([self.name[0], self.name[1], self.name[2], self.name[3]])
+    }
+
+    pub fn set_free_prev(&mut self, prev: u32) {
+        self.name[..4].copy_from_slice(&prev.to_le_bytes());
+    }
 }
 
-const _: () = assert!(core::mem::size_of::<Child>() <= 12);
+const _: () = assert!(core::mem::size_of::<Child>() == 16);
 
 pub struct Node {
     parent: Ino,
@@ -336,10 +448,7 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
     pub fn readdir(
         &self,
         dir: Ino,
-    ) -> Result<impl Iterator<Item = (&[u8], Ino)> + '_>
-    where
-        S: AsRef<[u8]>,
-    {
+    ) -> Result<impl Iterator<Item = (StoredName, Ino)> + '_> {
         let n = self.dir(dir)?;
         let cap = self.cap(n);
         Ok((0..cap).filter_map(move |i| {
@@ -347,7 +456,7 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
             if !c.is_live() {
                 return None;
             }
-            Some((self.name_of(&c), c.ino as Ino + 1))
+            Some((c.stored(), c.ino as Ino + 1))
         }))
     }
 
@@ -357,7 +466,7 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
     pub fn readdir_ranges(
         &self,
         dir: Ino,
-        visit: impl FnMut(usize, Ino, Kind, NameRange) -> bool,
+        visit: impl FnMut(usize, Ino, Kind, Child) -> bool,
     ) -> Result<()> {
         self.readdir_ranges_from(dir, 0, visit)
     }
@@ -368,7 +477,7 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
         &self,
         dir: Ino,
         start: usize,
-        mut visit: impl FnMut(usize, Ino, Kind, NameRange) -> bool,
+        mut visit: impl FnMut(usize, Ino, Kind, Child) -> bool,
     ) -> Result<()> {
         let n = self.dir(dir)?;
         let cap = self.cap(n);
@@ -381,15 +490,32 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
                 continue;
             }
             let kind = c.kind();
-            let r = NameRange {
-                off: c.name_off,
-                len: c.name_len as u32,
-            };
-            if !visit(i, c.ino as Ino + 1, kind, r) {
+            if !visit(i, c.ino as Ino + 1, kind, c) {
                 break;
             }
         }
         Ok(())
+    }
+
+    /// Resolve a readdir name view to a contiguous slice when available.
+    pub fn stored_view<'a>(&'a self, n: &'a StoredName) -> Option<&'a [u8]> {
+        match n {
+            StoredName::Inline { len, bytes } => Some(&bytes[..*len as usize]),
+            StoredName::Arena(r) => self.names.slice_ref(*r),
+        }
+    }
+
+    pub fn stored_get(&self, n: &StoredName, out: &mut [u8]) -> bool {
+        match n {
+            StoredName::Inline { len, bytes } => {
+                if out.len() < *len as usize {
+                    return false;
+                }
+                out[..*len as usize].copy_from_slice(&bytes[..*len as usize]);
+                true
+            }
+            StoredName::Arena(r) => self.names.get(*r, out),
+        }
     }
 
     /// Copy a stored name into `out`.
@@ -530,7 +656,11 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
             old_at = at;
             old_c = c;
         }
-        let name = self.names.alloc(new_name)?;
+        let name_range = if new_name.len() <= INLINE_NAME_MAX {
+            None
+        } else {
+            Some(self.names.alloc(new_name)?)
+        };
 
         if let Some(t) = target {
             // Target lookup may have shifted if old_dir == new_dir only after
@@ -571,11 +701,10 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
         if let Some(n) = self.nodes.get_mut(Self::handle(ino)?) {
             n.parent = new_dir;
         }
-        let child = Child {
-            name_off: name.off,
-            name_len: name.len as u16,
-            kind: child_kind_tag(kind),
-            ino: Self::handle(ino)?,
+        let ino_h = Self::handle(ino)?;
+        let child = match name_range {
+            Some(r) => Child::new_arena(r, ino_h, kind),
+            None => Child::new_inline(new_name, ino_h, kind),
         };
         self.child_insert(new_dir, child, new_hash);
         Ok(())
@@ -673,16 +802,14 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
         }
     }
 
-    fn name_of(&self, c: &Child) -> &[u8]
-    where
-        S: AsRef<[u8]>,
-    {
-        self.names
-            .slice(NameRange {
-                off: c.name_off,
-                len: c.name_len as u32,
-            })
-            .unwrap_or(&[])
+    fn name_matches(&self, c: &Child, name: &[u8]) -> bool {
+        if let Some(s) = c.inline_name() {
+            s == name
+        } else if let Some(r) = c.arena_range() {
+            self.names.cmp(r, name) == Ordering::Equal
+        } else {
+            false
+        }
     }
 
     fn hash_name(&self, name: &[u8]) -> u64 {
@@ -696,10 +823,13 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
     }
 
     fn hash_child(&self, c: &Child) -> u64 {
-        self.names.hash(NameRange {
-            off: c.name_off,
-            len: c.name_len as u32,
-        })
+        if let Some(s) = c.inline_name() {
+            self.hash_name(s)
+        } else if let Some(r) = c.arena_range() {
+            self.names.hash(r)
+        } else {
+            0
+        }
     }
 
     fn find_with_hash(&self, n: &Node, name: &[u8], hash: u64) -> Option<usize> {
@@ -715,7 +845,7 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
         let mut run = 0u64;
         for _ in 0..cap {
             match self.table_get(n, i) {
-                Some(c) if c.name_len == 0 => return None,
+                Some(c) if c.name_len() == 0 => return None,
                 Some(c) => {
                     #[cfg(not(kernel_build))]
                     {
@@ -725,14 +855,7 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
                             self.counters.probes_max.set(run);
                         }
                     }
-                    if self.names.cmp(
-                        NameRange {
-                            off: c.name_off,
-                            len: c.name_len as u32,
-                        },
-                        name,
-                    ) == Ordering::Equal
-                    {
+                    if self.name_matches(&c, name) {
                         return Some(i);
                     }
                 }
@@ -771,18 +894,17 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
         self.counters
             .node_allocs
             .set(self.counters.node_allocs.get() + 1);
-        let nr = match self.names.alloc(name) {
-            Ok(nr) => nr,
-            Err(e) => {
-                self.nodes.free(h);
-                return Err(e);
-            }
-        };
-        let child = Child {
-            name_off: nr.off,
-            name_len: nr.len as u16,
-            kind: child_kind_tag(kind),
-            ino: h,
+        let child = if name.len() <= INLINE_NAME_MAX {
+            Child::new_inline(name, h, kind)
+        } else {
+            let nr = match self.names.alloc(name) {
+                Ok(nr) => nr,
+                Err(e) => {
+                    self.nodes.free(h);
+                    return Err(e);
+                }
+            };
+            Child::new_arena(nr, h, kind)
         };
         self.child_insert(dir, child, hash);
         if kind == Kind::Dir {
@@ -802,12 +924,15 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
             }
         }
         self.child_reserve(dir, 1)?;
-        let nr = self.names.alloc(name)?;
-        let child = Child {
-            name_off: nr.off,
-            name_len: nr.len as u16,
-            kind: child_kind_tag(kind),
-            ino: Self::handle(ino)?,
+        let range = if name.len() <= INLINE_NAME_MAX {
+            None
+        } else {
+            Some(self.names.alloc(name)?)
+        };
+        let ino_h = Self::handle(ino)?;
+        let child = match range {
+            Some(r) => Child::new_arena(r, ino_h, kind),
+            None => Child::new_inline(name, ino_h, kind),
         };
         self.child_insert(dir, child, hash);
         Ok(())
@@ -905,7 +1030,7 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
 
         for _ in 0..cap {
             match self.tables.get(table, i) {
-                Some(s) if s.name_len == 0 => {
+                Some(s) if s.name_len() == 0 => {
                     self.tables.set(table, i, c);
                     if let Some(n) = self.nodes.get_mut(h) {
                         n.children_len += 1;
@@ -967,7 +1092,7 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
             let Some(slot) = self.tables.get(table, j) else {
                 break;
             };
-            if slot.name_len == 0 {
+            if slot.name_len() == 0 {
                 break;
             }
             let home = (self.hash_child(&slot) as usize) & mask;
@@ -995,10 +1120,9 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
                 .entries
                 .set(self.counters.entries.get().saturating_sub(1));
         }
-        self.names.free(NameRange {
-            off: c.name_off,
-            len: c.name_len as u32,
-        });
+        if let Some(r) = c.arena_range() {
+            self.names.free(r);
+        }
     }
 
     fn drop_link(&mut self, ino: Ino) {

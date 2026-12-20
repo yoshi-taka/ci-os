@@ -15,7 +15,11 @@ fn create_lookup_readdir() {
     assert_eq!(n.lookup(ROOT, b"a").unwrap(), Some(a));
     assert_eq!(n.lookup(ROOT, b"b").unwrap(), Some(b));
     assert_eq!(n.lookup(ROOT, b"c").unwrap(), None);
-    let names: Vec<_> = n.readdir(ROOT).unwrap().map(|(s, _)| s.to_vec()).collect();
+    let names: Vec<_> = n
+        .readdir(ROOT)
+        .unwrap()
+        .map(|(s, _)| n.stored_view(&s).unwrap().to_vec())
+        .collect();
     assert_eq!(names, vec![b"a".to_vec(), b"b".to_vec()]);
     assert_eq!(n.create(ROOT, b"a", Kind::File), Err(Error::Exists));
 }
@@ -109,6 +113,36 @@ fn rename_dir_over_empty_dir_and_errors() {
 }
 
 #[test]
+fn inline_and_arena_names_roundtrip() {
+    let mut n = ns();
+    let short = b"0123456789"; // 10 bytes, inline
+    let long = b"0123456789A"; // 11 bytes, arena
+    let huge = [b'z'; 255];
+    let fs = n.create(ROOT, short, Kind::File).unwrap();
+    let fl = n.create(ROOT, long, Kind::File).unwrap();
+    let fh = n.create(ROOT, &huge, Kind::File).unwrap();
+    assert_eq!(n.lookup(ROOT, short).unwrap(), Some(fs));
+    assert_eq!(n.lookup(ROOT, long).unwrap(), Some(fl));
+    assert_eq!(n.lookup(ROOT, &huge).unwrap(), Some(fh));
+    let mut names: Vec<Vec<u8>> = n
+        .readdir(ROOT)
+        .unwrap()
+        .map(|(s, _)| n.stored_view(&s).unwrap().to_vec())
+        .collect();
+    names.sort();
+    let mut want = vec![short.to_vec(), long.to_vec(), huge.to_vec()];
+    want.sort();
+    assert_eq!(names, want);
+    n.rename(ROOT, long, ROOT, b"short2").unwrap();
+    assert_eq!(n.lookup(ROOT, long).unwrap(), None);
+    assert_eq!(n.lookup(ROOT, b"short2").unwrap(), Some(fl));
+    n.unlink(ROOT, short).unwrap();
+    n.unlink(ROOT, b"short2").unwrap();
+    n.unlink(ROOT, &huge).unwrap();
+    assert_eq!(n.readdir(ROOT).unwrap().count(), 0);
+}
+
+#[test]
 fn rename_same_dir_survives_table_rehash() {
     let mut n = ns();
     for i in 0..6 {
@@ -126,7 +160,7 @@ fn rename_same_dir_survives_table_rehash() {
     let mut names: Vec<_> = n
         .readdir(ROOT)
         .unwrap()
-        .map(|(name, _)| name.to_vec())
+        .map(|(name, _)| n.stored_view(&name).unwrap().to_vec())
         .collect();
     names.sort();
     let mut want = vec![b"g0".to_vec()];
@@ -156,10 +190,10 @@ fn readdir_ranges_reports_kinds_without_node_lookup() {
     let l = n.create(ROOT, b"link", Kind::Symlink).unwrap();
     let d = n.mkdir(ROOT, b"dir").unwrap();
     let mut seen = Vec::new();
-    n.readdir_ranges(ROOT, |_slot, ino, kind, r| {
-        let mut name = [0u8; 16];
-        assert!(n.name(r, &mut name[..r.len as usize]));
-        seen.push((name[..r.len as usize].to_vec(), ino, kind));
+    n.readdir_ranges(ROOT, |_slot, ino, kind, c| {
+        let stored = c.stored();
+        let name = n.stored_view(&stored).unwrap();
+        seen.push((name.to_vec(), ino, kind));
         true
     })
     .unwrap();
@@ -189,8 +223,8 @@ fn readdir_ranges_can_resume_from_a_saved_slot() {
         n.create(ROOT, name.as_bytes(), Kind::File).unwrap();
     }
     let mut all = Vec::new();
-    n.readdir_ranges(ROOT, |slot, ino, kind, r| {
-        all.push((slot, ino, kind, r.len));
+    n.readdir_ranges(ROOT, |slot, ino, kind, c| {
+        all.push((slot, ino, kind, c.name_len()));
         true
     })
     .unwrap();
@@ -200,8 +234,8 @@ fn readdir_ranges_can_resume_from_a_saved_slot() {
     let mut start = 0;
     loop {
         let before = resumed.len();
-        n.readdir_ranges_from(ROOT, start, |slot, ino, kind, r| {
-            resumed.push((slot, ino, kind, r.len));
+        n.readdir_ranges_from(ROOT, start, |slot, ino, kind, c| {
+            resumed.push((slot, ino, kind, c.name_len()));
             start = slot + 1;
             resumed.len() - before < 7
         })

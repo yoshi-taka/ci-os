@@ -157,7 +157,7 @@ impl Buddy {
             let is_free = buddy < self.total
                 && mem
                     .get(buddy)
-                    .is_some_and(|c| c.name_len == free_tag(o));
+                    .is_some_and(|c| c.meta == free_tag(o));
             if !is_free {
                 return self.push(mem, o, a);
             }
@@ -199,18 +199,13 @@ impl Buddy {
         debug_assert_eq!(off & ((1usize << order) - 1), 0, "aligned buddy");
         let head = self.free.get(order as usize).copied().unwrap_or(0);
         if let Some(s) = mem.get_mut(off) {
-            *s = Child {
-                name_off: 0,
-                name_len: free_tag(order),
-                kind: 0,
-                ino: head as u32,
-            };
+            *s = Child::free_header(free_tag(order), head as u32, 0);
         } else {
             return Err(Error::Invalid);
         }
         if head != 0 {
             if let Some(h) = mem.get_mut((head - 1) as usize) {
-                h.name_off = off as u32 + 1;
+                h.set_free_prev(off as u32 + 1);
             }
         }
         if let Some(h) = self.free.get_mut(order as usize) {
@@ -228,7 +223,7 @@ impl Buddy {
         off: usize,
         next: u32,
     ) {
-        let prev = mem.get(off).map(|c| c.name_off).unwrap_or(0);
+        let prev = mem.get(off).map(|c| c.free_prev()).unwrap_or(0);
         if prev == 0 {
             if let Some(h) = self.free.get_mut(order as usize) {
                 *h = next as u64;
@@ -238,7 +233,7 @@ impl Buddy {
         }
         if next != 0 {
             if let Some(n) = mem.get_mut(next as usize - 1) {
-                n.name_off = prev;
+                n.set_free_prev(prev);
             }
         }
     }
