@@ -48,14 +48,14 @@ source when no verified module is available:
    `rustfs_probe-<uname -r>-<arch>-r<rev>.ko`, its `.sha256` and its
    `.attestation.jsonl` from the `modules` release in parallel. A matching
    `.sha256` from the same release is treated as consistency checking, not as
-   authenticity: the downloaded module must also pass
-   `gh attestation verify` offline with the bundle, the pinned Sigstore trusted
-   root shipped in the action, `--repo yoshi-taka/ci-os`,
-   `--signer-workflow yoshi-taka/ci-os/.github/workflows/module-release.yml`
-   and `--deny-self-hosted-runners`. That binds the file digest to the GitHub
-   OIDC identity of the `module-release` workflow. The same `vermagic`, module
-   name and FS revision checks apply. This path needs neither kernel headers
-   nor `rustc`.
+   authenticity: the action verifies the attestation bundle itself with Node
+   crypto against the pinned Sigstore trusted root shipped in the action. It
+   checks the DSSE signature, the Fulcio certificate chain, the certificate
+   workflow SAN (`yoshi-taka/ci-os/.github/workflows/module-release.yml`), the
+   `github-hosted` provenance environment, the Rekor signed entry timestamp,
+   and the SLSA subject SHA-256 bound to the downloaded file name and bytes.
+   The same `vermagic`, module name and FS revision checks apply. This path
+   needs neither kernel headers, `rustc`, nor the `gh` CLI.
 3. Source build: installs headers if needed, requires `rustc`, adds the
    bare-metal target, and runs `make`. This is the only path that needs the
    Rust toolchain and kernel headers.

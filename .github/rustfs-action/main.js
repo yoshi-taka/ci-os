@@ -1,6 +1,7 @@
 // Mount one RustFS workspace on a GitHub-hosted Linux runner.
 // Plain Node, no action toolkit dependency.
 const { spawnSync } = require("child_process");
+const crypto = require("crypto");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -124,7 +125,6 @@ let ko = path.join(actionPath, "experiments/rust-freestanding/vfs_probe/rustfs_p
 const prebuilt = input("prebuilt-module");
 const expectedRepo = "yoshi-taka/ci-os";
 const fsRev = "1";
-const githubToken = input("github-token");
 
 // A prebuilt module is accepted only with an explicit hash pin. The automatic
 // path below additionally verifies a GitHub artifact attestation, so a sha256
@@ -159,41 +159,261 @@ function verify_module(p, pin) {
 }
 
 function verify_attestation(p, bundlePath) {
+  // Verify the SLSA provenance attestation offline with Node crypto:
+  // DSSE signature, Fulcio certificate chain, workflow SAN, Rekor signed
+  // entry timestamp, and the subject digest bound to this exact file.
   if (!fs.existsSync(trustedRoot)) return "trusted root is missing";
-  const env = { ...process.env };
-  if (githubToken) env.GH_TOKEN = githubToken;
-  env.GH_NO_UPDATE_NOTIFIER = "1";
-  env.GH_NO_EXTENSION_UPDATE_NOTIFIER = "1";
-  env.GH_PROMPT_DISABLED = "1";
-  env.GH_TELEMETRY = "0";
-  env.DO_NOT_TRACK = "1";
-  const args = [
-    "attestation",
-    "verify",
-    p,
-    "--repo",
-    expectedRepo,
-    "--signer-workflow",
-    `${expectedRepo}/.github/workflows/module-release.yml`,
-    "--deny-self-hosted-runners",
-    "--bundle",
-    bundlePath,
-    "--custom-trusted-root",
-    trustedRoot,
-  ];
-  const t2 = process.hrtime.bigint();
-  const r = spawnSync("gh", args, {
-    encoding: "utf8",
-    env,
-    maxBuffer: 16 * 1024 * 1024,
-  });
-  console.log(`rustfs-action: gh_verify_ms=${since(t2)}`);
-  if (r.error) return "gh CLI is unavailable";
-  if (r.status !== 0) {
-    const detail = `${r.stderr || ""}${r.stdout || ""}`.trim().split("\n").slice(-2).join(" | ");
-    return detail || "attestation verification failed";
+  if (!fs.existsSync(bundlePath)) return "attestation bundle is missing";
+  const moduleName = path.basename(p);
+  let moduleSha;
+  try {
+    moduleSha = crypto.createHash("sha256").update(fs.readFileSync(p)).digest("hex");
+  } catch (e) {
+    return `cannot hash module: ${e.message}`;
   }
-  return null;
+  const t0 = process.hrtime.bigint();
+  let trLines;
+  try {
+    trLines = fs
+      .readFileSync(trustedRoot, "utf8")
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .map((l) => JSON.parse(l));
+  } catch (e) {
+    return `cannot read trusted root: ${e.message}`;
+  }
+  const bundleLines = fs
+    .readFileSync(bundlePath, "utf8")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (!bundleLines.length) return "empty attestation bundle";
+
+  const expectedWorkflow = ".github/workflows/module-release.yml";
+  const expectedPrefix = `URI:https://github.com/${expectedRepo}/${expectedWorkflow}@refs/heads/`;
+  const expectedTag = `URI:https://github.com/${expectedRepo}/${expectedWorkflow}@refs/tags/`;
+  const within = (cert, timeMs) => {
+    const from = Date.parse(cert.validFrom);
+    const to = Date.parse(cert.validTo);
+    return Number.isFinite(from) && Number.isFinite(to) && timeMs >= from && timeMs <= to;
+  };
+  const chainValid = (leaf, timeMs, caList) => {
+    for (const ca of caList) {
+      const certs = ((ca.certChain && ca.certChain.certificates) || []).map(
+        (c) => new crypto.X509Certificate(Buffer.from(c.rawBytes, "base64")),
+      );
+      if (!certs.length) continue;
+      if (ca.validFor) {
+        const s = Date.parse(ca.validFor.start);
+        const e = ca.validFor.end ? Date.parse(ca.validFor.end) : Infinity;
+        if (Number.isFinite(s) && timeMs < s) continue;
+        if (Number.isFinite(e) && timeMs > e) continue;
+      }
+      for (let i = 0; i < certs.length; i++) {
+        let issued = false;
+        try {
+          issued = leaf.checkIssued(certs[i]) && leaf.verify(certs[i].publicKey);
+        } catch {
+          issued = false;
+        }
+        if (!issued || !within(leaf, timeMs)) continue;
+        let chainOk = true;
+        for (let j = i; j < certs.length - 1 && chainOk; j++) {
+          try {
+            chainOk = certs[j].checkIssued(certs[j + 1]) && certs[j].verify(certs[j + 1].publicKey);
+          } catch {
+            chainOk = false;
+          }
+        }
+        if (chainOk) return true;
+      }
+    }
+    return false;
+  };
+
+  let lastReason = "no attestation matched";
+  for (const line of bundleLines) {
+    let bundle;
+    try {
+      bundle = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const vm = bundle.verificationMaterial;
+    if (!vm || !vm.certificate || !vm.certificate.rawBytes) continue;
+    let leaf;
+    try {
+      leaf = new crypto.X509Certificate(Buffer.from(vm.certificate.rawBytes, "base64"));
+    } catch {
+      continue;
+    }
+    const sans = (leaf.subjectAltName || "").split(/,\s*/).filter(Boolean);
+    if (sans.length !== 1 || !(sans[0].startsWith(expectedPrefix) || sans[0].startsWith(expectedTag))) {
+      lastReason = `certificate SAN "${leaf.subjectAltName || ""}" is not ${expectedRepo}/${expectedWorkflow}`;
+      continue;
+    }
+    const ref = sans[0].split("@").pop();
+    if (!ref.startsWith("refs/heads/") && !ref.startsWith("refs/tags/")) {
+      lastReason = `certificate ref "${ref}" is not a branch or tag`;
+      continue;
+    }
+
+    const envelope = bundle.dsseEnvelope;
+    if (!envelope || !envelope.payload || !Array.isArray(envelope.signatures) || !envelope.signatures.length) {
+      lastReason = "missing DSSE envelope";
+      continue;
+    }
+    const payload = Buffer.from(envelope.payload, "base64");
+    const payloadType = envelope.payloadType || "";
+    const sig = Buffer.from(envelope.signatures[0].sig, "base64");
+    const pae = Buffer.concat([
+      Buffer.from(`DSSEv1 ${Buffer.byteLength(payloadType)} ${payloadType} ${payload.length} `),
+      payload,
+    ]);
+    let dsseOk = false;
+    try {
+      dsseOk = crypto.verify("sha256", pae, { key: leaf.publicKey, dsaEncoding: "der" }, sig);
+    } catch {
+      dsseOk = false;
+    }
+    if (!dsseOk) {
+      lastReason = "DSSE signature does not verify";
+      continue;
+    }
+
+    let stmt;
+    try {
+      stmt = JSON.parse(payload.toString("utf8"));
+    } catch {
+      lastReason = "attestation payload is not JSON";
+      continue;
+    }
+    if (stmt.predicateType !== "https://slsa.dev/provenance/v1") {
+      lastReason = `unexpected predicate ${stmt.predicateType}`;
+      continue;
+    }
+    const subjects = Array.isArray(stmt.subject) ? stmt.subject : [];
+    if (
+      !subjects.some(
+        (s) =>
+          s &&
+          s.name === moduleName &&
+          s.digest &&
+          String(s.digest.sha256 || "").toLowerCase() === moduleSha,
+      )
+    ) {
+      lastReason = "subject digest does not match the module";
+      continue;
+    }
+    const bd = stmt.predicate && stmt.predicate.buildDefinition;
+    const wf = bd && bd.externalParameters && bd.externalParameters.workflow;
+    const gh = bd && bd.internalParameters && bd.internalParameters.github;
+    if (
+      !wf ||
+      wf.repository !== `https://github.com/${expectedRepo}` ||
+      wf.path !== expectedWorkflow ||
+      !gh ||
+      gh.runner_environment !== "github-hosted"
+    ) {
+      lastReason = "provenance workflow or runner environment is not allowed";
+      continue;
+    }
+
+    const te = (vm.tlogEntries || [])[0];
+    if (!te || !te.inclusionPromise || !te.inclusionPromise.signedEntryTimestamp || !te.canonicalizedBody) {
+      lastReason = "missing Rekor signed entry timestamp";
+      continue;
+    }
+    const integratedTime = Number(te.integratedTime);
+    const logIndex = Number(te.logIndex);
+    const logIdB64 = te.logId && te.logId.keyId;
+    if (!Number.isFinite(integratedTime) || !Number.isFinite(logIndex) || !logIdB64) {
+      lastReason = "invalid Rekor log entry";
+      continue;
+    }
+    const logIdHex = Buffer.from(logIdB64, "base64").toString("hex");
+    let setOk = false;
+    for (const tr of trLines) {
+      const tlog = (tr.tlogs || []).find((t) => t.logId && t.logId.keyId === logIdB64);
+      if (!tlog || !tlog.publicKey || !tlog.publicKey.rawBytes) continue;
+      if (tlog.validFor) {
+        const s = Date.parse(tlog.validFor.start);
+        const e = tlog.validFor.end ? Date.parse(tlog.validFor.end) : Infinity;
+        if (Number.isFinite(s) && integratedTime * 1000 < s) continue;
+        if (Number.isFinite(e) && integratedTime * 1000 > e) continue;
+      }
+      const signed = Buffer.from(
+        JSON.stringify({
+          body: te.canonicalizedBody,
+          integratedTime,
+          logID: logIdHex,
+          logIndex,
+        }),
+      );
+      try {
+        const key = crypto.createPublicKey({
+          key: Buffer.from(tlog.publicKey.rawBytes, "base64"),
+          format: "der",
+          type: "spki",
+        });
+        if (
+          crypto.verify(
+            "sha256",
+            signed,
+            { key, dsaEncoding: "der" },
+            Buffer.from(te.inclusionPromise.signedEntryTimestamp, "base64"),
+          )
+        ) {
+          setOk = true;
+          break;
+        }
+      } catch {
+        // try the next trusted log
+      }
+    }
+    if (!setOk) {
+      lastReason = "Rekor signed entry timestamp does not verify";
+      continue;
+    }
+
+    try {
+      const body = JSON.parse(Buffer.from(te.canonicalizedBody, "base64").toString("utf8"));
+      const spec = body.spec || {};
+      const ph = spec.payloadHash || {};
+      const sigs = Array.isArray(spec.signatures) ? spec.signatures : [];
+      const payloadHash = crypto.createHash("sha256").update(payload).digest("hex");
+      if (
+        String(ph.algorithm || "").toLowerCase() !== "sha256" ||
+        String(ph.value || "").toLowerCase() !== payloadHash
+      ) {
+        lastReason = "Rekor entry payload hash does not match";
+        continue;
+      }
+      const matched = sigs.find((s) => s.signature === envelope.signatures[0].sig && s.verifier);
+      if (!matched) {
+        lastReason = "Rekor entry signature does not match the DSSE envelope";
+        continue;
+      }
+      const verifierCert = new crypto.X509Certificate(Buffer.from(matched.verifier, "base64"));
+      if (!verifierCert.raw.equals(leaf.raw)) {
+        lastReason = "Rekor entry certificate does not match";
+        continue;
+      }
+    } catch {
+      lastReason = "Rekor entry body is invalid";
+      continue;
+    }
+
+    const caLists = trLines.flatMap((tr) => tr.certificateAuthorities || []);
+    if (!chainValid(leaf, integratedTime * 1000, caLists)) {
+      lastReason = "certificate chain is not trusted";
+      continue;
+    }
+    console.log(`rustfs-action: sigstore_verify_ms=${since(t0)}`);
+    return null;
+  }
+  return lastReason;
 }
 
 async function fetchBuffer(url) {

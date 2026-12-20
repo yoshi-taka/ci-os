@@ -28,10 +28,6 @@ inputs:
     description: Skip mounting with a warning when the environment is unsupported
     required: false
     default: "true"
-  github-token:
-    description: Token used to verify the module release attestation
-    required: false
-    default: ${{ github.token }}
 outputs:
   mounted:
     description: "true when a workspace was mounted"

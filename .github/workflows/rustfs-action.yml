@@ -140,7 +140,6 @@ jobs:
               "INPUT_SOURCE=$RT/backing.img" \
               "INPUT_MEM-BLOCKS=0" \
               "INPUT_FALLBACK=true" \
-              "INPUT_GITHUB-TOKEN=${{ github.token }}" \
               node "$GITHUB_WORKSPACE/.github/rustfs-action/main.js"
           cat "$GITHUB_OUTPUT"
           grep -qx 'mounted=true' "$GITHUB_OUTPUT"
