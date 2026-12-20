@@ -368,16 +368,20 @@ suite_counters() {
 	done
 }
 
-append_stats_row() { # outfile op fs rep "locks=.. extents=.."
-	local out=$1 op=$2 fs=$3 rep=$4 stats=$5
-	local vals
-	vals=$(printf '%s\n' "$stats" | awk '{
+stats_values() { # "locks=.. extents=.." -> CSV of counter values
+	printf '%s\n' "$1" | awk '{
 		for (i = 1; i <= NF; i++) {
 			split($i, kv, "=")
 			v[kv[1]] = kv[2]
 		}
-		printf "%s,%s,%s,%s,%s,%s,%s\n", v["locks"], v["extents"], v["backing_calls"], v["copy_events"], v["copy_bytes"], v["bounce_bytes"], v["temp_alloc_bytes"]
-	}')
+		printf "%s,%s,%s,%s,%s,%s,%s", v["locks"], v["extents"], v["backing_calls"], v["copy_events"], v["copy_bytes"], v["bounce_bytes"], v["temp_alloc_bytes"]
+	}'
+}
+
+append_stats_row() { # outfile op fs rep "locks=.. extents=.."
+	local out=$1 op=$2 fs=$3 rep=$4 stats=$5
+	local vals
+	vals=$(stats_values "$stats")
 	printf '%s,%s,%s,%s\n' "$op" "$fs" "$rep" "$vals" >> "$out"
 }
 
@@ -703,6 +707,8 @@ random.Random(seed).shuffle(lines)
 print("\n".join(lines))
 PY
 	printf 'fs,workload,rep,label,rc,exit,elapsed_s,user_s,sys_s,maxrss_kb,peak_kb,oom_kill\n' > "$OUT/workloads/cells.csv"
+	printf 'fs,workload,rep,locks,extents,backing_calls,copy_events,copy_bytes,bounce_bytes,temp_alloc_bytes\n' > "$OUT/workloads/data-counters.csv"
+	local LP=/sys/module/rustfs_probe/parameters
 	while IFS='|' read -r rep wk fs; do
 		[ -n "${fs:-}" ] || continue
 		local label="wl-${wk}-${fs}-r${rep}"
@@ -721,10 +727,20 @@ PY
 		pnpm)
 			cp "$TMPL/package.json" "$TMPL/pnpm-lock.yaml" "$MNT/ws/" || true ;;
 		esac
+		if [ "$fs" = rustfs ] && [ -w "$LP/rustfs_data_stats_reset" ]; then
+			echo 1 > "$LP/rustfs_data_stats_reset"
+		fi
 		bash "$MEMRUN" "${WORKLOAD_MEM_LIMIT:-8G}" "$label" "$rd" -- \
 			bash "$SELF" --workload-cell "$fs" "$wk" "$rep" "$rd" \
 			> "$rd/stdout.log" 2> "$rd/stderr.log"
 		local rc=$?
+		if [ "$fs" = rustfs ]; then
+			local rs
+			rs=$(cat "$LP/rustfs_data_stats" 2>/dev/null || true)
+			if [ -n "$rs" ]; then
+				printf 'rustfs,%s,%s,%s\n' "$wk" "$rep" "$(stats_values "$rs")" >> "$OUT/workloads/data-counters.csv"
+			fi
+		fi
 		if [ -f "$rd/$label.time" ]; then
 			python3 - "$rd/$label.time" "$fs" "$wk" "$rep" "$label" "$rc" >> "$OUT/workloads/cells.csv" <<'PY'
 import sys
@@ -756,6 +772,68 @@ PY
 	done < "$list.shuf"
 }
 
+# ---------------------------------------------------------------- pnpm probe
+suite_pnpmprobe() {
+	mkdir -p "$OUT/pnpmprobe"
+	local reps=${PNPMPROBE_REPS:-3}
+	WORKLOADS=pnpm prepare_workloads || {
+		echo "pnpmprobe prep failed" >> "$OUT/errors.log"
+		return 1
+	}
+	export PNPM_STORE
+	local LP=/sys/module/rustfs_probe/parameters
+	printf 'fs,rep,run,rc,elapsed_s,user_s,sys_s,maxrss_kb\n' > "$OUT/pnpmprobe/runs.csv"
+	printf 'fs,rep,run,locks,extents,backing_calls,copy_events,copy_bytes,bounce_bytes,temp_alloc_bytes\n' > "$OUT/pnpmprobe/data-counters.csv"
+	local rep fs run rc
+	for rep in $(seq 1 "$reps"); do
+		for fs in $FS_LIST; do
+			if ! mount_fs "$fs" "pnpmprobe-${fs}-r${rep}"; then
+				echo "mount failed pnpmprobe $fs r$rep" >> "$OUT/errors.log"
+				continue
+			fi
+			for run in clean strace; do
+				rm -rf "$MNT/ws"
+				mkdir -p "$MNT/ws"
+				cp "$TMPL/package.json" "$TMPL/pnpm-lock.yaml" "$MNT/ws/" || continue
+				local log="$OUT/pnpmprobe/${fs}-r${rep}-${run}.log"
+				local tf="$OUT/pnpmprobe/${fs}-r${rep}-${run}.time"
+				local sf="$OUT/pnpmprobe/strace-${fs}-r${rep}.txt"
+				if [ "$fs" = rustfs ] && [ -w "$LP/rustfs_data_stats_reset" ]; then
+					echo 1 > "$LP/rustfs_data_stats_reset"
+				fi
+				if [ "$run" = clean ]; then
+					( cd "$MNT/ws" && /usr/bin/time -f '%e,%U,%S,%M' -o "$tf" \
+						env CI=false pnpm install --offline --ignore-scripts \
+						--store-dir "$PNPM_STORE" --frozen-lockfile \
+						--reporter=append-only ) > "$log" 2>&1
+					rc=$?
+				else
+					( cd "$MNT/ws" && /usr/bin/time -f '%e,%U,%S,%M' -o "$tf" \
+						strace -f -c -o "$sf" \
+						env CI=false pnpm install --offline --ignore-scripts \
+						--store-dir "$PNPM_STORE" --frozen-lockfile \
+						--reporter=append-only ) > "$log" 2>&1
+					rc=$?
+				fi
+				if [ "$fs" = rustfs ]; then
+					local rs vals
+					rs=$(cat "$LP/rustfs_data_stats" 2>/dev/null || true)
+					if [ -n "$rs" ]; then
+						vals=$(stats_values "$rs")
+						printf '%s,%s,%s,%s\n' "$fs" "$rep" "$run" "$vals" >> \
+							"$OUT/pnpmprobe/data-counters.csv"
+					fi
+				fi
+				local e u s rss
+				IFS=, read -r e u s rss <<< "$(tail -1 "$tf" 2>/dev/null)"
+				printf '%s,%s,%s,%s,%s,%s,%s,%s\n' "$fs" "$rep" "$run" "$rc" \
+					"${e:-}" "${u:-}" "${s:-}" "${rss:-}" >> "$OUT/pnpmprobe/runs.csv"
+			done
+			cleanup_fs
+		done
+	done
+}
+
 # ---------------------------------------------------------------- main
 if [ "${1:-}" = "--workload-cell" ]; then
 	shift
@@ -765,7 +843,7 @@ fi
 ulimit -n 65536 2>/dev/null || true
 
 if [ -z "$SUITE" ]; then
-	echo "usage: $0 <micro|read|perf|scale|memory|disk|workloads> [outdir]" >&2
+	echo "usage: $0 <micro|read|perf|counters|scale|memory|disk|workloads|pnpmprobe> [outdir]" >&2
 	exit 2
 fi
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
@@ -806,6 +884,7 @@ scale) suite_scale ;;
 memory) suite_memory ;;
 disk) suite_disk ;;
 workloads) suite_workloads ;;
+pnpmprobe) suite_pnpmprobe ;;
 *) echo "unknown suite: $SUITE" >&2; exit 2 ;;
 esac
 

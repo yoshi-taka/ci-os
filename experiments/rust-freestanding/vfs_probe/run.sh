@@ -233,8 +233,10 @@ run_mode() {
 		assert os.pread(fd, len(big), 0) == big
 		assert os.pwrite(fd, b"MIDDLE", 1000) == 6
 		assert os.pread(fd, 6, 1000) == b"MIDDLE"
+		os.ftruncate(fd, 100000)
 		os.ftruncate(fd, 200000)
 		assert os.fstat(fd).st_size == 200000
+		assert os.pread(fd, 100, 100000) == b"\0" * 100
 		assert os.pwrite(fd, b"TAIL", 199996) == 4
 		assert os.pread(fd, 4, 199996) == b"TAIL"
 		assert os.pread(fd, 100, 150000) == b"\0" * 100

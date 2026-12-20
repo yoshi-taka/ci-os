@@ -20,7 +20,7 @@ on:
         default: "1000 10000 100000 1000000"
       suites:
         description: "space separated suites to run"
-        default: "micro read perf counters scale memory disk workloads"
+        default: "micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu"
 
 permissions:
   contents: read
@@ -270,7 +270,9 @@ jobs:
           if-no-files-found: warn
 
   workloads:
-    if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads', 'workloads')
+    if: >-
+      contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu', 'workloads') ||
+      contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu', 'pnpmprobe')
     name: fs-body-workloads
     runs-on: ubuntu-24.04
     timeout-minutes: 180
@@ -285,7 +287,7 @@ jobs:
       - name: build module and tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq build-essential python3 time git ripgrep zstd util-linux
+          sudo apt-get install -y -qq build-essential python3 time git ripgrep zstd util-linux strace
           sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
           sudo env "PATH=$PATH" npm install -g pnpm
           node --version
@@ -294,11 +296,19 @@ jobs:
           make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
           cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
       - name: run npm/pnpm/cargo workloads
+        if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu', 'workloads')
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" \
             SEED="${{ inputs.seed || '1' }}" \
             WORKLOAD_REPS="${{ inputs.workload_reps || '3' }}" \
             bash experiments/bench/fs_body_eval.sh workloads fs-body-workloads
+          sudo chown -R "$(id -u):$(id -g)" fs-body-workloads || true
+      - name: run pnpm syscall/counter attribution
+        if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu', 'pnpmprobe')
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            SEED="${{ inputs.seed || '1' }}" \
+            bash experiments/bench/fs_body_eval.sh pnpmprobe fs-body-workloads
           sudo chown -R "$(id -u):$(id -g)" fs-body-workloads || true
       - name: kernel log
         if: always()
@@ -308,5 +318,49 @@ jobs:
         with:
           name: fs-body-workloads
           path: fs-body-workloads/
+          retention-days: 30
+          if-no-files-found: warn
+
+  arm64-pmu:
+    if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu', 'arm64-pmu')
+    name: fs-body-arm64-pmu
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: probe arm64 PMU availability
+        run: |
+          sudo apt-get update -qq || true
+          sudo apt-get install -y -qq strace linux-tools-common linux-tools-generic \
+            linux-tools-$(uname -r) linux-perf || true
+          mkdir -p arm64-pmu
+          {
+            echo "date=$(date -u)"
+            uname -a
+            lscpu || true
+            echo "paranoid=$(cat /proc/sys/kernel/perf_event_paranoid 2>/dev/null)"
+            echo "--- event_source devices ---"
+            ls -1 /sys/bus/event_source/devices/ 2>&1 || true
+            echo "--- cpu PMU type ---"
+            cat /sys/bus/event_source/devices/cpu/type 2>&1 || true
+            command -v perf || echo "perf not found"
+            perf --version 2>&1 || true
+            for ev in cycles instructions cache-references cache-misses \
+              L1-dcache-loads L1-dcache-load-misses L1-icache-load-misses \
+              LLC-loads LLC-load-misses dTLB-loads dTLB-load-misses \
+              branch-instructions branch-misses page-faults context-switches task-clock; do
+              if perf stat -x, -e "$ev" -- true > /dev/null 2>&1; then
+                echo "OK $ev"
+              else
+                echo "FAIL $ev"
+              fi
+            done
+          } > arm64-pmu/probe.txt 2>&1
+          cat arm64-pmu/probe.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fs-body-arm64-pmu
+          path: arm64-pmu/
           retention-days: 30
           if-no-files-found: warn
