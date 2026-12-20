@@ -1,0 +1,77 @@
+name: lazy-restore
+
+# Compare a full payload restore with a lazy, range-fetched backing:
+# transfer bytes, request count, first-access latency, wall time and memory.
+on:
+  workflow_dispatch:
+    inputs:
+      n_files:
+        description: "files in the base tree"
+        default: "10000"
+      pattern:
+        description: "workload access pattern: seq or stride"
+        default: "seq"
+      prefetch:
+        description: "bounded prefetch chunks after a miss"
+        default: "0"
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    name: lazy-restore-x86_64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+      - uses: oven-sh/setup-bun@v2
+      - name: tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential fuse3 libfuse3-dev pkg-config time "linux-headers-$(uname -r)" || true
+      - name: build
+        run: |
+          make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
+          ( cd experiments/rust-fs && cargo build --release -p lazyfs )
+      - name: full restore
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            N_FILES="${{ github.event.inputs.n_files || '10000' }}" \
+            PATTERN="${{ github.event.inputs.pattern || 'seq' }}" \
+            RUSTFS_KO="$PWD/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" \
+            LAZYFS="$PWD/experiments/rust-fs/target/release/lazyfs" \
+            bash experiments/bench/lazy_restore.sh full lazy-full
+          sudo chown -R "$(id -u):$(id -g)" lazy-full
+      - name: lazy restore
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            N_FILES="${{ github.event.inputs.n_files || '10000' }}" \
+            PATTERN="${{ github.event.inputs.pattern || 'seq' }}" \
+            PREFETCH="${{ github.event.inputs.prefetch || '0' }}" \
+            RUSTFS_KO="$PWD/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" \
+            LAZYFS="$PWD/experiments/rust-fs/target/release/lazyfs" \
+            bash experiments/bench/lazy_restore.sh lazy lazy-lazy
+          sudo chown -R "$(id -u):$(id -g)" lazy-lazy
+      - name: compare
+        run: |
+          for d in lazy-full lazy-lazy; do
+            echo "== $d"
+            cat "$d/meta.csv" "$d/workload.csv" 2>/dev/null
+          done
+          echo "== fetch latency (first 10, ms)"
+          awk '{print $4}' lazy-lazy/stats.txt 2>/dev/null | head -10
+      - name: kernel log
+        if: always()
+        run: sudo sh -c 'dmesg > lazy-dmesg.txt' || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lazy-restore
+          path: |
+            lazy-full/
+            lazy-lazy/
+            lazy-dmesg.txt
