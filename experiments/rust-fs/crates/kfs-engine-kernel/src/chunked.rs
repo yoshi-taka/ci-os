@@ -103,7 +103,7 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
     }
 
     pub fn capacity(&self) -> usize {
-        self.n_chunks * self.slots
+        self.n_chunks * (CHUNK_BYTES / core::mem::size_of::<T>())
     }
 
     /// Total chunks this value can address with its inline and index space.
@@ -161,10 +161,10 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
     }
 
     pub fn insert_at(&mut self, i: usize, value: T) {
-        if i > self.len || self.len == self.capacity() || self.slots == 0 {
+        let slots = CHUNK_BYTES / core::mem::size_of::<T>();
+        if i > self.len || self.len == self.capacity() || slots == 0 {
             return;
         }
-        let slots = CHUNK_BYTES / core::mem::size_of::<T>();
         let mut j = self.len;
         while j > i {
             let (sci, ssi) = Self::split(j - 1, slots);
@@ -204,17 +204,16 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
 
     /// Remove at `i`, shifting later elements left.
     pub fn remove_at(&mut self, i: usize) -> Option<T> {
-        if i >= self.len || self.slots == 0 {
+        let slots = CHUNK_BYTES / core::mem::size_of::<T>();
+        if i >= self.len || slots == 0 {
             return None;
         }
         let out = {
-            let slots = CHUNK_BYTES / core::mem::size_of::<T>();
             let (ci, si) = Self::split(i, slots);
             let chunk = self.data_mut(ci)?;
             // Safety: slot i is initialized.
             unsafe { chunk.as_mut_ptr().add(si).read().assume_init() }
         };
-        let slots = CHUNK_BYTES / core::mem::size_of::<T>();
         let mut j = i;
         while j + 1 < self.len {
             let (sci, ssi) = Self::split(j + 1, slots);
@@ -273,12 +272,16 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
         if end > self.len || self.slots == 0 {
             return false;
         }
+        let slots = CHUNK_BYTES / core::mem::size_of::<T>();
+        if slots == 0 {
+            return false;
+        }
         let mut done = 0usize;
         while done < dst.len() {
             let pos = off + done;
-            let c = pos / self.slots;
-            let co = pos % self.slots;
-            let take = core::cmp::min(self.slots - co, dst.len() - done);
+            let c = pos / slots;
+            let co = pos % slots;
+            let take = core::cmp::min(slots - co, dst.len() - done);
             let Some(chunk) = self.chunk(c) else { return false };
             // Safety: the range is inside `len`; every byte up to len was
             // initialized by push/resize/append (u8 has no invalid patterns).
@@ -300,12 +303,16 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
         if end > self.len || self.slots == 0 {
             return false;
         }
+        let slots = CHUNK_BYTES / core::mem::size_of::<T>();
+        if slots == 0 {
+            return false;
+        }
         let mut done = 0usize;
         while done < src.len() {
             let pos = off + done;
-            let c = pos / self.slots;
-            let co = pos % self.slots;
-            let take = core::cmp::min(self.slots - co, src.len() - done);
+            let c = pos / slots;
+            let co = pos % slots;
+            let take = core::cmp::min(slots - co, src.len() - done);
             let Some(chunk) = self.chunk_mut(c) else { return false };
             // Safety: the range is inside the initialized logical length and
             // each destination chunk is private (`chunk_mut` unshares).
@@ -322,13 +329,17 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
         if self.try_reserve(src.len()).is_err() {
             return false;
         }
+        let slots = CHUNK_BYTES / core::mem::size_of::<T>();
+        if slots == 0 {
+            return false;
+        }
         let start = self.len;
         let mut done = 0usize;
         while done < src.len() {
             let pos = start + done;
-            let c = pos / self.slots;
-            let co = pos % self.slots;
-            let take = core::cmp::min(self.slots - co, src.len() - done);
+            let c = pos / slots;
+            let co = pos % slots;
+            let take = core::cmp::min(slots - co, src.len() - done);
             let Some(chunk) = self.chunk_mut(c) else { return false };
             // Safety: byte is written at a newly reserved offset; u8 has no
             // invalid bit patterns and the chunk is private.
@@ -351,9 +362,13 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
         if len == 0 {
             return Some(&[]);
         }
-        let c = off / self.slots;
-        let co = off % self.slots;
-        if co + len > self.slots {
+        let slots = CHUNK_BYTES / core::mem::size_of::<T>();
+        if slots == 0 {
+            return None;
+        }
+        let c = off / slots;
+        let co = off % slots;
+        if co + len > slots {
             return None;
         }
         let chunk = self.chunk(c)?;
@@ -618,8 +633,9 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
         // Safety: src and dst are full aligned chunks of `slots` elements
         // in disjoint storage; dst comes uniquely from the source.
         unsafe {
-            core::ptr::copy_nonoverlapping(src, dst, self.slots);
-            let slice = core::slice::from_raw_parts_mut(dst, self.slots);
+            let slots = CHUNK_BYTES / core::mem::size_of::<T>();
+            core::ptr::copy_nonoverlapping(src, dst, slots);
+            let slice = core::slice::from_raw_parts_mut(dst, slots);
 
             if self.store(c, slice).is_err() {
                 self.src.free(raw, CHUNK_BYTES);
@@ -715,6 +731,7 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
     /// Chunk `c` as a raw slice.
     #[inline]
     fn data(&self, c: usize) -> Option<&[MaybeUninit<T>]> {
+        let slots = CHUNK_BYTES / core::mem::size_of::<T>();
         if c < INLINE {
             let p = *self.inline.get(c)?;
             if p == 0 {
@@ -723,7 +740,7 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
             // Safety: the pointer is a unique chunk of slots elements that
             // lives as long as the store; a shared view is valid here.
             return Some(unsafe {
-                core::slice::from_raw_parts(p as *const MaybeUninit<T>, self.slots)
+                core::slice::from_raw_parts(p as *const MaybeUninit<T>, slots)
             });
         }
         let j = c - INLINE;
@@ -735,11 +752,12 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
         }
         // Safety: the stored pointer came from a unique chunk of `slots`
         // elements held for 'static, and index/slot address it exactly once.
-        Some(unsafe { core::slice::from_raw_parts(p, self.slots) })
+        Some(unsafe { core::slice::from_raw_parts(p, slots) })
     }
 
     #[inline]
     fn data_mut(&mut self, c: usize) -> Option<&mut [MaybeUninit<T>]> {
+        let slots = CHUNK_BYTES / core::mem::size_of::<T>();
         if !self.unshare(c) {
             return None;
         }
@@ -751,7 +769,7 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
             // Safety: unshare() made this chunk private and &mut self gives
             // unique access for the returned borrow.
             return Some(unsafe {
-                core::slice::from_raw_parts_mut(p as *mut MaybeUninit<T>, self.slots)
+                core::slice::from_raw_parts_mut(p as *mut MaybeUninit<T>, slots)
             });
         }
         let j = c - INLINE;
@@ -762,7 +780,7 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
             return None;
         }
         // Safety: as above, with unique access from `&mut self`.
-        Some(unsafe { core::slice::from_raw_parts_mut(p, self.slots) })
+        Some(unsafe { core::slice::from_raw_parts_mut(p, slots) })
     }
 }
 

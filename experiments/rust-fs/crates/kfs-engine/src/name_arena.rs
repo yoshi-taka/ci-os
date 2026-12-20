@@ -291,6 +291,24 @@ impl<S: ByteStorage> NameArena<S> {
         }
     }
 
+    /// Equality fast path for lookup: compares bytes without an Ordering
+    /// result or length-tail branch when the stored name is contiguous.
+    #[inline]
+    pub fn eq(&self, r: NameRange, name: &[u8]) -> bool {
+        if r.len as usize != name.len() {
+            return false;
+        }
+        if let Some(s) = self.slice_ref(r) {
+            return s == name;
+        }
+        let n = r.len as usize;
+        if n > 255 {
+            return false;
+        }
+        let mut buf = [0u8; 255];
+        self.store.read_bytes(r.off as usize, &mut buf[..n]) && &buf[..n] == name
+    }
+
     /// Compare a stored name with `name` (binary-search friendly).
     #[inline]
     pub fn cmp(&self, r: NameRange, name: &[u8]) -> Ordering {

@@ -18,8 +18,8 @@
 
 #[cfg(not(kernel_build))]
 use alloc::vec::Vec;
+#[cfg(not(kernel_build))]
 use core::cell::Cell;
-use core::cmp::Ordering;
 
 use crate::name_arena::{hash_bytes, ByteStorage, NameArena, NameRange};
 use crate::{Error, Result};
@@ -339,6 +339,7 @@ pub struct NamespaceOver<N: NodeStore, T: TableStore, S: ByteStorage> {
     nodes: N,
     tables: T,
     names: NameArena<S>,
+    #[cfg_attr(kernel_build, allow(dead_code))]
     counters: Counters,
 }
 
@@ -847,7 +848,7 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
                 off,
                 len: len as u32,
             };
-            self.names.cmp(r, name) == Ordering::Equal
+            self.names.eq(r, name)
         }
     }
 
@@ -1550,6 +1551,7 @@ pub struct PackedNamespaceOver<N: NodeStore, T: SlotStore, S: ByteStorage> {
     nodes: N,
     tables: T,
     records: RecordArena<S>,
+    #[cfg_attr(kernel_build, allow(dead_code))]
     counters: Counters,
     record_allocs: u64,
     record_reuses: u64,
