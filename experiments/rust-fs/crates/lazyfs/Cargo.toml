@@ -1,0 +1,9 @@
+[package]
+name = "lazyfs"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+fuser = "0.14"
+libc = "0.2"
+sha2 = "0.10"
