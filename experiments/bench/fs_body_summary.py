@@ -347,6 +347,24 @@ def summarize_disk(root, out):
                "disk_write_unlink", "create_ms", "unlink_ms"])
 
 
+def summarize_counters(root, out):
+    rows = parse_csv(os.path.join(root, "counters", "results.csv"))
+    if not rows:
+        return
+    fields = ["locks", "extents", "backing_calls", "copy_events",
+              "copy_bytes", "bounce_bytes", "temp_alloc_bytes"]
+    res = []
+    for op in sorted({r["op"] for r in rows}):
+        for fs in sorted({r["fs"] for r in rows if r["op"] == op}):
+            g = [r for r in rows if r["op"] == op and r["fs"] == fs]
+            row = {"op": op, "fs": fs, "reps": len(g)}
+            for k in fields:
+                row[k] = int(med([num(r.get(k)) for r in g]) or 0)
+            res.append(row)
+    write_csv(os.path.join(out, "counters.csv"), res,
+              ["op", "fs", "reps"] + fields)
+
+
 def summarize_workloads(root, out):
     cells = parse_csv(os.path.join(root, "workloads", "cells.csv"))
     res = []
@@ -390,6 +408,108 @@ def summarize_workloads(root, out):
     write_csv(os.path.join(out, "workloads-steps.csv"), res,
               ["workload", "fs", "step", "runs", "elapsed_ms_median",
                "elapsed_ms_min", "elapsed_ms_max"])
+    dcount = parse_csv(os.path.join(root, "workloads", "data-counters.csv"))
+    if dcount:
+        fields = ["locks", "extents", "backing_calls", "copy_events",
+                  "copy_bytes", "bounce_bytes", "temp_alloc_bytes"]
+        res = []
+        for wk in sorted({r["workload"] for r in dcount}):
+            for fs in sorted({r["fs"] for r in dcount if r["workload"] == wk}):
+                g = [r for r in dcount if r["workload"] == wk and r["fs"] == fs]
+                row = {"workload": wk, "fs": fs, "reps": len(g)}
+                for k in fields:
+                    row[k] = int(med([num(r.get(k)) for r in g]) or 0)
+                res.append(row)
+        write_csv(os.path.join(out, "workloads-counters.csv"), res,
+                  ["workload", "fs", "reps"] + fields)
+
+
+def summarize_pnpmprobe(root, out):
+    runs = parse_csv(os.path.join(root, "pnpmprobe", "runs.csv"))
+    if runs:
+        res = []
+        for fs in ("ext4", "tmpfs", "rustfs"):
+            for run in ("clean", "strace"):
+                g = [r for r in runs if r["fs"] == fs and r["run"] == run]
+                if not g:
+                    continue
+                ok = [r for r in g if r.get("rc") == "0"]
+                res.append({
+                    "fs": fs, "run": run, "runs": len(g), "success": len(ok),
+                    "elapsed_s": round(med([num(r.get("elapsed_s")) for r in ok]), 3)
+                    if ok else "",
+                    "user_s": round(med([num(r.get("user_s")) for r in ok]), 3)
+                    if ok else "",
+                    "sys_s": round(med([num(r.get("sys_s")) for r in ok]), 3)
+                    if ok else "",
+                    "maxrss_kb": int(med([num(r.get("maxrss_kb")) for r in ok]) or 0)
+                    if ok else "",
+                })
+        write_csv(os.path.join(out, "pnpmprobe-runs.csv"), res,
+                  ["fs", "run", "runs", "success", "elapsed_s", "user_s",
+                   "sys_s", "maxrss_kb"])
+    dcount = parse_csv(os.path.join(root, "pnpmprobe", "data-counters.csv"))
+    if dcount:
+        fields = ["locks", "extents", "backing_calls", "copy_events",
+                  "copy_bytes", "bounce_bytes", "temp_alloc_bytes"]
+        res = []
+        for fs in sorted({r["fs"] for r in dcount}):
+            for run in sorted({r["run"] for r in dcount if r["fs"] == fs}):
+                g = [r for r in dcount if r["fs"] == fs and r["run"] == run]
+                row = {"fs": fs, "run": run, "reps": len(g)}
+                for k in fields:
+                    row[k] = int(med([num(r.get(k)) for r in g]) or 0)
+                res.append(row)
+        write_csv(os.path.join(out, "pnpmprobe-counters.csv"), res,
+                  ["fs", "run", "reps"] + fields)
+    group = {}
+    for p in glob.glob(os.path.join(root, "pnpmprobe", "strace-*.txt")):
+        name = os.path.basename(p)[len("strace-"):-len(".txt")]
+        parts = name.rsplit("-r", 1)
+        if len(parts) != 2:
+            continue
+        fs, rep = parts[0], parts[1]
+        with open(p, errors="replace") as f:
+            for line in f:
+                toks = line.split()
+                if len(toks) < 5 or toks[-1] in ("total", "syscall"):
+                    continue
+                if not toks[0].replace(".", "", 1).isdigit():
+                    continue
+                try:
+                    pct = float(toks[0])
+                    sec = float(toks[1])
+                    us = float(toks[2])
+                    calls = int(toks[3])
+                except ValueError:
+                    continue
+                if len(toks) >= 6:
+                    errs = int(toks[4]) if toks[4].isdigit() else 0
+                    name_sys = toks[5]
+                else:
+                    errs = 0
+                    name_sys = toks[4]
+                group.setdefault((fs, rep, name_sys), []).append(
+                    (pct, sec, us, calls, errs))
+    if group:
+        res = []
+        keys = sorted({(k[0], k[2]) for k in group})
+        for fs, sysname in keys:
+            g = [v for k, vals in group.items() if k[0] == fs and k[2] == sysname
+                 for v in vals]
+            res.append({
+                "fs": fs, "syscall": sysname,
+                "runs": len(g),
+                "calls_median": round(med([v[3] for v in g]), 1),
+                "errors_median": round(med([v[4] for v in g]), 1),
+                "time_s_median": round(med([v[1] for v in g]), 4),
+                "usec_per_call_median": round(med([v[2] for v in g]), 2),
+                "pct_median": round(med([v[0] for v in g]), 2),
+            })
+        res.sort(key=lambda r: (r["fs"], -r["time_s_median"], r["syscall"]))
+        write_csv(os.path.join(out, "pnpmprobe-strace.csv"), res,
+                  ["fs", "syscall", "runs", "calls_median", "errors_median",
+                   "time_s_median", "usec_per_call_median", "pct_median"])
 
 
 def main():
@@ -401,6 +521,8 @@ def main():
         summarize_micro(root, out)
     if os.path.isdir(os.path.join(root, "read")):
         summarize_read(root, out)
+    if os.path.isdir(os.path.join(root, "counters")):
+        summarize_counters(root, out)
     if os.path.isdir(os.path.join(root, "perf")):
         summarize_perf(root, out)
     if os.path.isdir(os.path.join(root, "scale")):
@@ -411,6 +533,8 @@ def main():
         summarize_disk(root, out)
     if os.path.isdir(os.path.join(root, "workloads")):
         summarize_workloads(root, out)
+    if os.path.isdir(os.path.join(root, "pnpmprobe")):
+        summarize_pnpmprobe(root, out)
     print(f"wrote summaries to {out}")
 
 
