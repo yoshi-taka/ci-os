@@ -1182,3 +1182,175 @@ fallback）を同一ホストで A/B。単位は bytes、lookup/build/readdir �
   folio copy の削減、(3) 長 name 用の Child12/Node40 と短 name 用
   Child16/Node40 の選択または adaptive slot、(4) arm64 の LLC/dTLB/L2 を
   同一 CPU で測る（現 runner は unsupported）。
+
+## 15. データ所有の一本化・CPU 所有の分離・実 CI 分布・pnpm 同一 runner A/B（2026-12-21 後半）
+
+追加検証の最終コードは `f46afcc`（`d274871` + backend suite の測定順序/loop
+image 修正）。既定の single backend の hot path は変えていない。run は
+backend `50647102275`（3 reps、`multi16`/`single_evict`/scale 含む）、
+workloads 分布 `50646538959`（2 reps, `d274871`）、pnpm 同一 runner A/B
+`50646868889`（10 reps, `d268bf8`）、vfs-probe `50646536512`（`d274871`）。
+
+### 15.1 データの二重保持と単一 owner の最小構成
+
+64 MiB mmap（`backend-cell`: 16 files × 4 MiB prepare + writable mmap /
+msync、cgroup 1G、peak は `memory.peak`、3 reps 中央値、run `50647102275`）:
+
+| cfg | peak | file | kernel | 保持する層 |
+|---|---:|---:|---:|---|
+| single / multi4 / multi16 / cpu4 / block | 136.9–137.8 MB | 130.6–131.1 MB | 3.0–3.4 MB | VFS folio cache + backing page cache |
+| single_evict (`backend=single,cache=evict`) | **74.9 MB** | 65.6 MB | 2.9 MB | VFS folio cache のみ |
+| mem | 135.7 MB | 65.5 MB | 66.9 MB | VFS folio cache + memory backend pages |
+| tmpfs | 72.9 MB | 65.5 MB | 1.4 MB | page cache のみ |
+| ext4 | 144.4 MB | 136.1 MB | 4.9 MB | file cache + host/writeback 等 |
+
+- **単一 owner は追加キャッシュなしで可能**: `cache=evict` は mmap の
+  `read_folio` が backing page を folio に copy した後、および `writepages`
+  が folio を backing に書いた後、該当 backing range を
+  `filemap_write_and_wait_range` + `invalidate_inode_pages2_range` する。
+  backing page を残さないので 64 MiB あたりの cgroup peak は
+  137.6→74.9 MB（-62.7 MB、tmpfs 並み）になる。新しい cache/LRU は持たない。
+- **代償は転送時同期**: single_evict の mmap は cold read 73,205 ns/page、
+  write_touch 1,202 ns/page、msync 129,968 ns/page（single は
+  1,808 / 1,114 / 28,388 ns/page）。prepare が backing cache に置いた
+  dirty page を cold read で 1 page ずつ flush するため cold read が
+  40×遅く、msync は folio ごとの flush/invalidate で 4.6×遅い。
+  read/write/mmap/msync/truncate/append/rename/unlink は vfs-probe の
+  `cache=evict` smoke test で成功。COW/参照寿命は backend range 分割と
+  folio の lifetime を変えず、evict はデータを backing storage に flush
+  してから page を落とすだけなので意味論は保たれる（COW の既定テストも成功）。
+- **最小構成の比較**:
+  - **A: 現行の二重 cache**（VFS folio + backing page cache）: 137 MB・
+    読み書きが速い。regular read/write は backing cache、mmap は VFS cache
+    という二つの所有者が共存する。
+  - **B: VFS page cache 単一 owner**（`cache=evict`）: 74.9 MB・追加 cache
+    なし。mmap と regular I/O の間で ownership を移すとき flush/evict が
+    必要で、mixed workload では disk 再読込になる。今回の最小実装はこれを
+    明示的に選ぶ mount option として保持し、既定にはしない。
+  - **C: backing page cache 単一 owner（直接 fault mapping）**: read-only
+    folio を backing page に直接 map すれば copy と VFS folio cache を
+    消せる可能性があるが、dense offset は 8-byte 単位で page と一致しない
+    ため、page-aligned extent mapping、`page_mkwrite`/dirty 追跡、rewrite/
+    truncate/COW 時の unmap が必要。今回は未実装の候補。
+  - **D: memory backend 単一 owner**: 現行 mem は backend pages と VFS
+    folio cache の 2 層（135.7 MB）。真の単一 owner は VFS page cache 自体を
+    memory storage にする（tmpfs/ramfs 型、72.9 MB 相当）か、backend page を
+    PTE に直接 map する構成で、これも候補として残す。
+- **folio と extent の対応**: 現行は 1 folio ごとに `read_folio`/`writepages`
+  が extent snapshot を行い、folio の page offset が複数 extent/穴に跨がる。
+  cache=evict でもこの構造は変えていない。batch 化（readahead/大きな folio）
+  と直接 mapping の両方が、残る copy と per-folio lock の削減候補。
+
+### 15.2 CPU 所有方式: inode 分散か排他所有か
+
+`multi16`（16 file に offset stripe、inode 分散だけを増やす対照）を追加し、
+`cpu4`（4 CPU 所有・pin）と比較した（run `50647102275`, T16 mean ns）:
+
+| cfg | diff_inode_write | same_file_write | diff_inode_read | diff_dir_create | same_dir_create |
+|---|---:|---:|---:|---:|---:|
+| single | 7,665 | 20,379 | 3,637 | 5,237 | 10,799 |
+| multi4 | 4,378 | 27,262 | 3,937 | 4,626 | 10,238 |
+| multi16 | 4,174 | 21,961 | 3,935 | 5,668 | 10,420 |
+| cpu4 | **4,137** | 23,400 | 3,788 | 4,592 | 12,365 |
+| mem | 4,555 | **8,820** | 4,498 | 5,018 | 9,782 |
+| block (loop) | 3,950 | 73,148 | 4,022 | 4,666 | 10,091 |
+| single_evict | 8,724 | 26,809 | 4,006 | 4,628 | 8,847 |
+| ext4 | 3,374 | 19,052 | 3,803 | 11,323 | 156,397 |
+| tmpfs | 4,720 | 64,423 | 4,349 | 4,374 | 12,533 |
+
+- **diff-inode write の改善は主に inode 分散**で、専有所有の追加効果は小さい。
+  single 7.67 µs → multi4 4.38 → multi16 4.17 → cpu4 4.14 µs。cpu4 は
+  multi16 に対して 0.9% 程度で、`multi16` が同じ 4 file 分散を 16 file に
+  増やすだけで説明できる。ctx lock 待ちは write で cont 1–400 回・
+  10–19 µs（全 1,280 ops 合計）、diff-dir で 0.26–0.52 ms / 2,240 ops と
+  小さく、やはり backing inode lock の分散が本体。
+- **read は backend 非依存**: diff_inode_read 3.6–4.5 µs で single/multi/
+  mem/block の差は小さい。ext4 3.8、tmpfs 4.3 µs。
+- **msync は shard ごとの fsync が増える**: single 28.4 µs/page、multi4
+  37.0、multi16 39.8、cpu4 47.5、block 47.7 µs/page。mem は 1.54 µs/page
+  （writepages copy のみ）で、fsync が大半であることを再確認。
+- **物理 I/O**: mmap write 8.39 MiB で disk_write は single 17.2 MB、
+  multi4 18.4、multi16 18.7、cpu4 18.8、block 17.4、mem は 4 KiB。
+  fs_alloc は file/block 系 8.39 MB、mem 0。
+- **ファイル数による劣化**: 10k→100k の ns/op 比は create 0.94–1.10、
+  read 0.91–1.04、write 1.00–1.10、unlink 1.07–1.19 で、backend 固有の
+  劣化はない。multi/cpu は create が single 4.61 µs に対し 5.4–5.5 µs
+  （shard file の分だけ遅い）が read/write は同等。ext4 は 10k→100k で
+  read 1.34→2.52 µs（1.87×）、write 1.57→3.06 µs（1.96×）と伸びる。
+- **loop block の注意**: `block` は 1 GiB の host file を `losetup` した
+  loop block device であり、物理 block device の性能ではない。loop worker
+  と host FS/page cache を含むため、same_file_write 73 µs は block path の
+  直列化を含む値で、物理 NVMe の値として解釈してはいけない。diff_inode
+  write 3.95 µs は host FS inode lock を経由しないことの確認に留める。
+
+### 15.3 実 CI workload のファイル名長・extent 数と metadata
+
+run `50646538959` の実 workload（pnpm/npm/cargo の実 tree、2 reps、rustfs
+mount 上の名前と non-empty file の extent 数）:
+
+| workload | entries（2 reps 合計） | name 中央値 | <=10 B | <=16 B | >32 B |
+|---|---:|---:|---:|---:|---:|
+| npm | 7,868 | 11 | 48.3% | 83.0% | 1.3% |
+| pnpm | 9,482 | 11 | 46.2% | 83.1% | 1.3% |
+| cargo (ripgrep) | 5,038 | 27 | 15.7% | 29.9% | 6.1% |
+
+| workload | non-empty files | 1 extent | 2 | 3–14 | 15+ (bucket cap) |
+|---|---:|---:|---:|---:|---:|
+| npm | 6,996 | 82.9% | 10.2% | 5.5% | 1.4% |
+| pnpm | 7,784 | 96.4% | 1.2% | 2.0% | 0.3% |
+| cargo | 4,198 | 89.0% | 5.7% | 3.5% | 1.8% |
+
+- **inline 10 B の適用範囲は workload 依存**: npm/pnpm は約 46–48% が
+  10 B 以下、16 B 以下は 83%。cargo は Rust の長い file 名が多く 10 B 以下
+  15.7%、中央値 27 B。16 B inline は npm/pnpm の半分を速くするが cargo
+  のような長 name では table 16 B のコストだけが残る。この分布から
+  短 name 用 `Child16+inline10` と長 name 用 `Child12` の 2 点が Pareto で
+  あり、名前長で slot/table を選ぶ adaptive 化は今後の候補。現行は
+  `Child16/Node40/FileData40` を全 mount で使い、長 name では Node40 +
+  FileData40 の -32 B/file が table 増を相殺する。
+- **FileData inline extent 1 個は妥当**: 1 extent が 83–96% を占め、
+  2 extent 以上は 4–17%。inline 1 個で 1 extent file は arena を触らず、
+  multi-extent だけ 4-slot arena に spill する。2 inline に戻すと 24 B/file
+  の無駄で、実 workload の中央値は 1 extent。
+- **重複情報の分離**: VFS inode の kind/mode/nlink/size/ino は Node の
+  mirror だが、VFS が lock-free に stat/permission を返すために必要。
+  Node.aux（handle+1）と VFS `i_private` は同じ handle を持つが、
+  i_private は data path ごとの lock 取得を避けるため、Node.aux は
+  namespace から file data を復元する checkpoint/re-iget のために残る。
+  engine は VFS 型に依存せず、checkpoint 専用の aux を side table に
+  分離すると Node から 4 B 減らせる余地はあるが lookup が 1 段増えるため
+  今回は採らない。VFS inode 自体は Linux VFS 互換層の境界として残す。
+
+### 15.4 pnpm 同一 runner ランダム順 A/B
+
+旧版 `f24fded` と新版 `d268bf8` の module を同じ runner で build し、
+旧/new/ext4 を 1 セットとしてランダム順に 10 reps 実行（run `50646868889`、
+clean pnpm install、同じ store/template）:
+
+| cfg | success | median s | min–max s | user s | sys s |
+|---|---:|---:|---:|---:|---:|
+| old (`f24fded`) | 10/10 | 0.445 | 0.39–0.60 | 0.060 | 0.235 |
+| new (`d268bf8`) | 10/10 | 0.465 | 0.38–0.52 | 0.065 | 0.240 |
+| ext4 | 10/10 | 0.145 | 0.13–0.24 | 0.065 | 0.240 |
+
+- 同じ runner 上では **旧版も新版も ~0.45 s** で、差は +4.5%（範囲内）。
+  ext4 は 0.145 s。前回の 0.53 s は「新版だけの回帰」ではなく host 依存で、
+  前回別 host の 0.16 s も同じ現象の反対側だった。旧/new の sys/user 時間は
+  ほぼ同一で、counters も locks +6/10 reps 以外一致している。
+- したがって pnpm の 0.5 s 台は実装由来ではなく host（backing file の
+  writeback/fsync/CPU/host storage）由来と確定。既定の single backend と
+  既存の rename path は変えていない。
+
+### 15.5 限界
+
+- `cache=evict` は単一 owner の実証であって既定ではない。mixed mmap/
+  regular I/O では ownership 移行の flush/evict が高く、backing page の
+  直接 fault mapping（C）または page-cache-as-memory（D）の実装・検証が
+  次の課題。folio↔extent の page-aligned mapping も未実装。
+- CPU 所有の追加効果は multi16 対照でほぼ inode 分散に説明された。
+  専有 ownership が必要な workload は file 数/thread 数/発散度による
+  可能性があり、今回の 4 vCPU・16 threads の範囲では差が小さい。
+- `block` は loop device であり物理 block device ではない。物理 device の
+  評価は安全な実験環境での別測定が必要。
+- 名前長/extent 分布は npm/pnpm/cargo の代表 2 reps。全 CI repository の
+  分布ではない。arm64 の L2/LLC/dTLB は最終 runner で unsupported。

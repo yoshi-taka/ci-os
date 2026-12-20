@@ -1,8 +1,10 @@
 cfg,workload,reps,logical_bytes,fs_alloc_bytes,disk_write_bytes,dev
-block,mmap_write,3,8388608,15630336.0,24662016.0,sda
-cpu4,mmap_write,3,8388608,15654912.0,24662016.0,sda
-ext4,mmap_write,3,8388608,9707520.0,19214336.0,sda
-mem,mmap_write,3,8388608,0.0,4096.0,sda
-multi4,mmap_write,3,8388608,15646720.0,25743360.0,sda
-single,mmap_write,3,8388608,15630336.0,24506368.0,sda
-tmpfs,mmap_write,3,8388608,9502720.0,4096.0,sda
+block,mmap_write,3,8388608,8388608.0,17408000.0,nvme0n1
+cpu4,mmap_write,3,8388608,8388608.0,18804736.0,nvme0n1
+ext4,mmap_write,3,8388608,8417280.0,16359424.0,nvme0n1
+mem,mmap_write,3,8388608,0.0,4096.0,nvme0n1
+multi16,mmap_write,3,8388608,8388608.0,18673664.0,nvme0n1
+multi4,mmap_write,3,8388608,8388608.0,18444288.0,nvme0n1
+single,mmap_write,3,8388608,8388608.0,17199104.0,nvme0n1
+single_evict,mmap_write,3,8388608,8388608.0,10063872.0,nvme0n1
+tmpfs,mmap_write,3,8388608,8388608.0,4096.0,nvme0n1

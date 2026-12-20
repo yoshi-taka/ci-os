@@ -12,7 +12,7 @@ This-round baseline (`f24fded` / `fbc7fdd`), preserved in `baseline-f24fded/`:
 
 - all level-1 suites: `50641011374`, vfs-probe `50641008523`
 
-Final (`1e5d2ec`, backend + metadata Pareto + mmap breakdown), one full run:
+Final core (`1e5d2ec`), one full run:
 
 - micro, read, perf, counters, scale, memory, disk, workloads, pnpmprobe
   (10 reps), arm64 PMU, par, mmap, backend: `50644936053`
@@ -21,15 +21,34 @@ Final (`1e5d2ec`, backend + metadata Pareto + mmap breakdown), one full run:
 - extra arm64 PMU attempt: `50645356635` (landed on the same Neoverse-N2
   runner with LLC/dTLB unsupported)
 
+Follow-up extension (final code `f46afcc`; default single path unchanged,
+C backend adds opt-in `cache=evict`, extent histogram getter, backend
+scale/1G loop, and pnpm A/B):
+
+- backend (3 reps, includes `multi16`, `single_evict`, 10k/100k scale):
+  `50647102275`
+- workloads filename/extent distributions (2 reps): `50646538959`
+- pnpm same-runner interleaved old/new/ext4 (10 reps each): `50646868889`
+- vfs-probe with `cache=evict` + writable mmap/truncate smoke tests:
+  `50646536512`
+
 ## Files
 
 - `backend-ops.csv`, `backend-par.csv`, `backend-mmap.csv`, `backend-io.csv`,
-  `backend-memory.csv`: storage backend comparison (`single`, `multi4`,
-  `cpu4`, `mem`, `block`, plus ext4/tmpfs references). `single` is the normal
-  one-file mount; `multi4` stripes 64 KiB regions across 4 files; `cpu4` owns
-  one 64 KiB shard per CPU (pinned setup/worker threads); `mem` stores pages
-  in kernel memory; `block` is a dedicated `losetup` block device created
-  only inside this evaluation; all RustFS modes share the same engine.
+  `backend-memory.csv`, `backend-scale.csv`: storage backend comparison
+  (`single`, `multi4`, `multi16`, `cpu4`, `mem`, `block`, `single_evict`,
+  plus ext4/tmpfs references). `single` is the normal one-file mount;
+  `multi4`/`multi16` stripe 64 KiB regions across 4/16 files (inode sharding
+  control); `cpu4` owns one 64 KiB shard per CPU (pinned setup/worker
+  threads); `mem` stores pages in kernel memory; `block` is a dedicated
+  `losetup` block device over a host file created only inside this evaluation
+  (NOT a physical block device measurement); `single_evict` is the
+  single-owner experiment that flushes+evicts backing pages after mmap
+  read_folio/writepages so the VFS folio cache is the only retained copy.
+- `pnpm-ab.csv`: same-runner random-order interleaved 10 reps each of old
+  module (`f24fded`), new module, and ext4 for clean `pnpm install`.
+- `workloads-names.csv`, `workloads-extents.csv`: actual CI workload name
+  length and per-file extent-count distributions (non-empty files).
 - `micro-*.csv`, `read.csv`, `perf-*.csv`, `perf-probe.txt`, `counters.csv`,
   `scale.csv`: operation means, size/concurrency sweeps, read path, software
   perf, 1 MiB data-path counters, 1k–1M files

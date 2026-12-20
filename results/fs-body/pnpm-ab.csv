@@ -1,0 +1,4 @@
+cfg,runs,success,elapsed_s_median,elapsed_s_min,elapsed_s_max,user_s_median,sys_s_median,maxrss_kb_median
+old,10,10,0.445,0.39,0.6,0.06,0.235,129096.0
+new,10,10,0.465,0.38,0.52,0.065,0.24,128054.0
+ext4,10,10,0.145,0.13,0.24,0.065,0.24,125004.0

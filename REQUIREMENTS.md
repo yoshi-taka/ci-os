@@ -309,3 +309,26 @@ Core Engine / VFS Adapter / Storage Backend を分離し、単一 backing file
   unsupported（CPU も baseline と異なる）、長 name の inline memory、
   mmap 二重 page cache、CPU-owned の pin/ownership 要件。詳細は
   `research/fs-body.md` §14.5。
+
+### 追加ラウンド 3: データ所有・CPU 所有分離・実 CI 分布・pnpm A/B（2026-12-21 後半、`f46afcc`）
+
+backend run `50647102275`（3 reps）、workloads 分布 `50646538959`（2 reps）、
+pnpm 同一 runner A/B `50646868889`（10 reps）、vfs-probe `50646536512`。
+詳細は `research/fs-body.md` §15。
+
+| 領域 | 結果 | 状態 |
+|---|---|---|
+| データの二重保持（R3/R4/M4） | 64 MiB mmap の cgroup peak: single/multi4/multi16/cpu4/block 136.9–137.8 MB（file ~131 MB）、mem 135.7 MB（file 65.5 + kernel 66.9）、**single_evict 74.9 MB**（VFS folio cache のみ）、tmpfs 72.9 MB。`cache=evict` は backing cache を flush+invalidate し単一 owner を実証。代償は mmap cold 73 µs/page・msync 130 µs/page（同期 flush）。read/write/mmap/truncate/append は vfs-probe で成功 | 単一 owner の最小構成を実証。既定は高速な二重 cache のまま。直接 backing mapping/page-cache-as-memory は候補 |
+| CPU 所有 vs inode 分散（R4/M1） | diff_inode_write T16: single 7.67 µs、multi4 4.38、multi16 4.17、cpu4 4.14 µs。cpu4 の multi16 比は 0.9% で、改善は主に inode 分散。read は 3.6–4.5 µs で backend 非依存、msync は single 28.4 に対し multi16 39.8/cpu4 47.5、mem 1.54 µs/page。10k→100k の劣化は backend 固有なし。block は loop device であり物理 device の性能ではない | 原因分離を完了。CPU 排他所有の追加効果は小さい |
+| metadata 実分布（R3/R4） | 名前長: npm <=10 B 48.3%/中央値11、pnpm 46.2%/11、cargo 15.7%/27。extent 数: 1 extent が npm 82.9%、pnpm 96.4%、cargo 89.0%。inline10 は npm/pnpm の約半分・cargo は短 name のみ。FileData inline1 は 83–96% をカバー。Node40+FileData40 は長 name でも -32 B/file。VFS/Node/aux の重複理由を監査 | 評価完了。長 name 用 Child12 との 2 点が Pareto、adaptive slot は次候補 |
+| pnpm 同一 runner A/B（R6/M4） | old (`f24fded`) 10/10 median 0.445 s（0.39–0.60）、new (`d268bf8`) 10/10 median 0.465 s（0.38–0.52）、ext4 0.145 s。差 +4.5% は範囲内、user/sys も同等 | **実装由来ではないと確定**（host 依存） |
+
+- **設計上の結論**: 二重保持は cache=evict で除去可能だが、転送時同期の
+  コストが大きい。単一 owner を既定にするには backing page の直接 mapping
+  （read-only は copy 0）か、VFS page cache 自体を memory backend にする
+  構成の実装が必要。CPU 所有は inode 分散以上の効果が小さく、multi16 で
+  同等の並列 write が得られる。pnpm の 0.5 s 台は host 差で、旧/new は
+  同一 runner で同等だった。
+- **残る限界**: cache=evict の mixed I/O 性能、物理 block device の未評価、
+  adaptive inline slot、CI 全 repository の分布、arm64 L2/LLC/dTLB。詳細は
+  `research/fs-body.md` §15.5。
