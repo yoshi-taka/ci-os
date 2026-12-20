@@ -119,3 +119,46 @@ jobs:
           test "${{ steps.ws.outputs.module-source }}" = prebuilt
           echo prebuilt > "${{ runner.temp }}/ws/x"
           test "$(cat "${{ runner.temp }}/ws/x")" = prebuilt
+
+  post:
+    name: post cleanup ownership
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: mount via the action scripts and verify post unmounts only its own mount
+        run: |
+          set -eu
+          RT="$RUNNER_TEMP/action-post-test"
+          mkdir -p "$RT/ws"
+          export RUNNER_TEMP="$RT"
+          export GITHUB_ACTION_PATH="$GITHUB_WORKSPACE"
+          export GITHUB_ACTION_REPOSITORY="yoshi-taka/ci-os"
+          export GITHUB_OUTPUT="$RT/out"
+          : > "$GITHUB_OUTPUT"
+          env 'INPUT_MOUNT-POINT='"$RT"/ws' \
+              'INPUT_SOURCE='"$RT"/backing.img' \
+              'INPUT_MEM-BLOCKS=0' \
+              'INPUT_FALLBACK=true' \
+              'INPUT_GITHUB-TOKEN=${{ github.token }}' \
+              node "$GITHUB_WORKSPACE/.github/rustfs-action/main.js"
+          cat "$GITHUB_OUTPUT"
+          grep -qx 'mounted=true' "$GITHUB_OUTPUT"
+          grep -qx 'module-source=prebuilt' "$GITHUB_OUTPUT"
+          grep -q " $RT/ws .* - rustfs " /proc/self/mountinfo
+          node "$GITHUB_WORKSPACE/.github/rustfs-action/post.js"
+          if grep -q " $RT/ws .* - rustfs " /proc/self/mountinfo; then
+            echo "post did not unmount its rustfs mount"; exit 1
+          fi
+          if lsmod | grep -q '^rustfs_probe '; then
+            echo "post did not unload rustfs_probe"; exit 1
+          fi
+          # A different filesystem at the recorded path must not be unmounted.
+          mkdir -p "$RT/other"
+          sudo mount -t tmpfs tmpfs "$RT/other"
+          echo keep > "$RT/other/file"
+          printf '{"module":false,"mounted":true,"mountPoint":"%s"}\n' "$RT/other" > "$RT/rustfs-action-state.json"
+          node "$GITHUB_WORKSPACE/.github/rustfs-action/post.js"
+          grep -q " $RT/other " /proc/self/mountinfo
+          test "$(cat "$RT/other/file")" = keep
+          sudo umount "$RT/other"

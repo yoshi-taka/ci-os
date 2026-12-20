@@ -27,17 +27,57 @@ jobs:
 ```
 
 Inputs: `mount-point` (required), `source`, `checkpoint`, `mem-blocks`
-(default 0), `fallback` (default true).
-Outputs: `mounted`, `fallback`.
+(default 0), `reuse-backing` (default false), `prebuilt-module`,
+`prebuilt-sha256`, `fallback` (default true), `github-token` (default
+`github.token`).
+Outputs: `mounted`, `fallback`, `module-source` (`prebuilt`, `build`, or
+`fallback`), `timings` (`download_ms`, `verify_ms`, `build_ms`, `insmod_ms`,
+`mount_ms`, `total_ms` for the steps that ran).
+
+## Module acquisition and verification
+
+The action prefers a kernel-matched prebuilt module and only builds from
+source when no verified module is available:
+
+1. `prebuilt-module` + `prebuilt-sha256`: the caller pins the exact bytes.
+   The hash, `vermagic` for `uname -r`, module name `rustfs_probe`, and
+   embedded FS revision (`rustfs_fs_rev`) are checked. The source-build path
+   (headers, `rustc`, rustup target) is not touched.
+2. Automatic release fetch: when the action itself is from
+   `yoshi-taka/ci-os`, it fetches
+   `rustfs_probe-<uname -r>-<arch>-r<rev>.ko` and its `.sha256` from the
+   `modules` release. A matching `.sha256` from the same release is treated as
+   consistency checking, not as authenticity: the downloaded module must also
+   pass `gh attestation verify --repo yoshi-taka/ci-os --signer-workflow
+   yoshi-taka/ci-os/.github/workflows/module-release.yml
+   --deny-self-hosted-runners`. That binds the file digest to the GitHub OIDC
+   identity of the `module-release` workflow. The same `vermagic`, module name
+   and FS revision checks apply. This path needs neither kernel headers nor
+   `rustc`.
+3. Source build: installs headers if needed, requires `rustc`, adds the
+   bare-metal target, and runs `make`. This is the only path that needs the
+   Rust toolchain and kernel headers.
+
+If acquisition or verification fails, the action logs the reason and uses the
+next path. If the build is unavailable or the module cannot be loaded/mounted,
+it falls back as described below. `module-source=fallback` is always used for
+a skipped mount so a fallback success is never reported as a prebuilt success.
+
+`timings` measures the action's own steps in milliseconds; `total_ms` runs
+from the start of the action script to the mounted workspace. `download_ms`
+and `verify_ms` are present only on the release-fetch path, `build_ms` only on
+the source-build path, and `insmod_ms`/`mount_ms` on any mounted path.
 
 ## What the action does
 
-1. Checks the platform (Linux), architecture (x86_64/arm64), kernel headers
-   for `uname -r`, and `rustc`.
-2. Builds `rustfs_probe.ko` from this repository (`make -j`).
-3. Loads it with `insmod` and mounts the workspace with `mount -t rustfs`.
-4. Hands the workspace root to the job user.
-5. A post step (always) unmounts the workspace and unloads the module.
+1. Checks the platform (Linux) and architecture (x86_64/arm64), validates
+   the mount point, checkpoint and backing file, and resolves the module by
+   the prebuilt/verified-release/source-build order above.
+2. Loads the module with `insmod` and mounts the workspace with
+   `mount -t rustfs`.
+3. Hands the workspace root to the job user.
+4. A post step (always) unmounts only the exact path if it is still a
+   `rustfs` mount, then unloads the module.
 
 It never deletes or truncates the backing file, the checkpoint, or anything
 below the mount point. A non-empty mount point is refused (mounting over it
@@ -45,17 +85,20 @@ would hide the data). Backing files are created only when absent.
 
 ## Fallback
 
-On an unsupported environment (wrong arch, missing headers, no rustc, module
-load rejected by lockdown, mount failure), the action logs a warning and sets
-`mounted=false`, `fallback=true` instead of failing, when `fallback: true`.
-The job then runs on the ordinary filesystem. With `fallback: false` the
-action fails instead.
+On an unsupported environment (wrong arch, missing headers, no rustc for the
+source-build path, no matching verified prebuilt, module load rejected by
+lockdown, mount failure), the action logs a warning and sets
+`mounted=false`, `fallback=true`, `module-source=fallback` instead of failing,
+when `fallback: true`. The job then runs on the ordinary filesystem. With
+`fallback: false` the action fails instead. An unsupported kernel without a
+matching release asset and without `rustc`/headers falls back without loading
+anything.
 
 ## Constraints
 
 - One RustFS workspace per job (the post step tracks one mount).
 - `sudo` is required; GitHub-hosted runners provide it without a password.
-- Kernel headers must be installable for the running kernel.
+- Kernel headers and `rustc` are needed only when the source-build path runs.
 - Clone mounts are direct-path only (`mem-blocks: 0`).
 - Not a complete POSIX filesystem; unsupported operations fail with their
   usual errno. There is no crash recovery or generation management.
