@@ -1,0 +1,268 @@
+name: fs-body-eval
+
+# FS-body evaluation (normal writer mount, no checkpoint/clone) for ext4,
+# tmpfs and RustFS. Each job compares the three filesystems on one runner.
+# Results are labeled FS-body, separate from Action/workspace lifecycle claims.
+on:
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: "shuffle seed"
+        default: "1"
+      reps:
+        description: "repetitions for micro/read/disk suites"
+        default: "3"
+      workload_reps:
+        description: "repetitions for npm/pnpm/cargo suite"
+        default: "3"
+      scale_n:
+        description: "file counts for the scale suite"
+        default: "1000 10000 100000 1000000"
+
+permissions:
+  contents: read
+
+jobs:
+  micro:
+    name: fs-body-micro
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+      - name: build module and benchmark
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential python3 time util-linux procps
+          sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
+          make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
+          cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
+      - name: run micro
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '3' }}" \
+            bash experiments/bench/fs_body_eval.sh micro fs-body-micro
+          sudo chown -R "$(id -u):$(id -g)" fs-body-micro || true
+      - name: kernel log
+        if: always()
+        run: sudo sh -c 'mkdir -p fs-body-micro && dmesg > fs-body-micro/dmesg-runner.txt' || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fs-body-micro
+          path: fs-body-micro/
+          retention-days: 30
+          if-no-files-found: warn
+
+  read:
+    name: fs-body-read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+      - name: build module and benchmark
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential python3 time util-linux
+          sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
+          make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
+          cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
+      - name: run read attribution
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '3' }}" \
+            bash experiments/bench/fs_body_eval.sh read fs-body-read
+          sudo chown -R "$(id -u):$(id -g)" fs-body-read || true
+      - name: kernel log
+        if: always()
+        run: sudo sh -c 'mkdir -p fs-body-read && dmesg > fs-body-read/dmesg-runner.txt' || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fs-body-read
+          path: fs-body-read/
+          retention-days: 30
+          if-no-files-found: warn
+
+  perf:
+    name: fs-body-perf
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+      - name: build module and benchmark
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential python3 time util-linux \
+            linux-tools-common linux-tools-generic "linux-tools-$(uname -r)" || true
+          sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
+          command -v perf || true
+          perf --version || true
+          make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
+          cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
+      - name: run perf/counters
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            SEED="${{ inputs.seed || '1' }}" \
+            bash experiments/bench/fs_body_eval.sh perf fs-body-perf
+          sudo chown -R "$(id -u):$(id -g)" fs-body-perf || true
+      - name: kernel log
+        if: always()
+        run: sudo sh -c 'mkdir -p fs-body-perf && dmesg > fs-body-perf/dmesg-runner.txt' || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fs-body-perf
+          path: fs-body-perf/
+          retention-days: 30
+          if-no-files-found: warn
+
+  scale:
+    name: fs-body-scale
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+      - name: build module and benchmark
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential python3 time util-linux
+          sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
+          make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
+          cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
+      - name: run file-count scaling
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            SEED="${{ inputs.seed || '1' }}" \
+            SCALE_N="${{ inputs.scale_n || '1000 10000 100000 1000000' }}" \
+            SCALE_REPS=2 SCALE_REPS_LARGE=1 \
+            bash experiments/bench/fs_body_eval.sh scale fs-body-scale || true
+          sudo chown -R "$(id -u):$(id -g)" fs-body-scale || true
+      - name: kernel log
+        if: always()
+        run: sudo sh -c 'mkdir -p fs-body-scale && dmesg > fs-body-scale/dmesg-runner.txt' || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fs-body-scale
+          path: fs-body-scale/
+          retention-days: 30
+          if-no-files-found: warn
+
+  memory:
+    name: fs-body-memory
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+      - name: build module and benchmark
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential python3 time util-linux
+          sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
+          make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
+          cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
+      - name: run memory budget matrix
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            SEED="${{ inputs.seed || '1' }}" MEM_REPS=2 \
+            bash experiments/bench/fs_body_eval.sh memory fs-body-memory
+          sudo chown -R "$(id -u):$(id -g)" fs-body-memory || true
+      - name: kernel log
+        if: always()
+        run: sudo sh -c 'mkdir -p fs-body-memory && dmesg > fs-body-memory/dmesg-runner.txt' || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fs-body-memory
+          path: fs-body-memory/
+          retention-days: 30
+          if-no-files-found: warn
+
+  disk:
+    name: fs-body-disk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+      - name: build module and benchmark
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential python3 time util-linux
+          sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
+          make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
+          cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
+      - name: run disk footprint/IO
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '3' }}" \
+            bash experiments/bench/fs_body_eval.sh disk fs-body-disk
+          sudo chown -R "$(id -u):$(id -g)" fs-body-disk || true
+      - name: kernel log
+        if: always()
+        run: sudo sh -c 'mkdir -p fs-body-disk && dmesg > fs-body-disk/dmesg-runner.txt' || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fs-body-disk
+          path: fs-body-disk/
+          retention-days: 30
+          if-no-files-found: warn
+
+  workloads:
+    name: fs-body-workloads
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: build module and tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential python3 time git ripgrep zstd util-linux
+          sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
+          sudo env "PATH=$PATH" npm install -g pnpm
+          node --version
+          npm --version
+          pnpm --version
+          make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
+          cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
+      - name: run npm/pnpm/cargo workloads
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            SEED="${{ inputs.seed || '1' }}" \
+            WORKLOAD_REPS="${{ inputs.workload_reps || '3' }}" \
+            bash experiments/bench/fs_body_eval.sh workloads fs-body-workloads
+          sudo chown -R "$(id -u):$(id -g)" fs-body-workloads || true
+      - name: kernel log
+        if: always()
+        run: sudo sh -c 'mkdir -p fs-body-workloads && dmesg > fs-body-workloads/dmesg-runner.txt' || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fs-body-workloads
+          path: fs-body-workloads/
+          retention-days: 30
+          if-no-files-found: warn

@@ -1,0 +1,763 @@
+#!/usr/bin/env bash
+# FS-body evaluation for ext4, tmpfs and RustFS (normal writer mount, no
+# checkpoint / clone). Suites: micro, read, perf, scale, memory, disk, workloads.
+# Must run as root.
+# Usage: bash fs_body_eval.sh <suite> [outdir]
+set -uo pipefail
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+ROOT=$(cd "$HERE/../.." && pwd)
+SELF="$HERE/$(basename "$0")"
+SUITE=${1:-}
+OUT_ARG=${2:-}
+KO=${RUSTFS_KO:-$ROOT/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko}
+BENCH=${BENCH:-$HERE/fs_body_bench}
+MEMRUN=${MEMRUN:-$ROOT/experiments/kfs/memrun.sh}
+IMG_MB=${IMG_MB:-8192}
+TMPFS_SIZE=${TMPFS_SIZE:-10G}
+SEED=${SEED:-1}
+REPS=${REPS:-3}
+FS_LIST=${FS_LIST:-"ext4 tmpfs rustfs"}
+WORK=${WORK:-/tmp/fs-body-work-$$}
+MNT="$WORK/mnt"
+CUR_IMG=""
+CUR_FS=""
+PERF_EVENTS=""
+
+now_ns() { date +%s%N; }
+to_ms() { echo $(( ($2 - $1) / 1000000 )); }
+
+log() { echo "[$(date -u +%H:%M:%S)] $*"; }
+
+run() { "$@"; }
+
+cleanup_fs() {
+	if mountpoint -q "$MNT" 2>/dev/null; then
+		timeout 120 umount "$MNT" 2>/dev/null || timeout 20 umount -l "$MNT" 2>/dev/null || true
+	fi
+	if [ -d /sys/module/rustfs_probe ]; then
+		timeout 60 rmmod rustfs_probe 2>/dev/null || true
+	fi
+	if [ -n "$CUR_IMG" ]; then
+		rm -f "$CUR_IMG" "$CUR_IMG".priv.* 2>/dev/null || true
+	fi
+	CUR_IMG=""
+	CUR_FS=""
+}
+
+mount_fs() { # fs label [ext4_min_inodes]
+	local fs=$1 label=$2 inodes=${3:-}
+	cleanup_fs
+	mkdir -p "$MNT" || return 1
+	case "$fs" in
+	ext4)
+		CUR_IMG="$WORK/ext4-$label.img"
+		truncate -s "${IMG_MB}M" "$CUR_IMG" || return 1
+		if [ -n "$inodes" ]; then
+			mkfs.ext4 -q -F -N "$inodes" "$CUR_IMG" || return 1
+		else
+			mkfs.ext4 -q -F "$CUR_IMG" || return 1
+		fi
+		mount -o loop "$CUR_IMG" "$MNT" || return 1
+		;;
+	tmpfs)
+		mount -t tmpfs -o size="$TMPFS_SIZE" tmpfs "$MNT" || return 1
+		;;
+	rustfs)
+		# Normal writer mount: rustfs_mem_blocks=0, no rustfs_checkpoint=.
+		insmod "$KO" rustfs_mem_blocks=0 || return 1
+		CUR_IMG="$WORK/rustfs-$label.img"
+		truncate -s "${IMG_MB}M" "$CUR_IMG" || return 1
+		mount -t rustfs "$CUR_IMG" "$MNT" || return 1
+		;;
+	*)
+		echo "unknown fs: $fs" >&2
+		return 1
+		;;
+	esac
+	CUR_FS=$fs
+}
+
+fs_used_bytes() {
+	local v
+	v=$(df -B1 --output=used "$MNT" 2>/dev/null | tail -1 | tr -d ' ')
+	case "$v" in ''|*[!0-9]*) echo 0 ;; *) echo "$v" ;; esac
+}
+
+image_alloc_bytes() {
+	if [ -n "$CUR_IMG" ] && [ -f "$CUR_IMG" ]; then
+		du -s --block-size=1 "$CUR_IMG" 2>/dev/null | awk '{print $1}'
+	else
+		echo 0
+	fi
+}
+
+diskstat_delta() { # before after -> "dev read_bytes write_bytes"
+	python3 - "$1" "$2" <<'PY'
+import sys
+def load(p):
+    d = {}
+    with open(p) as f:
+        for line in f:
+            s = line.split()
+            if len(s) < 11:
+                continue
+            d[s[2]] = (int(s[5]) * 512, int(s[9]) * 512)
+    return d
+b, a = load(sys.argv[1]), load(sys.argv[2])
+best = None
+for dev, (r, w) in a.items():
+    if dev.startswith(("loop", "ram", "dm-")):
+        continue
+    br, bw = b.get(dev, (0, 0))
+    dr, dw = r - br, w - bw
+    if best is None or (dr + dw) > (best[1] + best[2]):
+        best = (dev, dr, dw)
+if best is None:
+    print("- 0 0")
+else:
+    print(f"{best[0]} {best[1]} {best[2]}")
+PY
+}
+
+drop_caches() {
+	sync
+	echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || echo "warning: drop_caches unavailable" >&2
+}
+
+shuffle_words() { # seed words...
+	local seed=$1
+	shift
+	printf '%s\n' "$@" | python3 -c 'import random,sys; r=random.Random(int(sys.argv[1])); x=sys.stdin.read().split(); r.shuffle(x); print(" ".join(x))' "$seed"
+}
+
+append_bench_file() { # outfile benchfile header_prefix row_prefix
+	local outfile=$1 benchfile=$2 hpre=$3 rpre=$4 skip=0
+	[ -s "$outfile" ] && skip=1
+	[ -s "$benchfile" ] || return 1
+	awk -v hpre="$hpre" -v rpre="$rpre" -v skip="$skip" '
+		/^#/ { next }
+		/^op,/ { if (!skip) print hpre $0; next }
+		{ print rpre "," $0 }
+	' "$benchfile" >> "$outfile"
+}
+
+append_bench() { # outfile series fs rep label timeout_s -- bench args...
+	local outfile=$1 series=$2 fs=$3 rep=$4 label=$5 tmo=$6
+	shift 6
+	[ "${1:-}" = "--" ] && shift
+	local tmp="$WORK/bench.$$.csv" err="$WORK/bench.$$.err" rc
+	timeout -k 10 "$tmo" "$BENCH" "$@" > "$tmp" 2> "$err"
+	rc=$?
+	if [ $rc -ne 0 ]; then
+		echo "[$series $fs $rep $label] exit=$rc" >> "$OUT/errors.log"
+		[ -s "$err" ] && head -5 "$err" >> "$OUT/errors.log"
+	fi
+	append_bench_file "$outfile" "$tmp" "series,fs,rep,label," "$series,$fs,$rep,$label" || true
+	rm -f "$tmp" "$err"
+	return $rc
+}
+
+# ---------------------------------------------------------------- micro
+suite_micro() {
+	mkdir -p "$OUT/micro"
+	local rep fs fs_order cfg s n dirs T
+	for rep in $(seq 1 "$REPS"); do
+		fs_order=$(shuffle_words $((SEED + rep)) $FS_LIST)
+		for fs in $fs_order; do
+			log "micro ops $fs r$rep"
+			if mount_fs "$fs" "micro-ops-$fs-r$rep"; then
+				append_bench "$OUT/micro/ops.csv" ops "$fs" "$rep" "ops-4k-10k" 900 -- \
+					-d "$MNT" -n 10000 -t 1 -s 4096 --dirs 64 \
+					--ops create,stat,open,read,read_path,write,readdir,rename,unlink
+			else
+				echo "mount failed micro ops $fs r$rep" >> "$OUT/errors.log"
+			fi
+			cleanup_fs
+			for cfg in "64:20000:64" "4096:4000:64" "65536:256:16" "1048576:16:4" "16777216:4:1"; do
+				IFS=: read -r s n dirs <<< "$cfg"
+				log "micro size $fs s=$s n=$n r$rep"
+				if mount_fs "$fs" "micro-size-$s-$fs-r$rep"; then
+					append_bench "$OUT/micro/sizes.csv" size "$fs" "$rep" "s${s}-n${n}" 1200 -- \
+						-d "$MNT" -n "$n" -t 1 -s "$s" --dirs "$dirs" \
+						--ops create,stat,open,read,write,rename,unlink
+				else
+					echo "mount failed micro size $s $fs r$rep" >> "$OUT/errors.log"
+				fi
+				cleanup_fs
+			done
+			for T in 1 2 4 8 16; do
+				n=$((16000 / T))
+				[ "$n" -lt 1 ] && n=1
+				log "micro conc $fs t=$T n=$n r$rep"
+				if mount_fs "$fs" "micro-conc-t$T-$fs-r$rep"; then
+					append_bench "$OUT/micro/conc.csv" conc "$fs" "$rep" "t${T}-n${n}" 1200 -- \
+						-d "$MNT" -n "$n" -t "$T" -s 4096 --dirs 16 \
+						--ops create,stat,open,read,write,rename,unlink
+				else
+					echo "mount failed micro conc t=$T $fs r$rep" >> "$OUT/errors.log"
+				fi
+				cleanup_fs
+			done
+		done
+	done
+}
+
+# ---------------------------------------------------------------- read
+suite_read() {
+	mkdir -p "$OUT/read"
+	local rep fs fs_order
+	for rep in $(seq 1 "$REPS"); do
+		fs_order=$(shuffle_words $((SEED + 100 + rep)) $FS_LIST)
+		for fs in $fs_order; do
+			log "read $fs r$rep"
+			if ! mount_fs "$fs" "read-$fs-r$rep"; then
+				echo "mount failed read $fs r$rep" >> "$OUT/errors.log"
+				continue
+			fi
+			timeout 600 "$BENCH" -d "$MNT/large" -n 8 -t 1 -s 8388608 --dirs 1 --ops create \
+				> /dev/null 2>&1 || echo "create large failed $fs r$rep" >> "$OUT/errors.log"
+			sync
+			drop_caches
+			append_bench "$OUT/read/results.csv" read "$fs" "$rep" "large_cold_preopen" 600 -- \
+				-d "$MNT/large" -n 8 -t 1 -s 8388608 --dirs 1 --io-buf 1048576 --ops read
+			drop_caches
+			append_bench "$OUT/read/results.csv" read "$fs" "$rep" "large_cold_path" 600 -- \
+				-d "$MNT/large" -n 8 -t 1 -s 8388608 --dirs 1 --io-buf 1048576 --ops read_path
+			append_bench "$OUT/read/results.csv" read "$fs" "$rep" "large_warm_preopen" 600 -- \
+				-d "$MNT/large" -n 8 -t 1 -s 8388608 --dirs 1 --io-buf 1048576 --ops read
+			append_bench "$OUT/read/results.csv" read "$fs" "$rep" "large_warm_path" 600 -- \
+				-d "$MNT/large" -n 8 -t 1 -s 8388608 --dirs 1 --io-buf 1048576 --ops read_path
+
+			timeout 600 "$BENCH" -d "$MNT/small" -n 4096 -t 1 -s 4096 --dirs 64 --ops create \
+				> /dev/null 2>&1 || echo "create small failed $fs r$rep" >> "$OUT/errors.log"
+			sync
+			drop_caches
+			append_bench "$OUT/read/results.csv" read "$fs" "$rep" "small_cold_preopen" 600 -- \
+				-d "$MNT/small" -n 4096 -t 1 -s 4096 --dirs 64 --ops read
+			drop_caches
+			append_bench "$OUT/read/results.csv" read "$fs" "$rep" "small_cold_path" 600 -- \
+				-d "$MNT/small" -n 4096 -t 1 -s 4096 --dirs 64 --ops read_path
+			append_bench "$OUT/read/results.csv" read "$fs" "$rep" "small_warm_preopen" 600 -- \
+				-d "$MNT/small" -n 4096 -t 1 -s 4096 --dirs 64 --ops read
+			append_bench "$OUT/read/results.csv" read "$fs" "$rep" "small_warm_path" 600 -- \
+				-d "$MNT/small" -n 4096 -t 1 -s 4096 --dirs 64 --ops read_path
+			cleanup_fs
+		done
+	done
+}
+
+# ---------------------------------------------------------------- perf
+perf_probe() {
+	local p="$OUT/perf/perf-probe.txt" ev
+	mkdir -p "$OUT/perf"
+	{
+		echo "date=$(date -u)"
+		echo "paranoid=$(cat /proc/sys/kernel/perf_event_paranoid 2>/dev/null)"
+		command -v perf || echo "perf: not found"
+		perf --version 2>&1 || true
+		ls /sys/bus/event_source/devices/ 2>&1 || true
+	} > "$p"
+	PERF_EVENTS=""
+	if ! command -v perf >/dev/null 2>&1; then
+		return 1
+	fi
+	for ev in cycles instructions cache-references cache-misses \
+		L1-dcache-loads L1-dcache-load-misses L1-icache-load-misses \
+		LLC-loads LLC-load-misses dTLB-loads dTLB-load-misses \
+		branch-instructions branch-misses \
+		page-faults minor-faults major-faults context-switches cpu-clock task-clock; do
+		if perf stat -x, -e "$ev" -- true > /dev/null 2>&1; then
+			PERF_EVENTS="${PERF_EVENTS:+$PERF_EVENTS,}$ev"
+			echo "OK $ev" >> "$p"
+		else
+			echo "FAIL $ev" >> "$p"
+		fi
+	done
+	write_perf_events
+	return 0
+}
+
+write_perf_events() {
+	local f="$OUT/perf/perf-events.txt"
+	: > "$f"
+	local IFS=,
+	for ev in $PERF_EVENTS; do
+		case "$ev" in
+		cycles|instructions|cache-references|cache-misses|L1-dcache-loads|\
+		L1-dcache-load-misses|L1-icache-load-misses|LLC-loads|\
+		LLC-load-misses|dTLB-loads|dTLB-load-misses|branch-instructions|\
+		branch-misses) echo "HW $ev" >> "$f" ;;
+		*) echo "SW $ev" >> "$f" ;;
+		esac
+	done
+}
+
+suite_perf() {
+	mkdir -p "$OUT/perf/runs"
+	perf_probe || true
+	local rep fs fs_order op n=${PERF_N:-10000}
+	if [ -z "$PERF_EVENTS" ]; then
+		echo "perf unavailable; skipping perf suite" >> "$OUT/errors.log"
+		return 0
+	fi
+	for rep in $(seq 1 "${PERF_REPS:-2}"); do
+		fs_order=$(shuffle_words $((SEED + 200 + rep)) $FS_LIST)
+		for fs in $fs_order; do
+			if ! mount_fs "$fs" "perf-$fs-r$rep"; then
+				echo "mount failed perf $fs r$rep" >> "$OUT/errors.log"
+				continue
+			fi
+			for op in create stat open read write readdir rename unlink; do
+				local rd="$OUT/perf/runs/${fs}-r${rep}-${op}"
+				local root="$MNT/$op"
+				mkdir -p "$rd"
+				log "perf $fs r$rep $op"
+				if [ "$op" != create ]; then
+					timeout 600 "$BENCH" -d "$root" -n "$n" -t 1 -s 4096 --dirs 64 \
+						--ops create > /dev/null 2>&1 || \
+						echo "perf prepare failed $fs r$rep $op" >> "$OUT/errors.log"
+				fi
+				perf stat -x, -e "$PERF_EVENTS" -o "$rd/perf.csv" -- \
+					"$BENCH" -d "$root" -n "$n" -t 1 -s 4096 --dirs 64 --ops "$op" \
+					> "$rd/bench.csv" 2> "$rd/bench.err"
+				echo "$?" > "$rd/rc"
+				if [ -s "$rd/perf.csv" ]; then
+					awk -v f="$fs" -v r="$rep" -v o="$op" -F, \
+						'BEGIN{print "fs,rep,op,value,unit,event,run_time,pcnt,metric"}
+						 !/^#/ && NF>=3 {print f "," r "," o "," $0}' "$rd/perf.csv" \
+						> "$rd/perf-normalized.csv"
+				fi
+			done
+			cleanup_fs
+		done
+	done
+}
+
+# ---------------------------------------------------------------- scale
+suite_scale() {
+	mkdir -p "$OUT/scale"
+	local n_list=${SCALE_N:-"1000 10000 100000 1000000"}
+	local scale_size=${SCALE_SIZE:-64}
+	local reps=${SCALE_REPS:-2} large_reps=${SCALE_REPS_LARGE:-1}
+	local n rep fs fs_order dirs inodes r
+	for n in $n_list; do
+		r=$reps
+		[ "$n" -ge 1000000 ] && r=$large_reps
+		dirs=$((n / 100))
+		[ "$dirs" -lt 1 ] && dirs=1
+		[ "$dirs" -gt 256 ] && dirs=256
+		inodes=$((n * 11 / 10 + 2048))
+		for rep in $(seq 1 "$r"); do
+			fs_order=$(shuffle_words $((SEED + 300 + n + rep)) $FS_LIST)
+			for fs in $fs_order; do
+				log "scale $fs n=$n r$rep dirs=$dirs"
+				if mount_fs "$fs" "scale-n${n}-${fs}-r${rep}" "$inodes"; then
+					append_bench "$OUT/scale/results.csv" scale "$fs" "$rep" "n${n}-s${scale_size}-d${dirs}" 1800 -- \
+						-d "$MNT" -n "$n" -t 1 -s "$scale_size" --dirs "$dirs" \
+						--ops create,stat,open,read,rename,unlink,readdir
+				else
+					echo "mount failed scale $fs n=$n r$rep" >> "$OUT/errors.log"
+				fi
+				cleanup_fs
+			done
+		done
+	done
+}
+
+# ---------------------------------------------------------------- memory
+suite_memory() {
+	mkdir -p "$OUT/memory/cells"
+	local limits=${MEM_LIMITS:-"128M 256M 512M 1G 4G"}
+	local reps=${MEM_REPS:-2}
+	local t=${MEM_THREADS:-4}
+	local npt=${MEM_FILES_PER_THREAD:-12500}
+	local sz=${MEM_FILE_SIZE:-4096}
+	local dirs=${MEM_DIRS:-16}
+	local ops=${MEM_OPS:-"create,stat,open,read,rename,unlink"}
+	local list="$WORK/memory-order.txt"
+	: > "$list"
+	local rep lim fs
+	for rep in $(seq 1 "$reps"); do
+		for lim in $limits; do
+			for fs in $FS_LIST; do
+				echo "$rep|$lim|$fs" >> "$list"
+			done
+		done
+	done
+	python3 - "$SEED" "$list" > "$list.shuf" <<'PY'
+import random, sys
+seed, p = int(sys.argv[1]), sys.argv[2]
+lines = [l.strip() for l in open(p) if l.strip()]
+random.Random(seed).shuffle(lines)
+print("\n".join(lines))
+PY
+	printf 'fs,limit,rep,label,rc,exit,elapsed_s,user_s,sys_s,maxrss_kb,peak_kb,oom_kill\n' > "$OUT/memory/runs.csv"
+	while IFS='|' read -r rep lim fs; do
+		[ -n "${fs:-}" ] || continue
+		label="mem-${fs}-${lim}-r${rep}"
+		local rd="$OUT/memory/cells/$label"
+		mkdir -p "$rd"
+		log "memory $fs limit=$lim r$rep"
+		if ! mount_fs "$fs" "memory-$lim-$fs-r$rep"; then
+			echo "$fs,$lim,$rep,$label,mount_failed,,,,,,,," >> "$OUT/memory/runs.csv"
+			echo "mount failed memory $fs $lim r$rep" >> "$OUT/errors.log"
+			continue
+		fi
+		bash "$MEMRUN" "$lim" "$label" "$rd" -- \
+			"$BENCH" -d "$MNT" -n "$npt" -t "$t" -s "$sz" --dirs "$dirs" --ops "$ops" \
+			> "$rd/bench.csv" 2> "$rd/bench.err"
+		local rc=$?
+		append_bench_file "$OUT/memory/bench.csv" "$rd/bench.csv" \
+			"series,fs,limit,rep,label," "memory,$fs,$lim,$rep,$label" || true
+		if [ -f "$rd/$label.time" ]; then
+			python3 - "$rd/$label.time" "$fs" "$lim" "$rep" "$label" "$rc" >> "$OUT/memory/runs.csv" <<'PY'
+import sys
+p, fs, lim, rep, label, rc = sys.argv[1:]
+elapsed = user = sysx = rss = peak = oom = exitv = ""
+first = True
+for line in open(p, errors="replace"):
+    line = line.strip()
+    if not line:
+        continue
+    if first and "," in line:
+        parts = line.split(",")
+        if len(parts) >= 5:
+            elapsed, user, sysx, rss = parts[1], parts[2], parts[3], parts[4]
+        first = False
+        continue
+    if line.startswith("peak_kb="):
+        peak = line.split("=", 1)[1]
+    elif line.startswith("oom_kill="):
+        oom = line.split("=", 1)[1]
+    elif line.startswith("exit="):
+        exitv = line.split("=", 1)[1]
+print(f"{fs},{lim},{rep},{label},{rc},{exitv},{elapsed},{user},{sysx},{rss},{peak},{oom}")
+PY
+		else
+			echo "$fs,$lim,$rep,$label,$rc,,,,,,,," >> "$OUT/memory/runs.csv"
+		fi
+		cleanup_fs
+	done < "$list.shuf"
+}
+
+# ---------------------------------------------------------------- disk
+suite_disk() {
+	mkdir -p "$OUT/disk/raw"
+	local reps=${DISK_REPS:-$REPS}
+	printf 'fs,rep,pattern,n,size,logical_bytes,create_ms,unlink_ms,used_before,used_create,used_unlink,img_before,img_create,img_unlink,disk_dev_create,disk_read_create,disk_write_create,disk_dev_unlink,disk_read_unlink,disk_write_unlink\n' > "$OUT/disk/results.csv"
+	local patterns=("small64:50000:64:64" "small4k:20000:4096:64" "large64m:1:67108864:1")
+	local rep fs fs_order pat label n s dirs
+	for rep in $(seq 1 "$reps"); do
+		fs_order=$(shuffle_words $((SEED + 400 + rep)) $FS_LIST)
+		for fs in $fs_order; do
+			for p in "${patterns[@]}"; do
+				pat=${p%%:*}
+				IFS=: read -r _ n s dirs <<< "$p"
+				label="disk-${fs}-${pat}-r${rep}"
+				log "disk $fs $pat r$rep"
+				if ! mount_fs "$fs" "disk-${pat}-${fs}-r${rep}"; then
+					echo "mount failed disk $fs $pat r$rep" >> "$OUT/errors.log"
+					continue
+				fi
+				local used0 used1 used2 img0 img1 img2 snap0 snap1 snap2
+				used0=$(fs_used_bytes)
+				img0=$(image_alloc_bytes)
+				snap0="$OUT/disk/raw/${label}-before.diskstats"
+				snap1="$OUT/disk/raw/${label}-after-create.diskstats"
+				snap2="$OUT/disk/raw/${label}-after-unlink.diskstats"
+				cp /proc/diskstats "$snap0"
+				local t0 t1 t2
+				t0=$(now_ns)
+				if ! append_bench "$OUT/disk/bench.csv" disk "$fs" "$rep" "$pat-create" 1800 -- \
+					-d "$MNT" -n "$n" -t 1 -s "$s" --dirs "$dirs" --ops create; then
+					echo "disk create failed $fs $pat r$rep" >> "$OUT/errors.log"
+				fi
+				sync
+				t1=$(now_ns)
+				used1=$(fs_used_bytes)
+				img1=$(image_alloc_bytes)
+				cp /proc/diskstats "$snap1"
+				t2=$(now_ns)
+				if ! append_bench "$OUT/disk/bench.csv" disk "$fs" "$rep" "$pat-unlink" 1800 -- \
+					-d "$MNT" -n "$n" -t 1 -s "$s" --dirs "$dirs" --ops unlink; then
+					echo "disk unlink failed $fs $pat r$rep" >> "$OUT/errors.log"
+				fi
+				sync
+				local t3
+				t3=$(now_ns)
+				used2=$(fs_used_bytes)
+				img2=$(image_alloc_bytes)
+				cp /proc/diskstats "$snap2"
+				local devc rc wc devu ru wu
+				read -r devc rc wc <<< "$(diskstat_delta "$snap0" "$snap1")"
+				read -r devu ru wu <<< "$(diskstat_delta "$snap1" "$snap2")"
+				printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
+					"$fs" "$rep" "$pat" "$n" "$s" "$((n * s))" \
+					"$(to_ms "$t0" "$t1")" "$(to_ms "$t2" "$t3")" \
+					"$used0" "$used1" "$used2" "$img0" "$img1" "$img2" \
+					"$devc" "$rc" "$wc" "$devu" "$ru" "$wu" >> "$OUT/disk/results.csv"
+				cleanup_fs
+			done
+		done
+	done
+}
+
+# ---------------------------------------------------------------- workloads
+prepare_workloads() {
+	local workloads=${WORKLOADS:-"npm pnpm cargo"}
+	NPM_CACHE="$WORK/npm-cache"
+	PNPM_STORE="$WORK/pnpm-store"
+	CARGO_HOME_WARM="$WORK/cargo-home"
+	OSS_REF="$WORK/oss-ref.git"
+	TMPL="$WORK/template"
+	OSS_COMMIT=""
+	mkdir -p "$TMPL" "$NPM_CACHE" "$PNPM_STORE" "$CARGO_HOME_WARM"
+	if [[ " $workloads " == *" npm "* || " $workloads " == *" pnpm "* ]]; then
+		cat > "$TMPL/package.json" <<'JSON'
+{
+  "name": "ci-os-fs-body-probe",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "typescript": "^5.4.0",
+    "lodash": "^4.17.21",
+    "esbuild": "^0.25.0",
+    "express": "^4.19.2",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "eslint": "^9.0.0",
+    "prettier": "^3.2.5",
+    "vite": "^6.0.0",
+    "@types/node": "^22.0.0"
+  }
+}
+JSON
+	fi
+	if [[ " $workloads " == *" npm "* ]]; then
+		log "prepare npm cache and lockfile"
+		local warm="$WORK/npm-warm"
+		rm -rf "$warm"
+		mkdir -p "$warm"
+		cp "$TMPL/package.json" "$warm/package.json"
+		( cd "$warm" && CI=false npm install --ignore-scripts --no-audit --no-fund --cache "$NPM_CACHE" >/dev/null )
+		cp "$warm/package-lock.json" "$TMPL/package-lock.json"
+		( cd "$warm" && rm -rf node_modules && CI=false npm ci --offline --ignore-scripts --no-audit --no-fund --cache "$NPM_CACHE" >/dev/null )
+		rm -rf "$warm"
+	fi
+	if [[ " $workloads " == *" pnpm "* ]]; then
+		log "prepare pnpm store and lockfile"
+		local warm="$WORK/pnpm-warm"
+		rm -rf "$warm"
+		mkdir -p "$warm"
+		cp "$TMPL/package.json" "$warm/package.json"
+		( cd "$warm" && CI=false pnpm install --ignore-scripts --store-dir "$PNPM_STORE" --reporter=append-only >/dev/null )
+		cp "$warm/pnpm-lock.yaml" "$TMPL/pnpm-lock.yaml"
+		( cd "$warm" && rm -rf node_modules && CI=false pnpm install --offline --ignore-scripts --store-dir "$PNPM_STORE" --frozen-lockfile --reporter=append-only >/dev/null )
+		rm -rf "$warm"
+	fi
+	if [[ " $workloads " == *" cargo "* ]]; then
+		log "prepare cargo registry and pinned repo"
+		if [ ! -d "$OSS_REF" ]; then
+			git clone -q --bare "${OSS_REPO:-https://github.com/BurntSushi/ripgrep}" "$OSS_REF" || return 1
+		fi
+		OSS_COMMIT=$(git -C "$OSS_REF" rev-parse --verify -q 'HEAD^{commit}') || return 1
+		git -C "$OSS_REF" update-ref refs/heads/pinned "$OSS_COMMIT" || return 1
+		local warm="$WORK/cargo-warm"
+		rm -rf "$warm"
+		git clone -q --depth 1 --branch pinned "file://$OSS_REF" "$warm" || return 1
+		( cd "$warm" && CARGO_HOME="$CARGO_HOME_WARM" cargo fetch >/dev/null &&
+			CARGO_HOME="$CARGO_HOME_WARM" CARGO_NET_OFFLINE=true cargo build --quiet >/dev/null &&
+			CARGO_HOME="$CARGO_HOME_WARM" CARGO_NET_OFFLINE=true cargo test --quiet --no-run >/dev/null ) || return 1
+		rm -rf "$warm"
+	fi
+	export NPM_CACHE PNPM_STORE CARGO_HOME_WARM OSS_REF OSS_COMMIT TMPL
+	echo "$OSS_COMMIT" > "$OUT/workloads/oss-commit.txt" 2>/dev/null || true
+}
+
+workload_cell_exec() { # fs workload rep rd
+	local fs=$1 wk=$2 rep=$3 rd=$4
+	mkdir -p "$rd"
+	local steps="$rd/steps.csv"
+	printf 'fs,workload,rep,step,rc,elapsed_ms,elapsed_s,user_s,sys_s,maxrss_kb,fs_in_blocks,fs_out_blocks\n' > "$steps"
+	local timefile="$rd/step.time"
+	time_step() { # name cmd...
+		local name=$1 rc t0 t1
+		shift
+		t0=$(now_ns)
+		/usr/bin/time -f '%e,%U,%S,%M,%I,%O' -o "$timefile" "$@"
+		rc=$?
+		t1=$(now_ns)
+		local e u s rss ib ob
+		IFS=, read -r e u s rss ib ob <<< "$(tail -1 "$timefile")"
+		printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
+			"$fs" "$wk" "$rep" "$name" "$rc" "$(to_ms "$t0" "$t1")" \
+			"${e:-0}" "${u:-0}" "${s:-0}" "${rss:-0}" "${ib:-0}" "${ob:-0}" >> "$steps"
+		return $rc
+	}
+	local ws="$MNT/ws"
+	mkdir -p "$ws"
+	local trc=0
+	case "$wk" in
+	npm)
+		cd "$ws" || return 1
+		time_step npm-ci env CI=false npm ci --offline --ignore-scripts --no-audit --no-fund --cache "$NPM_CACHE" > "$rd/npm.log" 2>&1
+		trc=$?
+		[ "$trc" -eq 0 ] || return "$trc"
+		;;
+	pnpm)
+		cd "$ws" || return 1
+		time_step pnpm-install env CI=false pnpm install --offline --ignore-scripts --store-dir "$PNPM_STORE" --frozen-lockfile --reporter=append-only > "$rd/pnpm.log" 2>&1
+		trc=$?
+		[ "$trc" -eq 0 ] || return "$trc"
+		;;
+	cargo)
+		local repo="$ws/oss"
+		export CARGO_HOME="$CARGO_HOME_WARM" CARGO_NET_OFFLINE=true CARGO_TERM_COLOR=never
+		time_step oss-clone git clone -q --depth 1 --branch pinned "file://$OSS_REF" "$repo" > "$rd/cargo.log" 2>&1 || return 1
+		time_step oss-status bash -c "cd '$repo' && git status --porcelain >/dev/null" >> "$rd/cargo.log" 2>&1 || return 1
+		time_step oss-checkout bash -c "cd '$repo' && git checkout -q -- ." >> "$rd/cargo.log" 2>&1 || return 1
+		time_step oss-clean-build bash -c "cd '$repo' && cargo build --quiet" >> "$rd/cargo.log" 2>&1 || return 1
+		local f
+		f=$(cd "$repo" && find crates -name '*.rs' | LC_ALL=C sort | head -1)
+		[ -n "$f" ] || return 4
+		printf '\n// fs-body incremental marker\n' >> "$repo/$f" || return 4
+		time_step oss-incremental-build bash -c "cd '$repo' && cargo build --quiet" >> "$rd/cargo.log" 2>&1 || return 1
+		time_step oss-test bash -c "cd '$repo' && cargo test --quiet --no-run" >> "$rd/cargo.log" 2>&1 || return 1
+		;;
+	*)
+		return 2
+		;;
+	esac
+	return 0
+}
+
+suite_workloads() {
+	mkdir -p "$OUT/workloads/cells"
+	local workloads=${WORKLOADS:-"npm pnpm cargo"}
+	local reps=${WORKLOAD_REPS:-3}
+	prepare_workloads || { echo "workload prep failed" >> "$OUT/errors.log"; return 1; }
+	export NPM_CACHE PNPM_STORE CARGO_HOME_WARM OSS_REF OSS_COMMIT TMPL WORKLOADS
+	local list="$WORK/workload-order.txt"
+	: > "$list"
+	local rep wk fs
+	for rep in $(seq 1 "$reps"); do
+		for wk in $workloads; do
+			for fs in $FS_LIST; do echo "$rep|$wk|$fs" >> "$list"; done
+		done
+	done
+	python3 - "$SEED" "$list" > "$list.shuf" <<'PY'
+import random, sys
+seed, p = int(sys.argv[1]), sys.argv[2]
+lines = [l.strip() for l in open(p) if l.strip()]
+random.Random(seed).shuffle(lines)
+print("\n".join(lines))
+PY
+	printf 'fs,workload,rep,label,rc,exit,elapsed_s,user_s,sys_s,maxrss_kb,peak_kb,oom_kill\n' > "$OUT/workloads/cells.csv"
+	while IFS='|' read -r rep wk fs; do
+		[ -n "${fs:-}" ] || continue
+		local label="wl-${wk}-${fs}-r${rep}"
+		local rd="$OUT/workloads/cells/$label"
+		mkdir -p "$rd"
+		log "workload $wk $fs r$rep"
+		if ! mount_fs "$fs" "workload-${wk}-${fs}-r${rep}"; then
+			echo "$fs,$wk,$rep,$label,mount_failed,,,,,,,," >> "$OUT/workloads/cells.csv"
+			continue
+		fi
+		mkdir -p "$MNT/ws"
+		export WORK MNT KO BENCH MEMRUN FS_LIST
+		case "$wk" in
+		npm)
+			cp "$TMPL/package.json" "$TMPL/package-lock.json" "$MNT/ws/" || true ;;
+		pnpm)
+			cp "$TMPL/package.json" "$TMPL/pnpm-lock.yaml" "$MNT/ws/" || true ;;
+		esac
+		bash "$MEMRUN" "${WORKLOAD_MEM_LIMIT:-8G}" "$label" "$rd" -- \
+			bash "$SELF" --workload-cell "$fs" "$wk" "$rep" "$rd" \
+			> "$rd/stdout.log" 2> "$rd/stderr.log"
+		local rc=$?
+		if [ -f "$rd/$label.time" ]; then
+			python3 - "$rd/$label.time" "$fs" "$wk" "$rep" "$label" "$rc" >> "$OUT/workloads/cells.csv" <<'PY'
+import sys
+p, fs, wk, rep, label, rc = sys.argv[1:]
+elapsed = user = sysx = rss = peak = oom = exitv = ""
+first = True
+for line in open(p, errors="replace"):
+    line = line.strip()
+    if not line:
+        continue
+    if first and "," in line:
+        parts = line.split(",")
+        if len(parts) >= 5:
+            elapsed, user, sysx, rss = parts[1], parts[2], parts[3], parts[4]
+        first = False
+        continue
+    if line.startswith("peak_kb="):
+        peak = line.split("=", 1)[1]
+    elif line.startswith("oom_kill="):
+        oom = line.split("=", 1)[1]
+    elif line.startswith("exit="):
+        exitv = line.split("=", 1)[1]
+print(f"{fs},{wk},{rep},{label},{rc},{exitv},{elapsed},{user},{sysx},{rss},{peak},{oom}")
+PY
+		else
+			echo "$fs,$wk,$rep,$label,$rc,,,,,,,," >> "$OUT/workloads/cells.csv"
+		fi
+		cleanup_fs
+	done < "$list.shuf"
+}
+
+# ---------------------------------------------------------------- main
+if [ "${1:-}" = "--workload-cell" ]; then
+	shift
+	workload_cell_exec "$@"
+	exit $?
+fi
+
+if [ -z "$SUITE" ]; then
+	echo "usage: $0 <micro|read|perf|scale|memory|disk|workloads> [outdir]" >&2
+	exit 2
+fi
+[ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
+[ -x "$BENCH" ] || { echo "missing benchmark: $BENCH" >&2; exit 2; }
+OUT="${OUT_ARG:-$HERE/fs-body-${SUITE}-results}"
+mkdir -p "$OUT" || exit 2
+OUT=$(cd "$OUT" && pwd)
+mkdir -p "$WORK" "$MNT" || exit 2
+WORK=$(cd "$WORK" && pwd)
+MNT="$WORK/mnt"
+: > "$OUT/errors.log"
+dmesg -c > /dev/null 2>&1 || true
+
+{
+	echo "date=$(date -u)"
+	echo "suite=$SUITE"
+	echo "fs_list=$FS_LIST"
+	echo "seed=$SEED reps=$REPS"
+	uname -a
+	nproc
+	lscpu | sed -n '1,30p'
+	free -h 2>/dev/null || true
+	df -h /tmp / 2>/dev/null || true
+	findmnt -no SOURCE,FSTYPE,OPTIONS -T / 2>&1 || true
+	findmnt -no SOURCE,FSTYPE,OPTIONS -T /tmp 2>&1 || true
+	cat /proc/sys/kernel/perf_event_paranoid 2>/dev/null || true
+} > "$OUT/meta.txt"
+
+trap 'cleanup_fs; dmesg > "$OUT/dmesg.txt" 2>/dev/null || true' EXIT
+
+case "$SUITE" in
+micro) suite_micro ;;
+read) suite_read ;;
+perf) suite_perf ;;
+scale) suite_scale ;;
+memory) suite_memory ;;
+disk) suite_disk ;;
+workloads) suite_workloads ;;
+*) echo "unknown suite: $SUITE" >&2; exit 2 ;;
+esac
+
+cleanup_fs
+dmesg > "$OUT/dmesg.txt" 2>/dev/null || true
+echo "done $(date -u)" > "$OUT/done.txt"
+echo "suite $SUITE complete: $OUT"
