@@ -512,6 +512,120 @@ def summarize_pnpmprobe(root, out):
                    "time_s_median", "usec_per_call_median", "pct_median"])
 
 
+def summarize_arm64_pmu(root, out):
+    pmu = os.path.join(root, "arm64-pmu")
+    probe = os.path.join(pmu, "probe.txt")
+    if os.path.exists(probe):
+        with open(probe, errors="replace") as f, open(
+            os.path.join(out, "pmu-arm64-probe.txt"), "w"
+        ) as o:
+            o.write(f.read())
+    eng = os.path.join(pmu, "engine")
+    if not os.path.isdir(eng):
+        return
+
+    def read_perf(path):
+        vals = {}
+        unsupported = set()
+        if not os.path.exists(path):
+            return vals, unsupported
+        for line in open(path, errors="replace"):
+            if not line.strip() or line.startswith("#"):
+                continue
+            toks = [t.strip() for t in line.split(",")]
+            if len(toks) < 3:
+                continue
+            if toks[0] == "<not supported>":
+                unsupported.add(toks[2])
+                continue
+            v = num(toks[0])
+            if v is not None:
+                vals[toks[2]] = v
+        return vals, unsupported
+
+    def read_out(path):
+        if not os.path.exists(path):
+            return {}
+        line = open(path, errors="replace").read().strip().splitlines()[-1]
+        res = {}
+        for part in line.split(","):
+            if "=" in part:
+                k, v = part.split("=", 1)
+                res[k] = v
+        return res
+
+    fields = [
+        "cycles", "instructions", "cache-references", "cache-misses",
+        "L1-dcache-loads", "L1-dcache-load-misses",
+        "branch-instructions", "branch-misses",
+    ]
+    res = []
+    unsupported_all = set()
+    for fname in sorted(os.listdir(eng)):
+        if not fname.startswith("perf-") or not fname.endswith(".csv"):
+            continue
+        stem = fname[len("perf-"):-len(".csv")]
+        if "-n" not in stem:
+            continue
+        op, nstr = stem.rsplit("-n", 1)
+        if not nstr.isdigit():
+            continue
+        n = int(nstr)
+        outinfo = read_out(os.path.join(eng, f"out-{op}-n{n}.txt"))
+        vals, uns = read_perf(os.path.join(eng, fname))
+        unsupported_all |= uns
+        # Subtract the build phase counted in the same process for op runs.
+        bvals, buns = ({}, set())
+        if op != "build":
+            bvals, buns = read_perf(os.path.join(eng, f"perf-build-n{n}.csv"))
+            unsupported_all |= buns
+        try:
+            ops = float(outinfo.get("ops", n))
+            ns_total = float(outinfo.get("ns", 0))
+        except ValueError:
+            continue
+        if ops <= 0:
+            continue
+        row = {
+            "n": n,
+            "dirs": int(outinfo.get("dirs", 0) or 0),
+            "op": op,
+            "ops": int(ops),
+            "ns_per_op": round(ns_total / ops, 3),
+        }
+        for ev in fields:
+            if ev not in vals:
+                continue
+            v = vals[ev]
+            if op != "build" and ev in bvals:
+                v -= bvals[ev]
+            row[ev.replace("-", "_") + "_per_op"] = round(v / ops, 3)
+        l1loads = row.get("L1_dcache_loads_per_op")
+        l1miss = row.get("L1_dcache_load_misses_per_op")
+        if l1loads:
+            row["l1_load_miss_pct"] = round(100.0 * l1miss / l1loads, 2)
+        br = row.get("branch_instructions_per_op")
+        brmiss = row.get("branch_misses_per_op")
+        if br:
+            row["branch_miss_pct"] = round(100.0 * brmiss / br, 2)
+        res.append(row)
+    cols = [
+        "n", "dirs", "op", "ops", "ns_per_op", "cycles_per_op",
+        "instructions_per_op", "cache_references_per_op",
+        "cache_misses_per_op", "L1_dcache_loads_per_op",
+        "L1_dcache_load_misses_per_op", "branch_instructions_per_op",
+        "branch_misses_per_op", "l1_load_miss_pct", "branch_miss_pct",
+    ]
+    res.sort(key=lambda r: (r["n"], ("build", "lookup", "readdir",
+                                      "readdir_nodes").index(r["op"])
+                            if r["op"] in ("build", "lookup", "readdir",
+                                           "readdir_nodes") else 99))
+    write_csv(os.path.join(out, "pmu-arm64-engine.csv"), res, cols)
+    with open(os.path.join(out, "pmu-arm64-unsupported.txt"), "w") as o:
+        for ev in sorted(unsupported_all):
+            o.write(ev + "\n")
+
+
 def main():
     if len(sys.argv) != 3:
         sys.exit("usage: fs_body_summary.py <artifact-root> <outdir>")
@@ -535,6 +649,8 @@ def main():
         summarize_workloads(root, out)
     if os.path.isdir(os.path.join(root, "pnpmprobe")):
         summarize_pnpmprobe(root, out)
+    if os.path.isdir(os.path.join(root, "arm64-pmu")):
+        summarize_arm64_pmu(root, out)
     print(f"wrote summaries to {out}")
 
 
