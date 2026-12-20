@@ -11,6 +11,8 @@ ECO=${1:?ecosystem}
 OUT=${2:?outdir}
 WORK=${WORK:-/tmp/cache-access-$ECO}
 mkdir -p "$OUT" "$WORK"
+OUT=$(cd "$OUT" && pwd)
+WORK=$(cd "$WORK" && pwd)
 
 now() { date +%s%N; }
 
