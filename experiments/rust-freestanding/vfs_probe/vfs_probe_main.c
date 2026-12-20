@@ -1297,6 +1297,7 @@ static int rustfs_writepages(struct address_space *mapping,
 			     struct writeback_control *wbc)
 {
 	struct inode *inode = mapping->host;
+	struct rustfs_mount *m = inode->i_sb->s_fs_info;
 	u32 ctx = rustfs_ctx(inode->i_sb);
 	u32 h = rustfs_handle(inode);
 	struct folio *folio = NULL;
