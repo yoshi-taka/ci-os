@@ -97,14 +97,30 @@ fn main() {
             std::hint::black_box(sum);
             ("lookup", ops as u64, dt)
         }
-        "readdir" => {
+        "readdir" | "readdir_nodes" => {
             let reps = reps_arg.max(1);
+            let with_node = mode == "readdir_nodes";
             let mut count = 0u64;
             let mut sum = 0u64;
             let t = Instant::now();
             for _ in 0..reps {
                 for &dir in &dir_inos {
-                    ns.readdir_ranges(dir, |_slot, _ino, _kind, range| {
+                    ns.readdir_ranges(dir, |_slot, ino, kind, range| {
+                        if with_node {
+                            if let Some(st) = ns.stat(ino) {
+                                sum += match st.kind {
+                                    Kind::Dir => 1,
+                                    Kind::File => 2,
+                                    Kind::Symlink => 3,
+                                };
+                            }
+                        } else {
+                            sum += match kind {
+                                Kind::Dir => 1,
+                                Kind::File => 2,
+                                Kind::Symlink => 3,
+                            };
+                        }
                         if let Some(s) = ns.name_slice(range) {
                             sum += s.len() as u64;
                         } else {

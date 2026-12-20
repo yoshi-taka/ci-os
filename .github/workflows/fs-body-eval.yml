@@ -388,6 +388,10 @@ jobs:
               -o "arm64-pmu/engine/perf-readdir-n${n}.csv" -- \
               "$BIN" readdir "$n" "$dirs" 0 "$reps" \
               > "arm64-pmu/engine/out-readdir-n${n}.txt" 2>&1
+            sudo perf stat -x, -e "$EVENTS" \
+              -o "arm64-pmu/engine/perf-readdir_nodes-n${n}.csv" -- \
+              "$BIN" readdir_nodes "$n" "$dirs" 0 "$reps" \
+              > "arm64-pmu/engine/out-readdir_nodes-n${n}.txt" 2>&1
           done
           cat arm64-pmu/engine/out-*.txt
       - uses: actions/upload-artifact@v4
