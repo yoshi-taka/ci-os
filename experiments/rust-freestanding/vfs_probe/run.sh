@@ -446,6 +446,67 @@ if compgen -G "$CKBACK.priv.*" > /dev/null; then
 fi
 echo 0 > "$LP/rustfs_defer_release"
 echo 0 > "$LP/rustfs_release_delay_ms"
+
+stamp "== lifecycle: repeated allocate/clear =="
+CYCLES=${LIFE_CYCLES:-100}
+CSV=/tmp/rustfs-life.csv
+: > "$CSV"
+echo 1 > "$LP/rustfs_defer_release"
+maxpending=0
+maxpriv=0
+fails=0
+for i in $(seq 1 "$CYCLES"); do
+	d=$CMNT/r$((i % 8))
+	mkdir -p "$d"
+	t0=$(date +%s%N)
+	if ! mount -t rustfs "$CKBACK" "$d" 2> /dev/null; then
+		fails=$((fails + 1))
+		continue
+	fi
+	t1=$(date +%s%N)
+	umount "$d" || fail "lifecycle repeat clear"
+	t2=$(date +%s%N)
+	echo "$(( (t1 - t0) / 1000 )),$(( (t2 - t1) / 1000 ))" >> "$CSV"
+	p=$(cat "$LP/rustfs_release_pending")
+	[ "$p" -gt "$maxpending" ] && maxpending=$p
+	s=$(stat -c %s "$CKBACK".priv.* 2> /dev/null | awk '{s += $1} END {print s + 0}')
+	[ "$s" -gt "$maxpriv" ] && maxpriv=$s
+done
+for _ in $(seq 1 600); do
+	[ "$(cat "$LP/rustfs_release_pending")" = 0 ] && break
+	sleep 0.05
+done
+[ "$(cat "$LP/rustfs_release_pending")" = 0 ] || fail "lifecycle repeat release stuck"
+cut -d, -f1 "$CSV" > /tmp/alloc.us
+cut -d, -f2 "$CSV" > /tmp/clear.us
+pct() { sort -n "$1" | awk -v p="$2" '{v[NR] = $1} END { i = int((NR * p + 99) / 100); if (i < 1) i = 1; if (i > NR) i = NR; print v[i] }'; }
+echo "lifecycle repeat cycles=$CYCLES fails=$fails alloc_p50=$(pct /tmp/alloc.us 50)us alloc_p95=$(pct /tmp/alloc.us 95)us alloc_p99=$(pct /tmp/alloc.us 99)us clear_p50=$(pct /tmp/clear.us 50)us clear_p95=$(pct /tmp/clear.us 95)us clear_p99=$(pct /tmp/clear.us 99)us max_pending=$maxpending max_priv_bytes=$maxpriv"
+per_sec=$(( 1000000 / ($(pct /tmp/alloc.us 50) + $(pct /tmp/clear.us 50) + 1) ))
+echo "lifecycle sustainable workspaces/sec ~ $per_sec"
+
+# Allocate faster than Release: deferred slots are bounded by the ctx table,
+# so the excess shows up as mount failures, not unbounded memory.
+stamp "== lifecycle: backlog beyond release capacity =="
+echo 50 > "$LP/rustfs_release_delay_ms"
+backfails=0
+for i in $(seq 1 200); do
+	d=$CMNT/b$((i % 8))
+	mkdir -p "$d"
+	if ! mount -t rustfs "$CKBACK" "$d" 2> /dev/null; then
+		backfails=$((backfails + 1))
+		continue
+	fi
+	umount "$d" || fail "lifecycle backlog clear"
+done
+bp=$(cat "$LP/rustfs_release_pending")
+echo "lifecycle backlog mounts=200 fails=$backfails pending=$bp"
+echo 0 > "$LP/rustfs_release_delay_ms"
+for _ in $(seq 1 600); do
+	[ "$(cat "$LP/rustfs_release_pending")" = 0 ] && break
+	sleep 0.05
+done
+[ "$(cat "$LP/rustfs_release_pending")" = 0 ] || fail "lifecycle backlog stuck"
+echo 0 > "$LP/rustfs_defer_release"
 rmmod rustfs_probe || fail "checkpoint rmmod"
 rm -f "$CIMG" "$CKBACK"
 

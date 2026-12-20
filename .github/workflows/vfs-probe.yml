@@ -7,6 +7,9 @@ on:
       clones:
         description: "simultaneous clone mounts in the isolation test"
         default: "4"
+      life_cycles:
+        description: "allocate/clear repetitions"
+        default: "100"
 
 permissions:
   contents: read
@@ -33,6 +36,7 @@ jobs:
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" \
             CLONES="${{ github.event.inputs.clones || '4' }}" \
+            LIFE_CYCLES="${{ github.event.inputs.life_cycles || 100 }}" \
             timeout -k 10 300 bash experiments/rust-freestanding/vfs_probe/run.sh "vfs-probe-x86_64"
           sudo chown -R "$(id -u):$(id -g)" "vfs-probe-x86_64"
 
