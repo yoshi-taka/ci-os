@@ -351,3 +351,27 @@ backend/Workloads/pnpm run `50650710083`、layout model `50650294287`。
 - **残課題**: direct の batching または backing page 直接 mapping、packed
   record の engine 実装と検証、物理 block device 評価、slow host での
   range fsync 再測定、arm64 L2/LLC/dTLB。
+
+### 追加ラウンド 5: packed metadata 実装・mmap 単一 owner 候補・multi4 実 CI 比較・最終同一 runner 評価（`ee64a38`）
+
+実装 `4357b70`（packed）、`d5a37d3`/`176ea68`（mmap 候補・fsync テスト）、
+`a581c03`/`f82c492`（比較基盤・final job）。vfs-probe `50656582846` 成功、
+engine/arm64 PMU `50656755732`、backend/workloads `50656758090`、pnpm A/B
+fast host `50656801240`/slow host `50657020588`、final `50661333066` 成功。
+詳細は `research/fs-body.md` §17、結果は `results/fs-body/`。
+
+| 領域 | 実測・変更 | 状態 |
+|---|---|---|
+| packed metadata（R1/R3/R4/M4） | 4 B slot + 6 B ヘッダ + 名前の可変長 record。record arena は 8 B 刻み固定クラス（8..264 B、33 クラス）の free list で O(1)、分割・合体・サイドテーブルなし。必須操作・長短名・rename-over・再帰・allocation failure・churn/再利用・fragmentation をテスト（miri 10/10 8.45 s、通常 10/10、alloc_fail 2/2）。実 engine 200k: 総メモリ npm 18.37→14.79 MB、pnpm 18.42→14.83、cargo 20.88→17.15（-18〜20%）。lookup は npm/pnpm/cargo x86 154/163/204→193/253/241 ns（+18〜55%）、readdir +27〜33%、build +7〜15%、unlink +15〜20%。rename 8.4–17.7 µs→0.26–0.38 µs、churn 85–86 µs→0.19–0.20 µs（reuses 99,995/100k、arena 増加 4 KB vs fixed +2.5 MB）。arm64 PMU: lookup L1D miss 6.5–6.8%→4.9–5.2% だが instructions +28〜31%、cycles +36〜55% | **実装・評価完了**。既定は fixed16 のまま、adaptive は保留。次は packed lookup 最適化か fixed 長名 arena の固定クラス化 |
+| mmap 単一 owner 候補（R3/R4/M4/M5） | ① `mmap_direct=1`（4 KiB 以上の大ファイルだけ page-align、read-only は backing page を直接 PTE map、小ファイルは 8 B 密配置、writable は folio fallback）: peak read 140.7→**76.1 MB**、cold 2,238→**1,470 ns/page**（-34%）、warm 251→1,450（fault-around なしで 5.8×遅い）、write は 137.8 MB のまま。② batched direct（32 KiB×8 page window、dense 維持）: peak 70.4/75.5 MB、cold 49.9→22.3 µs/page、msync 34.4→14.2 µs/page だが regular read 22.1 µs/page・write 73.7 µs/file・100k create 145 µs で不採用。③ `memvfs`（VFS page cache のみ、ram_aops+generic IO）: peak 73.3/75.0 MB、cold 256 ns、msync 28 ns、create 8.6 µs/read 1.08/write 1.36 µs、非 writeback bdi 必須 | **③ memvfs は memory backend の最小単一 owner 候補（評価用、inode eviction で消える）**。①は read-only 部分実証、fault-around/writable direct/COW・truncate が未実装。②は棄却 |
+| backend single vs multi4（R4/M1/M4/M5/M6） | T16 diff_inode_write 10,459→**6,053 ns**（1.73×）、same_file_write/read は同等、100k create 10,952→13,113 ns（+20%）、100k read/write/unlink は同等、peak 137.8 MB 同等、8 MiB mmap disk write 11.06→11.77 MB（+6%）。実 CI 2 reps: npm 0.90→0.88（-2%）、pnpm 0.14→0.12（-14%）、cargo 14.05→13.59（-3%）、cargo peak 1.275→1.302 GB。single の 100k create が速く、実 CI 利得は小さい | **multi4 は最小 shard の有力候補のまま、既定は single を保留**（追加反復が必要） |
+| fsync range slow runner 再測定・検証（R4/R6/M4） | AMD EPYC 9V45 slow host（10/10）: old `f24fded` **0.425 s**（0.39–0.76）vs new **0.10 s**、multi4 0.09、ext4 0.13、tmpfs 0.08、mem 0.07。fast host（Xeon 6975P）: old 0.11 / new 0.09 / multi4 0.08 / ext4 0.09 / tmpfs 0.07 / mem 0.07。counters（locks/extents/backing/copy）全 cfg 同一。vfs-probe `50656582846`: 同一ファイル fsync、80 extent 混在ファイルの fsync 後 readback、COW clone 部分上書き fsync、read-only mmap 中 write+fsync 後の再 read、writable mmap/msync、全 backend smoke 成功 | **slow runner で range fsync の効果確認・fsync 検証完了** |
+| final 同一 runner 評価（R1/R3/R4/R6/M4/M5/M6/M7） | `50661333066`（AMD EPYC 9V74、4 vCPU、15 GiB、old `f24fded` vs latest `ee64a38` vs ext4/tmpfs、エラー 0）: 4 KiB micro は create 9.37→**9.12 µs**、rename 4.60→**4.48**、unlink 3.63→**3.58**、readdir 20.5→**18.2 µs**、read 1.37→1.40、write 1.91→**1.85**、stat 1.76→1.81、ext4 は create 20.6/rename22.4/unlink13.3/readdir50.1 µs。100k create 7.52→7.47 µs、readdir 42.5→39.0 µs/dir（ext4 108.6）。memory 4G peak 270.7→**268.5 MB**（ext4 302、tmpfs 253）、128–512M の tight 完走は old より遅い 1 rep 値。disk は small64 alloc 1.001×/writes1.048×、small4k 1.000×/1.002×、large64m 1.000×/1.002× で old/new 同等（ext4 small64 alloc 64×）。workloads: pnpm old 0.56→**0.15 s**（ext4 0.18、tmpfs 0.11）、npm 1.14→1.21、cargo 15.79→16.32、cargo peak 1.285 GB（tmpfs 0.907）。mmap msync 34.1→30.7 µs/page、cold/warm は同程度。Core Engine 単体 x86 再測でも packed の memory/churn/rename 優位と lookup コストを再現 | **最終結果を記録**。pnpm は range fsync で明確改善、4 KiB は同等〜改善、npm/cargo・tight memory の数 % 差は 1–2 reps のため追加確認対象 |
+
+- **削除・不採用**: `cache=evict`、`backend=direct`（batched 後も遅い）、
+  `mmap_direct` は既定化せずオプション実験、`memvfs` は評価用プロトタイプ。
+  追加の複雑な圧縮管理機構は入れず、packed record arena は固定クラスのみ。
+- **残課題**: packed lookup の実装オーバーヘッド削減と adaptive 判断、
+  `NameArena` 固定クラス化の比較、mmap_direct の writable/COW/truncate/
+  fault-around、memvfs のデータ寿命、multi4 の実 CI 反復、物理 block device
+  評価、arm64 L2/LLC/dTLB（L1D のみ）、tight-memory の複数反復評価。
