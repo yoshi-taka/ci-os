@@ -1,0 +1,63 @@
+name: cache-access
+
+# Phase 1: measure what a build actually reads from real package caches
+# (Cargo, pnpm, Go): accessed files/bytes, first-access order, unused share and
+# cross-job content overlap. The parser is experiments/bench/cache_access.py.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cargo:
+    name: cargo
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq strace
+      - name: measure
+        run: bash experiments/bench/cache_access.sh cargo cache-access-cargo
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cache-access-cargo
+          path: cache-access-cargo/
+
+  pnpm:
+    name: pnpm
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq strace
+          sudo npm install -g pnpm
+      - name: measure
+        run: bash experiments/bench/cache_access.sh pnpm cache-access-pnpm
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cache-access-pnpm
+          path: cache-access-pnpm/
+
+  go:
+    name: go
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq strace
+      - name: measure
+        run: bash experiments/bench/cache_access.sh go cache-access-go
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cache-access-go
+          path: cache-access-go/
