@@ -155,6 +155,35 @@ impl State {
         })
     }
 
+    fn fetch_comp(&self, range: &str, c_len: u64, c_off: u64) -> Result<Vec<u8>, &'static str> {
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            let r = self.agent.get(&self.url).set("Range", range).call();
+            match r {
+                Ok(r) => {
+                    if r.status() != 206 && c_off != 0 && r.status() != 200 {
+                        return Err("status");
+                    }
+                    let mut comp = Vec::new();
+                    if r.into_reader()
+                        .take(c_len + 1)
+                        .read_to_end(&mut comp)
+                        .is_err()
+                        || comp.len() as u64 != c_len
+                    {
+                        return Err("short");
+                    }
+                    return Ok(comp);
+                }
+                Err(_) if attempt < 3 => {
+                    std::thread::sleep(Duration::from_millis(200 * attempt));
+                }
+                Err(_) => return Err("http"),
+            }
+        }
+    }
+
     fn fetch(&mut self, c: usize) -> Result<(), ()> {
         let (u_len, c_off, c_len, hash) = {
             let ch = &self.chunks[c];
@@ -162,26 +191,13 @@ impl State {
         };
         let t0 = Instant::now();
         let range = format!("bytes={}-{}", c_off, c_off + c_len - 1);
-        let resp = self.agent.get(&self.url).set("Range", &range).call();
-        let mut comp = Vec::new();
-        match resp {
-            Ok(r) => {
-                if r.status() != 206 && c_off != 0 {
-                    self.fail(c, "status", t0);
-                    return Err(());
-                }
-                if r.into_reader().take(c_len + 1).read_to_end(&mut comp).is_err()
-                    || comp.len() as u64 != c_len
-                {
-                    self.fail(c, "short", t0);
-                    return Err(());
-                }
-            }
-            Err(_) => {
-                self.fail(c, "http", t0);
+        let comp = match self.fetch_comp(&range, c_len, c_off) {
+            Ok(comp) => comp,
+            Err(why) => {
+                self.fail(c, why, t0);
                 return Err(());
             }
-        }
+        };
         let mut dec = match ruzstd::StreamingDecoder::new(comp.as_slice()) {
             Ok(d) => d,
             Err(_) => {
