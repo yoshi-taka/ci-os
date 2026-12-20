@@ -81,7 +81,7 @@ Lazy Restore は独立した実験機能として扱い、FS 本体の完成条�
 | R2 | base/private backing file、file page cache、direct data path | **達成** | データは backing file 上。private は mount ごと |
 | R3 | 48 B node、密な inode 番号、共有 checkpoint image、`Ctx` 5,992 B、chunk 単位 COW | **一部** | metadata 主体では ext4/OverlayFS より低い（512 MiB, W=16 で 222 vs 285/524 MiB）。build 主体では OverlayFS より高い（W=4 で 3.5 vs 2.3 GiB）。1M image 164 MiB は cgroup 外 |
 | R4 | per-ctx lock、4 KiB data path、SIMD なし | **一部** | lock 待ちは 8.86 s → 0.19 s（OSS W=4）。CPU 時間・メモリ帯域の専用測定は未実施 |
-| R5 | Workspace lifecycle（Allocate/Restore/Clone/Clear/Release）、private backing、Clear と Release の分離 | **達成（機構）／測定は一部** | mount 3 ms、Clear 2 ms（in-kernel 3 µs）、Release 合計 100 µs（2 回）。64 workspace を 1 GiB で完走。0/10k/100k/1M の sweep は未完 |
+| R5 | Workspace lifecycle（Allocate/Restore/Clone/Clear/Release）、private backing、Clear と Release の分離 | **達成（機構）／測定は一部** | mount 3 ms、Clear 2 ms（in-kernel 3 µs）、Release 合計 100 µs。100 回反復で alloc p50 2.0 ms / clear p50 2.1 ms、約 245 workspace/s、max_pending 0。Release を 50 ms 遅らせて 200 回 mount すると 127 回失敗し pending は 64（ctx 上限）で止まり、その後回収された。64 workspace を 1 GiB で完走。0/10k/100k/1M の sweep は未完 |
 | R6 | VFS: read/write、mmap、truncate、rename、unlink、hardlink、symlink、mode、readdir | **一部** | ripgrep の `cargo build` が RustFS 上で完走。git/pnpm/go を含む実 CI ツール列の通し確認は未完了 |
 | R7 | mount ごとの namespace/data、base の read-only、COW 失敗時の旧データ保持、per-ctx lock | **達成** | 64 同時 mount で隔離・hash 不変・部分上書き・COW 失敗を確認 |
 
