@@ -163,7 +163,10 @@ function verify_attestation(p, bundlePath) {
   const env = { ...process.env };
   if (githubToken) env.GH_TOKEN = githubToken;
   env.GH_NO_UPDATE_NOTIFIER = "1";
+  env.GH_NO_EXTENSION_UPDATE_NOTIFIER = "1";
   env.GH_PROMPT_DISABLED = "1";
+  env.GH_TELEMETRY = "0";
+  env.DO_NOT_TRACK = "1";
   const args = [
     "attestation",
     "verify",
