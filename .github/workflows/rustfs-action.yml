@@ -48,7 +48,7 @@ jobs:
         with:
           targets: x86_64-unknown-none
       - name: keep a file in the directory
-        run: echo keep > "${{ runner.temp }}/busy/file"
+        run: mkdir -p "${{ runner.temp }}/busy" && echo keep > "${{ runner.temp }}/busy/file"
       - name: mount on a non-empty directory
         id: ws
         uses: ./

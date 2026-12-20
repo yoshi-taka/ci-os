@@ -10,7 +10,7 @@ const runnerTemp = process.env.RUNNER_TEMP || os.tmpdir();
 const stateFile = path.join(runnerTemp, "rustfs-action-state.json");
 
 function input(name, def = "") {
-  const key = `INPUT_${name.toUpperCase().replace(/-/g, "_")}`;
+  const key = `INPUT_${name.replace(/ /g, "_").toUpperCase()}`;
   const v = process.env[key];
   return v === undefined || v === "" ? def : v.trim();
 }
