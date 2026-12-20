@@ -21,6 +21,56 @@
 #include <time.h>
 #include <unistd.h>
 
+#define STATS_DIR "/sys/module/rustfs_probe/parameters/"
+static int opt_stats;
+static unsigned long long st_locks, st_extents, st_backing, st_copy_events,
+	st_copy_bytes, st_bounce, st_temp, st_wait;
+static int st_contended;
+
+static void write_stat_reset(const char *name)
+{
+	char path[256];
+	FILE *f;
+
+	snprintf(path, sizeof(path), "%s%s", STATS_DIR, name);
+	f = fopen(path, "w");
+	if (f) {
+		fputs("1\n", f);
+		fclose(f);
+	}
+}
+
+static void read_stat_params(void)
+{
+	char path[256], buf[256];
+	FILE *f;
+
+	st_locks = st_extents = st_backing = st_copy_events = 0;
+	st_copy_bytes = st_bounce = st_temp = st_wait = 0;
+	st_contended = 0;
+	if (!opt_stats)
+		return;
+	snprintf(path, sizeof(path), "%srustfs_data_stats", STATS_DIR);
+	f = fopen(path, "r");
+	if (f) {
+		if (fgets(buf, sizeof(buf), f)) {
+			sscanf(buf,
+			       "locks=%llu extents=%llu backing_calls=%llu copy_events=%llu copy_bytes=%llu bounce_bytes=%llu temp_alloc_bytes=%llu",
+			       &st_locks, &st_extents, &st_backing, &st_copy_events,
+			       &st_copy_bytes, &st_bounce, &st_temp);
+		}
+		fclose(f);
+	}
+	snprintf(path, sizeof(path), "%srustfs_lock_stats", STATS_DIR);
+	f = fopen(path, "r");
+	if (f) {
+		if (fgets(buf, sizeof(buf), f))
+			sscanf(buf, "contended=%d wait_ns=%lld", &st_contended,
+			       (long long *)&st_wait);
+		fclose(f);
+	}
+}
+
 enum mode {
 	M_SAME_FILE_READ,
 	M_SAME_FILE_WRITE,
@@ -333,31 +383,7 @@ static void *worker_main(void *arg)
 		w->total_ns = now_ns() - t0;
 	}
 	barrier_wait(w->end);
-
-	if (mode_is_create(w->mode) && w->paths) {
-		for (i = 0; i < w->iters; i++)
-			if (w->paths[i])
-				unlink(w->paths[i]);
-	}
-	if (mode_is_rename(w->mode) && w->paths2) {
-		for (i = 0; i < w->iters; i++)
-			if (w->paths2[i])
-				unlink(w->paths2[i]);
-	}
-	if (w->buf)
-		free(w->buf);
-	if (w->fd >= 0)
-		close(w->fd);
-	if (w->paths) {
-		for (i = 0; i < w->iters; i++)
-			free(w->paths[i]);
-		free(w->paths);
-	}
-	if (w->paths2) {
-		for (i = 0; i < w->iters; i++)
-			free(w->paths2[i]);
-		free(w->paths2);
-	}
+	(void)i;
 	return rc == 0 && ok ? NULL : (void *)(intptr_t)-1;
 }
 
@@ -413,6 +439,8 @@ int main(int argc, char **argv)
 			if (parse_u64(argv[++i], &size) != 0 || size < 1 ||
 			    size > (1ull << 24))
 				return 2;
+		} else if (strcmp(argv[i], "--stats") == 0) {
+			opt_stats = 1;
 		} else {
 			fprintf(stderr, "usage: %s -d ROOT --mode MODE [-t T] "
 				"[-n ITERS] [-s SIZE]\n", argv[0]);
@@ -440,14 +468,14 @@ int main(int argc, char **argv)
 	/* Setup directories and files outside the timed region. */
 	if (mode == M_SAME_DIR_CREATE || mode == M_SAME_DIR_RENAME ||
 	    mode == M_SAME_DIR_UNLINK || mode == M_SAME_DIR_INODE_READ ||
-	    mode == M_SAME_DIR_INODE_WRITE ||
+	    mode == M_SAME_DIR_INODE_WRITE || mode == M_DIFF_DIR_CREATE ||
 	    mode == M_SAME_FILE_READ || mode == M_SAME_FILE_WRITE ||
 	    mode == M_SAME_FILE_WRITE_OFF ||
 	    mode == M_DIFF_INODE_READ || mode == M_DIFF_INODE_WRITE) {
 		char path[512 + 96];
 
 		if (mode == M_DIFF_INODE_READ ||
-		    mode == M_DIFF_INODE_WRITE) {
+		    mode == M_DIFF_INODE_WRITE || mode == M_DIFF_DIR_CREATE) {
 			for (i = 0; i < (int)threads; i++) {
 				snprintf(path, sizeof(path), "%s/t%02d", root, i);
 				if (mkdir_p(path) != 0)
@@ -526,6 +554,10 @@ int main(int argc, char **argv)
 		}
 	}
 
+	if (opt_stats) {
+		write_stat_reset("rustfs_data_stats_reset");
+		write_stat_reset("rustfs_lock_stats_reset");
+	}
 	th = calloc((size_t)threads, sizeof(*th));
 	ws = calloc((size_t)threads, sizeof(*ws));
 	if (!th || !ws)
@@ -551,16 +583,48 @@ int main(int argc, char **argv)
 		total_ns += ws[i].total_ns;
 		total_err += ws[i].errors;
 	}
+	read_stat_params();
+	/* Cleanup stays outside the timed and counted region. */
+	for (i = 0; i < (int)threads; i++) {
+		struct worker *w = &ws[i];
+
+		if (mode_is_create(mode) && w->paths) {
+			for (uint64_t k = 0; k < w->iters; k++)
+				if (w->paths[k])
+					unlink(w->paths[k]);
+		}
+		if (mode_is_rename(mode) && w->paths2) {
+			for (uint64_t k = 0; k < w->iters; k++)
+				if (w->paths2[k])
+					unlink(w->paths2[k]);
+		}
+		if (w->buf)
+			free(w->buf);
+		if (w->fd >= 0)
+			close(w->fd);
+		if (w->paths) {
+			for (uint64_t k = 0; k < w->iters; k++)
+				free(w->paths[k]);
+			free(w->paths);
+		}
+		if (w->paths2) {
+			for (uint64_t k = 0; k < w->iters; k++)
+				free(w->paths2[k]);
+			free(w->paths2);
+		}
+	}
 	total_ops = threads * iters;
 	{
 		double mean = total_ops ? (double)total_ns / (double)total_ops : 0.0;
 		double bytes = (double)threads * (double)iters * (double)size;
 		double mbps = total_ns ? bytes * 1e9 / (double)total_ns / (1024.0 * 1024.0) : 0.0;
 
-		printf("mode,threads,ops,bytes,mean_ns,mb_per_s,errors\n");
-		printf("%s,%" PRIu64 ",%" PRIu64 ",%.0f,%.3f,%.3f,%" PRIu64 "\n",
+		printf("mode,threads,ops,bytes,mean_ns,mb_per_s,errors,locks,extents,backing_calls,copy_events,copy_bytes,bounce_bytes,temp_alloc_bytes,lock_contended,lock_wait_ns\n");
+		printf("%s,%" PRIu64 ",%" PRIu64 ",%.0f,%.3f,%.3f,%" PRIu64
+		       ",%llu,%llu,%llu,%llu,%llu,%llu,%llu,%d,%llu\n",
 		       mode_name[mode], threads, total_ops, bytes, mean, mbps,
-		       total_err);
+		       total_err, st_locks, st_extents, st_backing, st_copy_events,
+		       st_copy_bytes, st_bounce, st_temp, st_contended, st_wait);
 	}
 	rc = total_err ? 1 : 0;
 out_threads:

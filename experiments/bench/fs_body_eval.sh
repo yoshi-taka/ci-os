@@ -783,8 +783,7 @@ suite_par() {
 	local size=${PAR_SIZE:-65536}
 	local threads_list=${PAR_THREADS:-"1 2 4 8 16"}
 	printf 'fs,rep,mode,threads,ops,bytes,mean_ns,mb_per_s,errors,locks,extents,backing_calls,copy_events,copy_bytes,bounce_bytes,temp_alloc_bytes,lock_contended,lock_wait_ns\n' > "$OUT/par/results.csv"
-	local LP=/sys/module/rustfs_probe/parameters
-	local rep fs T fs_order mode tmp
+	local rep fs T fs_order mode tmp extra
 	for rep in $(seq 1 "$reps"); do
 		fs_order=$(shuffle_words $((SEED + 400 + rep)) $FS_LIST)
 		for fs in $fs_order; do
@@ -800,45 +799,18 @@ suite_par() {
 					same_dir_rename diff_dir_rename \
 					same_dir_unlink diff_dir_unlink; do
 					log "par $fs r$rep t$T $mode"
-					if [ "$fs" = rustfs ] && [ -w "$LP/rustfs_data_stats_reset" ]; then
-						echo 1 > "$LP/rustfs_data_stats_reset"
-						[ -w "$LP/rustfs_lock_stats_reset" ] && echo 1 > "$LP/rustfs_lock_stats_reset"
-					fi
 					tmp="$OUT/par/.run.csv"
+					extra=""
+					[ "$fs" = rustfs ] && extra="--stats"
 					if ! timeout 120 "$PAR" -d "$MNT/par" --mode "$mode" \
-						-t "$T" -n "$iters" -s "$size" > "$tmp" 2>> "$OUT/errors.log"; then
+						-t "$T" -n "$iters" -s "$size" $extra > "$tmp" 2>> "$OUT/errors.log"; then
 						echo "par failed $fs r$rep t$T $mode" >> "$OUT/errors.log"
 					fi
-					local row mode2 threads ops bytes mean mbps errs
+					local row
 					row=$(tail -1 "$tmp" 2>/dev/null)
-					IFS=, read -r mode2 threads ops bytes mean mbps errs <<< "$row"
-					local dstat lstat
-					dstat=""
-					lstat=""
-					if [ "$fs" = rustfs ]; then
-						local ds ls
-						ds=$(cat "$LP/rustfs_data_stats" 2>/dev/null || true)
-						ls=$(cat "$LP/rustfs_lock_stats" 2>/dev/null || true)
-						[ -n "$ds" ] && dstat=$(stats_values "$ds")
-						lstat=$(printf '%s\n' "$ls" | awk '{
-							for (i=1;i<=NF;i++){split($i,kv,"="); v[kv[1]]=kv[2]}
-							printf "%s,%s", v["contended"], v["wait_ns"]
-						}')
+					if [ -n "$row" ]; then
+						printf '%s,%s,%s\n' "$fs" "$rep" "$row" >> "$OUT/par/results.csv"
 					fi
-					local d_locks="" d_ext="" d_back="" d_ce="" d_cb="" d_bb="" d_ta=""
-					local l_cont="" l_wait=""
-					if [ -n "$dstat" ]; then
-						IFS=, read -r d_locks d_ext d_back d_ce d_cb d_bb d_ta <<< "$dstat"
-					fi
-					if [ -n "$lstat" ]; then
-						IFS=, read -r l_cont l_wait <<< "$lstat"
-					fi
-					printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
-						"$fs" "$rep" "${mode2:-$mode}" "${threads:-$T}" \
-						"${ops:-0}" "${bytes:-0}" "${mean:-0}" "${mbps:-0}" \
-						"${errs:-0}" "$d_locks" "$d_ext" "$d_back" "$d_ce" \
-						"$d_cb" "$d_bb" "$d_ta" "$l_cont" "$l_wait" \
-						>> "$OUT/par/results.csv"
 				done
 			done
 			rm -f "$OUT/par/.run.csv"
