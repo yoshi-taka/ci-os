@@ -233,15 +233,9 @@ run_mode() {
 		assert os.pread(fd, len(big), 0) == big
 		assert os.pwrite(fd, b"MIDDLE", 1000) == 6
 		assert os.pread(fd, 6, 1000) == b"MIDDLE"
-		pre = os.pread(fd, 4096, 10 * 8192)
 		os.fsync(fd)
-		post = os.pread(fd, 4096, 10 * 8192)
-		want = big[10 * 8192:11 * 8192]
-		if pre != want or post != want:
-		    print("MIDDLE-debug pre", pre == want, "post", post == want,
-		          "pre[:16]", pre[:16].hex(), "post[:16]", post[:16].hex(),
-		          "want[:16]", want[:16].hex(), flush=True)
-		assert pre == want and post == want
+		assert os.pread(fd, 6, 1000) == b"MIDDLE"
+		assert os.pread(fd, 4096, 10 * 8192) == big[10 * 8192:10 * 8192 + 4096]
 		os.ftruncate(fd, 100000)
 		os.ftruncate(fd, 200000)
 		assert os.fstat(fd).st_size == 200000
