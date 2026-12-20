@@ -2,6 +2,8 @@ probe-*.log
 results/*
 !results/phase1/
 !results/phase1/**
+!results/fs-body/
+!results/fs-body/**
 .work/
 *.o
 rust_panic_stubs.c

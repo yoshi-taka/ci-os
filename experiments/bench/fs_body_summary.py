@@ -1,0 +1,418 @@
+#!/usr/bin/env python3
+"""Summarize fs_body_eval.sh artifacts into compact CSV tables.
+
+Usage: fs_body_summary.py <artifact-root> <outdir>
+Artifact-root must contain subdirectories named micro, read, perf, scale,
+memory, disk, workloads (as copied from the GitHub Actions artifacts).
+Missing suites are skipped.
+"""
+import csv
+import glob
+import os
+import statistics
+import sys
+
+
+def med(vals):
+    vals = [v for v in vals if v is not None]
+    if not vals:
+        return ""
+    return statistics.median(vals)
+
+
+def num(v):
+    if v is None:
+        return None
+    s = str(v).strip()
+    if s == "":
+        return None
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def parse_csv(path):
+    if not os.path.exists(path):
+        return []
+    with open(path, newline="") as f:
+        return list(csv.DictReader(f))
+
+
+def parse_series(path):
+    """CSV with possible leading comment lines; header starts with op,."""
+    rows = []
+    if not os.path.exists(path):
+        return rows
+    lines = open(path, errors="replace").read().splitlines()
+    start = None
+    for i, l in enumerate(lines):
+        if l.startswith("#"):
+            continue
+        fields = l.split(",")
+        if "op" in fields and "mean_ns" in fields:
+            start = i
+            break
+    if start is None:
+        return rows
+    r = csv.DictReader(lines[start:])
+    for d in r:
+        if not d.get("op"):
+            continue
+        out = dict(d)
+        for k in (
+            "threads", "files_per_thread", "file_size", "bytes_per_op",
+            "ops", "bytes", "entries", "errors", "total_ns", "mean_ns",
+            "p50_ns", "p95_ns", "p99_ns", "p999_ns", "max_ns", "mb_per_s",
+            "total_cycles", "cycles_per_op", "rep",
+        ):
+            if k in out:
+                out[k] = num(out[k])
+        rows.append(out)
+    return rows
+
+
+def write_csv(path, rows, fields):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
+        w.writeheader()
+        for r in rows:
+            w.writerow(r)
+
+
+def summarize_micro(root, out):
+    rows = parse_series(os.path.join(root, "micro", "ops.csv"))
+    res = []
+    keys = sorted({(r["fs"], r["op"]) for r in rows})
+    for fs, op in keys:
+        g = [r for r in rows if r["fs"] == fs and r["op"] == op]
+        res.append({
+            "fs": fs, "op": op, "reps": len(g),
+            "mean_ns": round(med([r["mean_ns"] for r in g]), 1),
+            "mean_ns_min": round(min(r["mean_ns"] for r in g), 1),
+            "mean_ns_max": round(max(r["mean_ns"] for r in g), 1),
+            "p50_ns": round(med([r["p50_ns"] for r in g]), 1),
+            "p95_ns": round(med([r["p95_ns"] for r in g]), 1),
+            "p99_ns": round(med([r["p99_ns"] for r in g]), 1),
+            "cycles_per_op": round(med([r["cycles_per_op"] for r in g]), 1),
+        })
+    write_csv(os.path.join(out, "micro-ops.csv"), res,
+              ["fs", "op", "reps", "mean_ns", "mean_ns_min", "mean_ns_max",
+               "p50_ns", "p95_ns", "p99_ns", "cycles_per_op"])
+
+    rows = parse_series(os.path.join(root, "micro", "sizes.csv"))
+    res = []
+    for fs in ("ext4", "tmpfs", "rustfs"):
+        for sz in sorted({r["file_size"] for r in rows}):
+            for op in ("create", "stat", "open", "read", "write", "rename",
+                       "unlink"):
+                g = [r for r in rows if r["fs"] == fs
+                     and r["file_size"] == sz and r["op"] == op]
+                if not g:
+                    continue
+                res.append({
+                    "fs": fs, "file_size": int(sz), "op": op, "reps": len(g),
+                    "mean_ns": round(med([r["mean_ns"] for r in g]), 1),
+                    "p50_ns": round(med([r["p50_ns"] for r in g]), 1),
+                    "p95_ns": round(med([r["p95_ns"] for r in g]), 1),
+                    "p99_ns": round(med([r["p99_ns"] for r in g]), 1),
+                    "mb_per_s": round(med([r["mb_per_s"] for r in g]), 2),
+                    "cycles_per_op": round(med([r["cycles_per_op"] for r in g]), 1),
+                })
+    write_csv(os.path.join(out, "micro-sizes.csv"), res,
+              ["fs", "file_size", "op", "reps", "mean_ns", "p50_ns", "p95_ns",
+               "p99_ns", "mb_per_s", "cycles_per_op"])
+
+    rows = parse_series(os.path.join(root, "micro", "conc.csv"))
+    res = []
+    for fs in ("ext4", "tmpfs", "rustfs"):
+        for op in ("create", "stat", "open", "read", "write", "rename",
+                   "unlink"):
+            t1 = None
+            for t in sorted({int(r["threads"]) for r in rows}):
+                g = [r for r in rows if r["fs"] == fs and r["op"] == op
+                     and int(r["threads"]) == t]
+                if not g:
+                    continue
+                m = med([r["mean_ns"] for r in g])
+                if t == 1:
+                    t1 = m
+                res.append({
+                    "fs": fs, "op": op, "threads": t, "reps": len(g),
+                    "mean_ns": round(m, 1),
+                    "p50_ns": round(med([r["p50_ns"] for r in g]), 1),
+                    "p99_ns": round(med([r["p99_ns"] for r in g]), 1),
+                    "throughput_op_s": round(t * 1e9 / m, 1) if m else "",
+                    "speedup_vs_t1": round((t * 1e9 / m) / (1e9 / t1), 2)
+                    if t1 and m else "",
+                })
+    write_csv(os.path.join(out, "micro-conc.csv"), res,
+              ["fs", "op", "threads", "reps", "mean_ns", "p50_ns", "p99_ns",
+               "throughput_op_s", "speedup_vs_t1"])
+
+
+def summarize_read(root, out):
+    rows = parse_series(os.path.join(root, "read", "results.csv"))
+    res = []
+    for fs in ("ext4", "tmpfs", "rustfs"):
+        for label in sorted({r["label"] for r in rows}):
+            g = [r for r in rows if r["fs"] == fs and r["label"] == label]
+            if not g:
+                continue
+            res.append({
+                "fs": fs, "label": label, "reps": len(g),
+                "mean_ns": round(med([r["mean_ns"] for r in g]), 1),
+                "p50_ns": round(med([r["p50_ns"] for r in g]), 1),
+                "p99_ns": round(med([r["p99_ns"] for r in g]), 1),
+                "mb_per_s": round(med([r["mb_per_s"] for r in g]), 2),
+                "cycles_per_op": round(med([r["cycles_per_op"] for r in g]), 1),
+            })
+    write_csv(os.path.join(out, "read.csv"), res,
+              ["fs", "label", "reps", "mean_ns", "p50_ns", "p99_ns",
+               "mb_per_s", "cycles_per_op"])
+
+
+def summarize_perf(root, out):
+    events = {}
+    bench = {}
+    for p in glob.glob(os.path.join(root, "perf", "runs", "*",
+                                    "perf-normalized.csv")):
+        run = os.path.basename(os.path.dirname(p))
+        parts = run.rsplit("-", 2)
+        if len(parts) != 3:
+            continue
+        fs, rep, op = parts[0], parts[1], parts[2]
+        for r in parse_csv(p):
+            val = num(r.get("value"))
+            if val is None:
+                continue
+            key = (fs, op, r.get("event", ""))
+            events.setdefault(key, []).append(val)
+        bp = os.path.join(os.path.dirname(p), "bench.csv")
+        for r in parse_series(bp):
+            if r.get("op") == op:
+                bench.setdefault((fs, op), []).append(r)
+    hw = {"cycles", "instructions", "cache-references", "cache-misses",
+          "L1-dcache-loads", "L1-dcache-load-misses",
+          "L1-icache-load-misses", "LLC-loads", "LLC-load-misses",
+          "dTLB-loads", "dTLB-load-misses", "branch-instructions",
+          "branch-misses"}
+    res = []
+    for (fs, op, event), vals in sorted(events.items()):
+        res.append({
+            "fs": fs, "op": op, "event": event,
+            "class": "HW" if event in hw else "SW",
+            "value_median": round(med(vals), 3),
+            "value_min": round(min(vals), 3),
+            "value_max": round(max(vals), 3),
+            "runs": len(vals),
+        })
+    write_csv(os.path.join(out, "perf-perfstat.csv"), res,
+              ["fs", "op", "event", "class", "value_median", "value_min",
+               "value_max", "runs"])
+    res = []
+    for (fs, op), g in sorted(bench.items()):
+        res.append({
+            "fs": fs, "op": op, "runs": len(g),
+            "mean_ns": round(med([r["mean_ns"] for r in g]), 1),
+            "cycles_per_op": round(med([r["cycles_per_op"] for r in g]), 1),
+            "p99_ns": round(med([r["p99_ns"] for r in g]), 1),
+        })
+    write_csv(os.path.join(out, "perf-bench.csv"), res,
+              ["fs", "op", "runs", "mean_ns", "cycles_per_op", "p99_ns"])
+    probe = os.path.join(root, "perf", "perf-probe.txt")
+    if os.path.exists(probe):
+        with open(probe) as f, open(os.path.join(out, "perf-probe.txt"), "w") as o:
+            o.write(f.read())
+
+
+def summarize_scale(root, out):
+    rows = parse_series(os.path.join(root, "scale", "results.csv"))
+    res = []
+    for fs in ("ext4", "tmpfs", "rustfs"):
+        for n in sorted({round(r["files_per_thread"]) for r in rows}):
+            g_n = [r for r in rows if r["fs"] == fs and
+                   round(r["files_per_thread"]) == n]
+            dirs = g_n[0]["label"].split("-d")[-1] if g_n else ""
+            for op in ("create", "stat", "open", "read", "rename", "unlink",
+                       "readdir"):
+                g = [r for r in g_n if r["op"] == op]
+                if not g:
+                    continue
+                m = med([r["mean_ns"] for r in g])
+                entries = med([r["entries"] for r in g])
+                ops = med([r["ops"] for r in g])
+                res.append({
+                    "fs": fs, "files": n, "dirs": dirs, "op": op,
+                    "reps": len(g),
+                    "mean_ns": round(m, 1),
+                    "p50_ns": round(med([r["p50_ns"] for r in g]), 1),
+                    "p95_ns": round(med([r["p95_ns"] for r in g]), 1),
+                    "p99_ns": round(med([r["p99_ns"] for r in g]), 1),
+                    "ops": int(ops) if ops else "",
+                    "entries": int(entries) if entries else "",
+                    "ns_per_entry": round(m * ops / entries, 1)
+                    if op == "readdir" and entries else "",
+                    "cycles_per_op": round(med([r["cycles_per_op"] for r in g]), 1),
+                })
+    write_csv(os.path.join(out, "scale.csv"), res,
+              ["fs", "files", "dirs", "op", "reps", "mean_ns", "p50_ns",
+               "p95_ns", "p99_ns", "ops", "entries", "ns_per_entry",
+               "cycles_per_op"])
+
+
+def summarize_memory(root, out):
+    runs = parse_csv(os.path.join(root, "memory", "runs.csv"))
+    res = []
+    for fs in ("ext4", "tmpfs", "rustfs"):
+        for lim in sorted({r["limit"] for r in runs}):
+            g = [r for r in runs if r["fs"] == fs and r["limit"] == lim]
+            if not g:
+                continue
+            ok = [r for r in g if r.get("rc") == "0" and r.get("exit") == "0"]
+            res.append({
+                "fs": fs, "limit": lim, "runs": len(g), "success": len(ok),
+                "success_rate": round(len(ok) / len(g), 2),
+                "elapsed_s_median": round(med([num(r.get("elapsed_s")) for r in g]), 2)
+                if ok else "",
+                "elapsed_s_min": round(min(num(r.get("elapsed_s")) for r in ok), 2)
+                if ok else "",
+                "elapsed_s_max": round(max(num(r.get("elapsed_s")) for r in ok), 2)
+                if ok else "",
+                "user_s_median": round(med([num(r.get("user_s")) for r in g]), 2)
+                if ok else "",
+                "sys_s_median": round(med([num(r.get("sys_s")) for r in g]), 2)
+                if ok else "",
+                "peak_kb_median": round(med([num(r.get("peak_kb")) for r in g]), 0)
+                if ok else "",
+                "fail_rc": ",".join(sorted({r.get("rc", "") for r in g if r not in ok})),
+            })
+    write_csv(os.path.join(out, "memory-runs.csv"), res,
+              ["fs", "limit", "runs", "success", "success_rate",
+               "elapsed_s_median", "elapsed_s_min", "elapsed_s_max",
+               "user_s_median", "sys_s_median", "peak_kb_median", "fail_rc"])
+    rows = parse_series(os.path.join(root, "memory", "bench.csv"))
+    res = []
+    for fs in ("ext4", "tmpfs", "rustfs"):
+        for lim in sorted({r["limit"] for r in rows}):
+            for op in ("create", "stat", "open", "read", "rename", "unlink"):
+                g = [r for r in rows if r["fs"] == fs and r["limit"] == lim
+                     and r["op"] == op]
+                if not g:
+                    continue
+                res.append({
+                    "fs": fs, "limit": lim, "op": op, "reps": len(g),
+                    "mean_ns": round(med([r["mean_ns"] for r in g]), 1),
+                    "p99_ns": round(med([r["p99_ns"] for r in g]), 1),
+                    "cycles_per_op": round(med([r["cycles_per_op"] for r in g]), 1),
+                })
+    write_csv(os.path.join(out, "memory-ops.csv"), res,
+              ["fs", "limit", "op", "reps", "mean_ns", "p99_ns",
+               "cycles_per_op"])
+
+
+def summarize_disk(root, out):
+    rows = parse_csv(os.path.join(root, "disk", "results.csv"))
+    res = []
+    for fs in ("ext4", "tmpfs", "rustfs"):
+        for pat in ("small64", "small4k", "large64m"):
+            g = [r for r in rows if r["fs"] == fs and r["pattern"] == pat]
+            if not g:
+                continue
+            def m(k):
+                return med([num(r.get(k)) for r in g])
+            logical = m("logical_bytes")
+            img_delta = m("img_create") - m("img_before")
+            write_bytes = m("disk_write_create")
+            res.append({
+                "fs": fs, "pattern": pat, "n": int(m("n")), "size": int(m("size")),
+                "logical_bytes": int(logical),
+                "df_used_create": int(m("used_create")),
+                "df_used_unlink": int(m("used_unlink")),
+                "img_before": int(m("img_before")),
+                "img_create": int(m("img_create")),
+                "img_unlink": int(m("img_unlink")),
+                "img_delta": int(img_delta),
+                "disk_write_create": int(write_bytes),
+                "write_amp": round(write_bytes / logical, 3) if logical else "",
+                "disk_write_unlink": int(m("disk_write_unlink")),
+                "create_ms": int(m("create_ms")),
+                "unlink_ms": int(m("unlink_ms")),
+            })
+    write_csv(os.path.join(out, "disk.csv"), res,
+              ["fs", "pattern", "n", "size", "logical_bytes", "df_used_create",
+               "df_used_unlink", "img_before", "img_create", "img_unlink",
+               "img_delta", "disk_write_create", "write_amp",
+               "disk_write_unlink", "create_ms", "unlink_ms"])
+
+
+def summarize_workloads(root, out):
+    cells = parse_csv(os.path.join(root, "workloads", "cells.csv"))
+    res = []
+    for wk in ("npm", "pnpm", "cargo"):
+        for fs in ("ext4", "tmpfs", "rustfs"):
+            g = [r for r in cells if r["workload"] == wk and r["fs"] == fs]
+            if not g:
+                continue
+            ok = [r for r in g if r.get("rc") == "0" and r.get("exit") == "0"]
+            res.append({
+                "workload": wk, "fs": fs, "runs": len(g), "success": len(ok),
+                "elapsed_s": round(med([num(r.get("elapsed_s")) for r in ok]), 2)
+                if ok else "",
+                "user_s": round(med([num(r.get("user_s")) for r in ok]), 2)
+                if ok else "",
+                "sys_s": round(med([num(r.get("sys_s")) for r in ok]), 2)
+                if ok else "",
+                "maxrss_kb": round(med([num(r.get("maxrss_kb")) for r in ok]), 0)
+                if ok else "",
+                "peak_kb": round(med([num(r.get("peak_kb")) for r in ok]), 0)
+                if ok else "",
+            })
+    write_csv(os.path.join(out, "workloads.csv"), res,
+              ["workload", "fs", "runs", "success", "elapsed_s", "user_s",
+               "sys_s", "maxrss_kb", "peak_kb"])
+    steps = {}
+    for p in glob.glob(os.path.join(root, "workloads", "cells", "*",
+                                    "steps.csv")):
+        for r in parse_csv(p):
+            key = (r.get("workload"), r.get("fs"), r.get("step"))
+            steps.setdefault(key, []).append(num(r.get("elapsed_ms")))
+    res = []
+    for (wk, fs, step), vals in sorted(steps.items()):
+        res.append({
+            "workload": wk, "fs": fs, "step": step,
+            "runs": len(vals),
+            "elapsed_ms_median": round(med(vals), 1),
+            "elapsed_ms_min": round(min(vals), 1),
+            "elapsed_ms_max": round(max(vals), 1),
+        })
+    write_csv(os.path.join(out, "workloads-steps.csv"), res,
+              ["workload", "fs", "step", "runs", "elapsed_ms_median",
+               "elapsed_ms_min", "elapsed_ms_max"])
+
+
+def main():
+    if len(sys.argv) != 3:
+        sys.exit("usage: fs_body_summary.py <artifact-root> <outdir>")
+    root, out = sys.argv[1], sys.argv[2]
+    os.makedirs(out, exist_ok=True)
+    if os.path.isdir(os.path.join(root, "micro")):
+        summarize_micro(root, out)
+    if os.path.isdir(os.path.join(root, "read")):
+        summarize_read(root, out)
+    if os.path.isdir(os.path.join(root, "perf")):
+        summarize_perf(root, out)
+    if os.path.isdir(os.path.join(root, "scale")):
+        summarize_scale(root, out)
+    if os.path.isdir(os.path.join(root, "memory")):
+        summarize_memory(root, out)
+    if os.path.isdir(os.path.join(root, "disk")):
+        summarize_disk(root, out)
+    if os.path.isdir(os.path.join(root, "workloads")):
+        summarize_workloads(root, out)
+    print(f"wrote summaries to {out}")
+
+
+if __name__ == "__main__":
+    main()

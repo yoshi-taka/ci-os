@@ -71,6 +71,24 @@
    install 相が遅く優位なし。詳細と run ID は `REQUIREMENTS.md` §11。
 4. **§11 の更新と RC**: 全条件に実測値と CI run を紐付け、`v0.1.0-rc1` を作成。
 
+## FS 本体性能の再評価（2026-12-20）
+
+Phase 1 完了後、checkpoint/clone/Action を含めない通常 mount の FS 本体を
+ext4/tmpfs と再評価した。詳細は `research/fs-body.md`、集約は
+`results/fs-body/`、`REQUIREMENTS.md` §12。
+
+- run: micro `50624866626`、read/perf/scale/memory/workloads `50624633941`、
+  disk `50625074101`。PMU は GitHub-hosted runner で非公開（HW counters 不可）。
+- 小ファイル metadata は ext4 より速く 1M まで flat だが、大ファイル
+  read/write は 2 copy・per-4K lock・backing file 経由で遅い。tmpfs との差も
+  同じ経路（read 1.1–2.3×、write 1.8–3.3×）。
+- 1M readdir は ext4 の 2.37×遅い。16 thread の create/read/write は
+  per-ctx mutex で伸びが悪い。128M cgroup では tmpfs は OOM し RustFS は
+  ext4 より速く完走する。pnpm は RustFS 0.63s vs ext4 0.15s、cargo はほぼ同等。
+- 次の性能作業候補: stats/計測の除去、per-syscall lock/Guard 集約、
+  ChunkedVec/name の slice 化、create の多重 lock/二重 find 統合、
+  readdir cursor と 1 copy、extent append fast path、PMU 計測（ベアメタル等）。
+
 ## 既知の制約と罠
 
 - `workflow_dispatch` は workflow file が default branch にないと実行できない。
@@ -116,6 +134,10 @@ gh workflow run lifecycle-sweep.yml --ref instant-clone-kernel
 gh workflow run action-compare.yml --ref instant-clone-kernel \
   -f reps=5 -f n_files=100000
 
+# FS body evaluation (checkpoint/clone excluded)
+gh workflow run fs-body-eval.yml --ref instant-clone-kernel
+gh workflow run fs-body-eval.yml --ref instant-clone-kernel -f suites=micro
+
 # Workspace matrix
 gh workflow run clone-matrix.yml --ref instant-clone-kernel \
   -f files="10000" -f clones="1 4 16" -f pcts="0 10" \
@@ -130,3 +152,5 @@ cd experiments/rust-fs && cargo test -p kfs-engine -p kfs-engine-kernel --releas
 - Lazy Restore: SAS 再解決、pnpm/Go の実 cache、配置、四方式比較。
 - dir-ingest の D state hang の原因究明。
 - build 主体 workload の page cache 削減。
+- FS 本体の最適化（`research/fs-body.md` §9–10 の候補）と、PMU のある環境での
+  L1/L2/LLC/TLB miss・instructions/op の測定。

@@ -93,26 +93,33 @@ Lazy Restore は独立した実験機能として扱い、FS 本体の完成条�
 
 ## 6. 現行機能との対応
 
+FS 本体性能の根拠は §12 と `research/fs-body.md`（checkpoint/clone なし）を使う。
+下の R5 と R1/R3 の workspace/clone に関する記述は補助機能の根拠であり、
+FS 本体性能の到達根拠には使わない。
+
 | 要件 | 現行の機構 | 状態 | 根拠 |
 |---|---|---|---|
-| R1 | pool/chunk namespace、名前 arena、buddy ディレクトリ表、extent map、VFS ブリッジ | **達成** | 1M files の image を mount・clone で利用。10k files の workspace 生成は 43 ms。engine の 1M create/remove も測定済み |
-| R2 | base/private backing file、file page cache、direct data path | **達成** | データは backing file 上。private は mount ごと |
-| R3 | 48 B node、密な inode 番号、共有 checkpoint image、`Ctx` 5,992 B、chunk 単位 COW | **一部** | metadata 主体では ext4/OverlayFS より低い（512 MiB, W=16 で 222 vs 285/524 MiB）。build 主体では OverlayFS より高い（W=4 で 3.5 vs 2.3 GiB）。1M image 164 MiB は cgroup 外 |
-| R4 | per-ctx lock、4 KiB data path、SIMD なし | **一部** | lock 待ちは 8.86 s → 0.19 s（OSS W=4）。CPU 時間・メモリ帯域の専用測定は未実施 |
-| R5 | Workspace lifecycle（Allocate/Restore/Clone/Clear/Release）、private backing、Clear と Release の分離 | **達成（機構）／測定は一部** | mount 3 ms、Clear 2 ms（in-kernel 3 µs）、Release 合計 100 µs。100 回・10,000 回反復で alloc p50 1.9–2.0 ms（p99 2.3 ms）/ clear p50 2.0–2.1 ms（p99 2.5 ms）、約 250 workspace/s、mount 失敗 0、max_pending 0。Release を 50 ms 遅らせて 200 回 mount すると 127 回失敗し pending は 64（ctx 上限）で止まり、その後回収された。64 workspace を 1 GiB で完走。0/10k/100k/1M の sweep は未完 |
-| R6 | VFS: read/write、mmap、truncate、rename、unlink、hardlink、symlink、mode、readdir | **一部** | ripgrep の `cargo build` が RustFS 上で完走。git/pnpm/go を含む実 CI ツール列の通し確認は未完了 |
-| R7 | mount ごとの namespace/data、base の read-only、COW 失敗時の旧データ保持、per-ctx lock | **達成** | 64 同時 mount で隔離・hash 不変・部分上書き・COW 失敗を確認 |
+| R1 | pool/chunk namespace、名前 arena、buddy ディレクトリ表、extent map、VFS ブリッジ | **一部（FS 本体）** | FS 本体: 4K create/rename/unlink/read は ext4 より速く、1k→1M のスケールも flat（create 0.11× ext4）。一方 64 KiB 以上の read/write は ext4 の 1.9–9.1×遅く、1M readdir は ext4 の 2.37×遅い（§12）。workspace 生成 43 ms は補助機能の値 |
+| R2 | base/private backing file、file page cache、direct data path | **達成** | データは backing file 上に dense 配置。FS 本体の disk 使用/write amp は §12（4K 以上で 1.00–1.04×）。metadata は揮発（永続化なし） |
+| R3 | 48 B node、密な inode 番号、共有 checkpoint image、`Ctx` 5,992 B、chunk 単位 COW | **一部** | FS 本体: 3.2 MB の 64B×50k files は RustFS 3.2 MB（RAM 実装 tmpfs 204.8 MB、ext4 206 MB）。200 MB working set は 128M cgroup で完走（tmpfs は OOM、ext4 の 2.3×速い）。ただし 4G で peak 268 MB と tmpfs 252 MB に近く、cargo では tmpfs より 376 MB 高い。workspace 222 MiB 等は補助機能の値 |
+| R4 | per-ctx lock、4 KiB data path、SIMD なし | **一部** | FS 本体: 4 KiB warm read/write は ext4 より速いが tmpfs の 1.2×/1.9×。大ファイル read/write は 2 copy・per-4K lock で遅く、16 thread の create/read/write スループット倍率は 2.5–4.9×（ext4 5.1–7.0×、tmpfs 5.0–10.3×）。CPU・帯域の専用測定と PMU cache/TLB は未達（§12） |
+| R5 | Workspace lifecycle（Allocate/Restore/Clone/Clear/Release）、private backing、Clear と Release の分離 | **達成（補助機能）** | mount 3 ms、Clear 2 ms（in-kernel 3 µs）、Release 合計 100 µs。100 回・10,000 回反復で alloc p50 1.9–2.0 ms（p99 2.3 ms）、約 250 workspace/s、mount 失敗 0、max_pending 0。0/10k/100k/1M sweep は完了（§11）。FS 本体性能には計上しない |
+| R6 | VFS: read/write、mmap、truncate、rename、unlink、hardlink、symlink、mode、readdir | **一部** | ripgrep の `cargo build`、npm ci、pnpm install、cargo clean/incremental/test が FS 本体評価で完走（3/3）。pnpm は RustFS 0.63 s vs ext4 0.15 s。git/pnpm/go を含む実 CI ツール列の通し確認は未完了 |
+| R7 | mount ごとの namespace/data、base の read-only、COW 失敗時の旧データ保持、per-ctx lock | **達成** | 64 同時 mount で隔離・hash 不変・部分上書き・COW 失敗を確認（補助機能の clone 経路）。通常 mount の参照寿命・回収は §11 |
 
 ## 7. 評価指標の現状
+
+§12 に FS 本体（checkpoint/clone なし）の再評価を追加した。M1/M4/M5/M6 の
+FS 本体に関する値は §12 と `research/fs-body.md` を参照。
 
 | 指標 | 状態 | 備考 |
 |---|---|---|
 | M1 | 一部 | 合成 tree と Cargo build は測定。複数 workload の同一条件比較は未完 |
 | M2 | 達成 | 512 MiB–4 GiB。512 MiB で W=32、1 GiB で W=64 |
 | M3 | 達成 | 64 mount（ctx 上限）。1 GiB で 64 workspace |
-| M4 | 一部 | OSS build の user/sys は記録。FS 間の分離比較は未整理 |
+| M4 | 一部 | OSS build の user/sys と rdtsc cycles/op を記録（§12）。ハードウェア PMU が GitHub-hosted runner で非公開のため L1/L2/LLC/TLB miss・instructions/op は未測定。FS 間の分離比較は §12 |
 | M5 | 一部 | cgroup peak と image を別掲。合算した総 DRAM の比較表は未作成 |
-| M6 | 一部 | cgroup io.stat を clone matrix で記録 |
+| M6 | 一部 | FS 本体の disk 使用・物理 write・write amp は §12。clone matrix は補助機能側で記録 |
 | M7 | 達成 | COW 増幅 1.00×、private backing は変更バイトと同量 |
 | M8 | 一部 | module build 約 8–10 s、insmod 4–11 ms、image 1.6 MB (10k)〜164 MiB (1M) |
 
@@ -186,5 +193,60 @@ D-state、build 主体の page cache 削減）は §9 と HANDOFF の Backlog �
 注記: この §11 の測定は主に Action・prebuilt 配置・checkpoint/clone・
 Clear/Release という補助機能と導入経路の検証である。§2.1 の **FS 本体性能**
 （checkpoint/clone なしの通常操作、read/write/meta、スケール、キャッシュ・TLB、
-メモリ予算、ディスク増幅、npm/pnpm/cargo）の独立評価は別途行い、その結果を
-FS 本体性能として記録する。§11 の優位を FS 本体性能の根拠にしない。
+メモリ予算、ディスク増幅、npm/pnpm/cargo）の独立評価は §12 と
+`research/fs-body.md` に記録する。§11 の優位を FS 本体性能の根拠にしない。
+
+## 12. FS 本体性能の再評価（2026-12-20、checkpoint/clone なし）
+
+詳細な表と考察は `research/fs-body.md`、集約 CSV は `results/fs-body/`。
+生データは run `50624866626`（micro）、`50624633941`（read/perf/scale/memory/
+workloads）、`50625074101`（disk）の artifact。RustFS は通常 writer mount
+（`rustfs_mem_blocks=0`、`rustfs_checkpoint=` なし）で、module は最新 source を
+local build。比較は ext4（loop image, default journal）と tmpfs。各 suite は
+同一 runner 上で FS をランダム順に回し、特に記さない限り中央値。job ごとに
+CPU が異なるため絶対値は run 内比較のみ有効。
+
+| 領域 | 結果（RustFS と ext4 / tmpfs） | 状態 |
+|---|---|---|
+| 通常操作（10k × 4K, 1t） | create 0.44× / 1.19×、read 0.61× / 1.20×、write 0.72× / 1.89×、rename 0.20× / 0.95×、unlink 0.29× / 0.69×（RustFS/ext4, RustFS/tmpfs の mean ns 比）。stat/open warm は 1.0× | 小ファイル metadata は ext4 より速い。tmpfs には create/read/write で劣る |
+| サイズ 64B–16MiB | 64B-4K は ext4 より速いが、64K 以上で大ファイル read は 3.0–4.7× ext4、1.9–2.3× tmpfs、write は最大 9.1× ext4 / 3.3× tmpfs | **一部**。大ファイル data path が弱点 |
+| ファイル数 1k→1M | create 1.16×劣化（ext4 3.89×）、rename 1.65×（3.49×）、unlink 1.90×（4.21×）、read 1.03×。1M readdir は RustFS 337 ns/entry vs ext4 142 ns（2.37×遅い） | metadata は flat だが readdir と extent/name 処理に課題 |
+| 並列度 1→16t | create/read/write の T16 倍率は RustFS 2.5/4.1/4.9×、ext4 6.7/7.0/5.1×、tmpfs 5.0/9.2/10.3×。per-ctx mutex と per-4K lock で直列化 | **一部**。並列 write/read の伸びが悪い |
+| メモリ予算（50k×4K=200MB, cgroup） | 128M: RustFS 2/2 完走 4.67 s、ext4 2/2 10.53 s、tmpfs 0/2 OOM。256/512M: RustFS 4.08/1.16 s vs ext4 11.89/6.21 s。1G/4G: tmpfs 0.38 s < RustFS 0.66 s < ext4 1.04–1.94 s | 制限時は RustFS が ext4 より速い。余裕時は tmpfs が最速。RustFS peak 268 MB（tmpfs 252 MB） |
+| ディスク・write amp | 50k×64B: RustFS 3.20 MB・write amp 1.04×、ext4 206 MB・72.6×、tmpfs 204.8 MB RAM。4K 以上は RustFS 1.00–1.04×。RustFS は unlink で disk を解放しない（data は残る） | 小ファイルで ext4 の block/journal 増幅を避けられる。metadata 揮発の効果を含む |
+| 実 workload | npm 1.29 vs 1.32/1.28 s、pnpm 0.63 vs 0.15/0.11 s（install 相が遅い）、cargo 19.33 vs 19.12/19.00 s（clean/incr/test ほぼ同等、peak RustFS 1.29 GB vs tmpfs 0.92 GB） | cargo 主体は同等〜わずか不利、pnpm は不利 |
+| CPU/cache/TLB | PMU 非公開のため L1/L2/LLC/TLB miss と instructions/op は **未測定**。rdtsc cycles/op と software events は取得: 例 4K read 3,324 cycles RustFS vs 2,569 tmpfs vs 5,227 ext4 | **未達（測定基盤）**。PMU のある環境が必要 |
+
+### root cause（実装と測定から）
+
+- **read が ext4 に負ける条件**: 大ファイル warm read。`read_iter` が 4 KiB ごとに
+  backing file の `kernel_read()`（copy 1）→ `copy_to_iter()`（copy 2）を行い、
+  さらに per-ctx mutex、extent の先頭からの lookup、stats 更新を通るため、
+  1 MiB で 256 回の固定費が乗る。ext4/tmpfs は page cache から 1 copy のみ。
+  cold 大ファイルは disk 律速で ext4 と同等、cold 小ファイルは RustFS が
+  dense backing の readahead で ext4 より速い。
+- **tmpfs との差**: tmpfs は backing file を持たず page cache そのもの。
+  RustFS は direct path でも backing file の page cache を経るため、
+  1 copy 増・別 VFS read/write・extent map・per-4K lock が残る。
+  small warm read は syscall 固定費が支配的で差は 1.1–1.2×、write は 1.8–1.9×、
+  大ファイルは 1.9–3.3×。
+- **不要な処理**: create の 7 回の lock/unlock（create+mode+aux+FileData+
+  iget 内 stat/open/aux）、name の二重 write と byte 単位 `ChunkedVec`、
+  入力名の再 hash、remove の二重 find、per-4K lock/stats、append の全 extent
+  線形 scan、readdir の全 slot 走査・二重 copy・`dctx->pos` 無視、
+  evict の histogram 計測。詳細と行番号は `research/fs-body.md` §10。
+- **L2**: 48 B Node / 12 B Child / 24 B Extent / 64 B FileData で、small file の
+  hot path は 1 cache line に収まる。一方 lookup は table/Node/Name の 3 本の
+  離れた stream、100k で Node 4.8 MB が L2 2 MiB を超える。`ChunkedVec` の
+  要素アクセスは runtime 除算を通り、`read_folio` は memset+copy の 2 pass、
+  `kmalloc(4104)` は 8 KiB slab 丸めの可能性。PMU がないため miss 率は
+  未確定であり、構造と作業量からの評価に留める。
+- **メモリを増やさずに高速化する余地**: 4K ごとの lock/Guard を syscall 単位に
+  まとめる、stats/計測を外す、`ChunkedVec`/name を slice 単位にする、
+  create の多重 lock と二重 find を統合、readdir cursor と name 1 copy、
+  extent append fast path/cursor、per-ctx lock の cacheline 分離。
+  いずれも Node/Child/Extent/FileData のサイズや backing file 構造を変えず、
+  追加 DRAM なしで実装可能。実装と A/B 検証は未実施（次の作業候補）。
+- **性能上限の扱い**: 現状の性能は「既存実装の性能」であり、FS のあるべき
+  上限ではない。1 copy 化や page cache 直結はアーキテクチャ変更になるため
+  Phase 1 の範囲と分けて判断する。
