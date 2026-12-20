@@ -15,6 +15,9 @@ on:
       workload_reps:
         description: "repetitions for npm/pnpm/cargo suite"
         default: "3"
+      pnpm_reps:
+        description: "repetitions for the pnpm syscall/counter probe"
+        default: "3"
       scale_n:
         description: "file counts for the scale suite"
         default: "1000 10000 100000 1000000"
@@ -310,6 +313,7 @@ jobs:
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
             SEED="${{ inputs.seed || '1' }}" \
+            PNPMPROBE_REPS="${{ inputs.pnpm_reps || '3' }}" \
             bash experiments/bench/fs_body_eval.sh pnpmprobe fs-body-workloads
           sudo chown -R "$(id -u):$(id -g)" fs-body-workloads || true
       - name: kernel log
