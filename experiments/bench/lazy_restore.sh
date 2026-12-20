@@ -97,6 +97,7 @@ workload() {
 		local t0 t1
 
 		[ -n "$CARGO_PROJECT" ] || return 1
+		rm -rf "$CARGO_PROJECT/target"
 		t0=$(now)
 		( cd "$CARGO_PROJECT" && CARGO_HOME="$MNT" CARGO_NET_OFFLINE=true \
 			cargo build --quiet ) || return 1
