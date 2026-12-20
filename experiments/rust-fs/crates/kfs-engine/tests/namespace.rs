@@ -15,11 +15,12 @@ fn create_lookup_readdir() {
     assert_eq!(n.lookup(ROOT, b"a").unwrap(), Some(a));
     assert_eq!(n.lookup(ROOT, b"b").unwrap(), Some(b));
     assert_eq!(n.lookup(ROOT, b"c").unwrap(), None);
-    let names: Vec<_> = n
+    let mut names: Vec<_> = n
         .readdir(ROOT)
         .unwrap()
         .map(|(s, _)| n.stored_view(&s).unwrap().to_vec())
         .collect();
+    names.sort();
     assert_eq!(names, vec![b"a".to_vec(), b"b".to_vec()]);
     assert_eq!(n.create(ROOT, b"a", Kind::File), Err(Error::Exists));
 }

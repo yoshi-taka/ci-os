@@ -1,27 +1,57 @@
-//! Fallible byte arena for names, with intrusive size-class free lists.
+//! Fallible byte arena for names, with fixed 8-byte size-class free lists.
 //!
-//! Free ranges store their own header, so the arena needs no side table and
-//! works over any byte storage (`Vec<u8>` in userspace, `ChunkedVec` in the
-//! kernel). Allocation and free are O(1): a range goes on the list for its
-//! power-of-two class, and an allocation splits a larger block if needed.
-//! Coalescing is deliberately absent: scanning one global free list was
-//! quadratic once many small holes existed (1M unlinks, measured).
+//! Every allocation occupies a fixed class block of 8, 16, ..., 256 bytes
+//! (32 classes for names up to 255 B). There are no block headers, no
+//! splitting and no coalescing: the first four bytes of a free block store
+//! the next free-list link. Allocation and free are O(1) with no free-list
+//! scan, and fragmentation is bounded to at most 7 bytes per live name.
+//! This works over any byte storage (`Vec<u8>` in userspace, `ChunkedVec`
+//! in the kernel).
 
 use core::cmp::Ordering;
 
 use crate::{Error, Result};
 
 pub const NIL: u32 = u32::MAX;
-const HDR: u32 = 8;
-/// Size classes: 8, 16, 32, ... 256 bytes (names are at most 255).
-const NCLASS: usize = 6;
 
-fn class_for(len: u32) -> usize {
-    let mut c = 0;
-    while (HDR << c) < len.max(HDR) {
-        c += 1;
+/// Shared word-at-a-time hash for names. Processing 8-byte chunks cuts
+/// instructions and serial-multiply dependency versus byte-at-a-time FNV
+/// while keeping the same probe distribution on the CI name sets.
+#[inline]
+pub fn hash_bytes(name: &[u8]) -> u64 {
+    const K: u64 = 0x517c_c1b7_2722_0a95;
+    let mut h = 0xcbf2_9ce4_8422_2325u64
+        ^ (name.len() as u64).wrapping_mul(K);
+    let mut chunks = name.chunks_exact(8);
+    for c in &mut chunks {
+        let mut b = [0u8; 8];
+        b.copy_from_slice(c);
+        h = (h ^ u64::from_le_bytes(b)).wrapping_mul(K);
     }
-    c.min(NCLASS - 1)
+    let rem = chunks.remainder();
+    if !rem.is_empty() {
+        let mut b = [0u8; 8];
+        b[..rem.len()].copy_from_slice(rem);
+        h = (h ^ u64::from_le_bytes(b)).wrapping_mul(K);
+    }
+    h
+}
+/// Size classes: 8, 16, 24, ..., 256 bytes (32 classes for names <= 255 B).
+const NCLASS: usize = 32;
+
+#[inline]
+fn class_for(len: u32) -> usize {
+    let c = len.saturating_sub(1) / 8;
+    if c as usize >= NCLASS {
+        NCLASS - 1
+    } else {
+        c as usize
+    }
+}
+
+#[inline]
+fn block_bytes(cls: usize) -> usize {
+    (cls + 1) * 8
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -206,69 +236,63 @@ impl<S: ByteStorage> NameArena<S> {
         Ok(used + NCLASS * 4)
     }
 
-    /// Copy `name` into the arena, reusing a free range when possible.
+    /// Copy `name` into the arena, reusing a block of its exact size class.
+    #[inline]
     pub fn alloc(&mut self, name: &[u8]) -> Result<NameRange> {
-        let need = u32::try_from(name.len()).map_err(|_| Error::Invalid)?;
-        if need == 0 {
+        let need = name.len();
+        let need_u32 = u32::try_from(need).map_err(|_| Error::Invalid)?;
+        if need == 0 || need > 255 {
             return Err(Error::Invalid);
         }
-        let mut cls = class_for(need);
-        while cls < NCLASS {
-            // A class covers a range of lengths, so a block may still be too
-            // small: walk the list and unlink the first fit.
-            let mut prev = NIL;
-            let mut cur = self.free_head[cls];
-            while cur != NIL {
-                let (next, len) = self.header(cur);
-                if len >= need {
-                    if prev == NIL {
-                        self.free_head[cls] = next;
-                    } else {
-                        self.set_next(prev, next);
-                    }
-                    let rest = len - need;
-                    if rest >= HDR {
-                        let roff = cur + need;
-                        let rc = class_for(rest);
-                        let rhead = self.free_head[rc];
-                        self.write_header(roff, rhead, rest);
-                        self.free_head[rc] = roff;
-                    }
-                    if !self.write(cur as usize, name) {
-                        return Err(Error::NoMem);
-                    }
-                    return Ok(NameRange {
-                        off: cur,
-                        len: need,
-                    });
-                }
-                prev = cur;
-                cur = next;
+        let cls = class_for(need_u32);
+        let block = block_bytes(cls);
+        let head = self.free_head[cls];
+        if head != NIL {
+            let mut raw = [0u8; 4];
+            if !self.store.read_bytes(head as usize, &mut raw) {
+                return Err(Error::Invalid);
             }
-            cls += 1;
+            let next = u32::from_le_bytes(raw);
+            self.free_head[cls] = next;
+            if !self.store.write_bytes(head as usize, name) {
+                return Err(Error::NoMem);
+            }
+            return Ok(NameRange {
+                off: head,
+                len: need_u32,
+            });
         }
         let off = u32::try_from(self.store.len()).map_err(|_| Error::NoMem)?;
-        let end = usize::try_from(off.checked_add(need).ok_or(Error::NoMem)?)
+        let end = usize::try_from(off.checked_add(block as u32).ok_or(Error::NoMem)?)
             .map_err(|_| Error::NoMem)?;
-        self.store.try_reserve(need as usize)?;
-        if !self.store.append_bytes(name) || self.store.len() != end {
+        self.store.try_reserve(block)?;
+        let zeros = [0u8; 256];
+        if !self.store.append_bytes(&zeros[..block]) || self.store.len() != end {
             return Err(Error::NoMem);
         }
-        Ok(NameRange { off, len: need })
+        if !self.store.write_bytes(off as usize, name) {
+            return Err(Error::NoMem);
+        }
+        Ok(NameRange {
+            off,
+            len: need_u32,
+        })
     }
 
-    /// Return a range; ranges shorter than a header are dropped.
+    /// Return a range to its size class free list.
     pub fn free(&mut self, r: NameRange) {
-        if r.len < HDR {
+        if r.len == 0 {
             return;
         }
-        let c = class_for(r.len);
-        let head = self.free_head[c];
-        self.write_header(r.off, head, r.len);
-        self.free_head[c] = r.off;
+        let cls = class_for(r.len);
+        let head = self.free_head[cls];
+        if self.store.write_bytes(r.off as usize, &head.to_le_bytes()) {
+            self.free_head[cls] = r.off;
+        }
     }
 
     /// Compare a stored name with `name` (binary-search friendly).
+    #[inline]
     pub fn cmp(&self, r: NameRange, name: &[u8]) -> Ordering {
         if let Some(s) = self.slice_ref(r) {
             return s.cmp(name);
@@ -311,6 +335,7 @@ impl<S: ByteStorage> NameArena<S> {
     }
 
     /// Copy a stored name into `out`.
+    #[inline]
     pub fn get(&self, r: NameRange, out: &mut [u8]) -> bool {
         if out.len() < r.len as usize {
             return false;
@@ -324,59 +349,25 @@ impl<S: ByteStorage> NameArena<S> {
     }
 
     /// Zero-copy view into a stored name when it lies in one chunk.
+    #[inline]
     pub fn slice_ref(&self, r: NameRange) -> Option<&[u8]> {
         self.store.slice_bytes(r.off as usize, r.len as usize)
     }
 
-    /// FNV-1a hash of a stored name without per-byte storage dispatch.
+    /// Hash a stored name through the shared word-at-a-time function.
     pub fn hash(&self, r: NameRange) -> u64 {
-        let mut h = 0xcbf2_9ce4_8422_2325u64;
         if let Some(s) = self.slice_ref(r) {
-            for &b in s {
-                h ^= b as u64;
-                h = h.wrapping_mul(0x100_0000_01b3);
-            }
-            return h;
+            return hash_bytes(s);
         }
         let n = r.len as usize;
-        for i in 0..n {
-            if let Some(b) = self.store.get(r.off as usize + i) {
-                h ^= b as u64;
-                h = h.wrapping_mul(0x100_0000_01b3);
-            }
+        if n == 0 || n > 255 {
+            return hash_bytes(&[]);
         }
-        h
-    }
-
-    fn header(&self, off: u32) -> (u32, u32) {
-        let mut raw = [0u8; 8];
-        let ok = self.store.read_bytes(off as usize, &mut raw);
-        if !ok {
-            return (0, 0);
+        let mut buf = [0u8; 255];
+        if !self.store.read_bytes(r.off as usize, &mut buf[..n]) {
+            return hash_bytes(&[]);
         }
-        let next = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
-        let len = u32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]);
-        (next, len)
-    }
-
-    fn set_next(&mut self, off: u32, next: u32) {
-        if !self
-            .store
-            .write_bytes(off as usize, &next.to_le_bytes())
-        {
-            self.store.set(off as usize, next as u8);
-        }
-    }
-
-    fn write_header(&mut self, off: u32, next: u32, len: u32) {
-        let mut raw = [0u8; 8];
-        raw[..4].copy_from_slice(&next.to_le_bytes());
-        raw[4..].copy_from_slice(&len.to_le_bytes());
-        let _ = self.store.write_bytes(off as usize, &raw);
-    }
-
-    fn write(&mut self, off: usize, data: &[u8]) -> bool {
-        self.store.write_bytes(off, data)
+        hash_bytes(&buf[..n])
     }
 
     /// Free-list occupancy: (blocks, bytes) currently reusable in the arena.
@@ -384,22 +375,27 @@ impl<S: ByteStorage> NameArena<S> {
     pub fn free_stats(&self) -> (usize, usize) {
         let mut blocks = 0usize;
         let mut bytes = 0usize;
-        let limit = self.store.len() / HDR as usize + 1;
+        let limit = self.store.len() / 8 + 1;
         for cls in 0..NCLASS {
             let mut cur = self.free_head[cls];
             let mut guard = 0usize;
             while cur != NIL && guard < limit {
-                let (next, len) = self.header(cur);
-                if len < HDR {
+                let mut raw = [0u8; 4];
+                if !self.store.read_bytes(cur as usize, &mut raw) {
                     break;
                 }
                 blocks += 1;
-                bytes += len as usize;
-                cur = next;
+                bytes += block_bytes(cls);
+                cur = u32::from_le_bytes(raw);
                 guard += 1;
             }
         }
         (blocks, bytes)
+    }
+
+    /// Number of size-class free heads serialized after the byte store.
+    pub const fn image_tail_bytes() -> usize {
+        NCLASS * 4
     }
 }
 

@@ -69,7 +69,7 @@ extern s64 rustfs_write_prepare(u32 ctx, u32 h, u64 pos, u64 len,
 				u32 *count);
 extern s64 rustfs_write_commit(u32 ctx, u32 h, u64 pos, u64 doff, u64 len);
 extern s64 rustfs_file_fsync_range(u32 ctx, u32 h, u64 *off, u64 *len);
-extern s64 rustfs_extent_page(u32 ctx, u32 h, u64 pos, u64 len, u64 *out);
+extern s64 rustfs_extent_run(u32 ctx, u32 h, u64 pos, u64 *out_off, u64 *out_len);
 extern void rustfs_truncate_file(u32 ctx, u32 h, u64 size);
 
 extern u64 rustfs_ns_root(u32 ctx);
@@ -2330,20 +2330,150 @@ static int rustfs_fsync(struct file *file, loff_t start, loff_t end, int datasyn
  * mmap_direct) qualify; small files keep their dense 8-byte placement.
  */
 extern vm_fault_t filemap_fault(struct vm_fault *vmf);
+extern vm_fault_t filemap_page_mkwrite(struct vm_fault *vmf);
 
-static vm_fault_t rustfs_direct_fault(struct vm_fault *vmf)
+#define RUSTFS_DIRECT_AROUND 16UL /* pages in an aligned fault-around window */
+
+static vm_fault_t rustfs_direct_fault(struct vm_fault *vmf);
+static vm_fault_t rustfs_direct_single(struct vm_fault *vmf);
+
+/* Resolve one file page to a backing page, optionally only when already
+ * uptodate in the backing page cache (fault-around uses that for neighbours
+ * so cold faults do not trigger extra disk reads). */
+static struct page *rustfs_direct_page(struct rustfs_mount *m, u64 doff,
+				       bool might_read)
+{
+	struct rustfs_be_dest d;
+	struct page *page;
+	bool priv = doff >= RUSTFS_BASE_LIMIT;
+
+	if (rustfs_be_resolve(m, priv, priv ? doff - RUSTFS_BASE_LIMIT : doff,
+			      &d) || !d.f || (d.off & (PAGE_SIZE - 1)) ||
+	    d.contig < PAGE_SIZE)
+		return ERR_PTR(-EIO);
+	if (might_read)
+		page = read_mapping_page(file_inode(d.f)->i_mapping,
+					 d.off >> PAGE_SHIFT, NULL);
+	else {
+		page = find_get_page(file_inode(d.f)->i_mapping,
+				     d.off >> PAGE_SHIFT);
+		if (page && !PageUptodate(page)) {
+			put_page(page);
+			page = NULL;
+		}
+		if (!page)
+			return ERR_PTR(-EAGAIN);
+	}
+	return page;
+}
+
+/* Read-only fault-around: map an aligned 16-page window of backing pages
+ * directly. Pages absent from the backing cache are left for their own
+ * faults (no synchronous extra I/O in the read-only fault path). */
+static vm_fault_t rustfs_direct_fault_around(struct vm_fault *vmf)
+{
+	struct file *file = vmf->vma->vm_file;
+	struct inode *inode = file_inode(file);
+	struct rustfs_mount *m = inode->i_sb->s_fs_info;
+	u32 ctx = rustfs_ctx(inode->i_sb);
+	u32 h = rustfs_handle(inode);
+	u64 fsz = (u64)i_size_read(inode);
+	unsigned long vstart = vmf->vma->vm_pgoff;
+	unsigned long vend = vstart + vma_pages(vmf->vma);
+	unsigned long fend = (unsigned long)(fsz >> PAGE_SHIFT);
+	unsigned long start = vmf->pgoff & ~(RUSTFS_DIRECT_AROUND - 1);
+	unsigned long end = start + RUSTFS_DIRECT_AROUND;
+	unsigned long p;
+	bool mapped_current = false;
+	vm_fault_t err = 0;
+
+	if (start < vstart)
+		start = vstart;
+	if (end > vstart + vma_pages(vmf->vma))
+		end = vstart + vma_pages(vmf->vma);
+	if (end > fend)
+		end = fend;
+	p = start;
+	while (p < end) {
+		u64 off = (u64)p << PAGE_SHIFT;
+		u64 doff = 0, avail = 0;
+		unsigned long run;
+		s64 r = rustfs_extent_run(ctx, h, off, &doff, &avail);
+
+		if (r) {
+			p++;
+			continue;
+		}
+		run = (unsigned long)(avail >> PAGE_SHIFT);
+		if (!run)
+			run = 1;
+		if (run > end - p)
+			run = end - p;
+		while (run) {
+			struct page *page;
+			unsigned long addr;
+
+			page = rustfs_direct_page(m, doff, p == vmf->pgoff);
+			if (IS_ERR(page)) {
+				if (PTR_ERR(page) != -EAGAIN &&
+				    p == vmf->pgoff && !err)
+					err = PTR_ERR(page) == -ENOMEM ?
+						VM_FAULT_OOM : VM_FAULT_SIGBUS;
+				goto next;
+			}
+			addr = vmf->vma->vm_start +
+			       ((p - vmf->vma->vm_pgoff) << PAGE_SHIFT);
+			if (vmf_insert_page(vmf->vma, addr, page) &
+			    (VM_FAULT_OOM | VM_FAULT_SIGBUS)) {
+				if (p == vmf->pgoff && !err)
+					err = VM_FAULT_SIGBUS;
+			} else if (p == vmf->pgoff) {
+				mapped_current = true;
+			}
+			put_page(page);
+next:
+			p++;
+			doff += PAGE_SIZE;
+			run--;
+		}
+	}
+	if (err)
+		return err;
+	if (mapped_current)
+		return VM_FAULT_NOPAGE;
+	/* Current page was not cached (or not mapped): fall back to one-page
+	 * fault handling so the page is read from backing. */
+	return rustfs_direct_single(vmf);
+}
+
+static vm_fault_t rustfs_direct_single(struct vm_fault *vmf)
 {
 	struct file *file = vmf->vma->vm_file;
 	struct inode *inode = file_inode(file);
 	struct rustfs_mount *m = inode->i_sb->s_fs_info;
 	u32 ctx = rustfs_ctx(inode->i_sb);
 	loff_t pos = (loff_t)vmf->pgoff << PAGE_SHIFT;
-	loff_t size = i_size_read(inode);
-	struct rustfs_be_dest d;
+	u64 doff = 0, avail = 0;
 	struct page *page;
-	u64 doff = 0;
 	s64 r;
-	bool priv;
+
+	r = rustfs_extent_run(ctx, rustfs_handle(inode), (u64)pos, &doff,
+			       &avail);
+	if (r || avail < PAGE_SIZE)
+		return filemap_fault(vmf);
+	page = rustfs_direct_page(m, doff, true);
+	if (IS_ERR(page))
+		return PTR_ERR(page) == -ENOMEM ? VM_FAULT_OOM : VM_FAULT_SIGBUS;
+	vmf->page = page;
+	return 0;
+}
+
+static vm_fault_t rustfs_direct_fault(struct vm_fault *vmf)
+{
+	struct inode *inode = file_inode(vmf->vma->vm_file);
+	struct rustfs_mount *m = inode->i_sb->s_fs_info;
+	loff_t pos = (loff_t)vmf->pgoff << PAGE_SHIFT;
+	loff_t size = i_size_read(inode);
 
 	if (!m || !m->be || !m->be->mmap_direct || !rustfs_has_handle(inode))
 		return VM_FAULT_SIGBUS;
@@ -2351,27 +2481,39 @@ static vm_fault_t rustfs_direct_fault(struct vm_fault *vmf)
 		return VM_FAULT_SIGBUS;
 	if ((u64)(size - pos) < PAGE_SIZE)
 		return filemap_fault(vmf);
-	r = rustfs_extent_page(ctx, rustfs_handle(inode), (u64)pos,
-			       PAGE_SIZE, &doff);
-	if (r || (doff & (PAGE_SIZE - 1)))
-		return filemap_fault(vmf);
-	priv = doff >= RUSTFS_BASE_LIMIT;
-	if (rustfs_be_resolve(m, priv,
-			      priv ? doff - RUSTFS_BASE_LIMIT : doff, &d))
-		return VM_FAULT_SIGBUS;
-	if (!d.f || (d.off & (PAGE_SIZE - 1)) || d.contig < PAGE_SIZE)
-		return filemap_fault(vmf);
-	page = read_mapping_page(file_inode(d.f)->i_mapping,
-				 d.off >> PAGE_SHIFT, NULL);
-	if (IS_ERR(page))
-		return PTR_ERR(page) == -ENOMEM ? VM_FAULT_OOM :
-						  VM_FAULT_SIGBUS;
-	vmf->page = page;
-	return 0;
+	if (!(vmf->vma->vm_flags & VM_WRITE)) {
+		u64 doff = 0, avail = 0;
+		s64 r = rustfs_extent_run(rustfs_ctx(inode->i_sb),
+					  rustfs_handle(inode), (u64)pos,
+					  &doff, &avail);
+
+		if (r || avail < PAGE_SIZE)
+			return filemap_fault(vmf);
+		return rustfs_direct_fault_around(vmf);
+	}
+	return rustfs_direct_single(vmf);
+}
+
+static vm_fault_t rustfs_direct_page_mkwrite(struct vm_fault *vmf)
+{
+	struct file *file = vmf->vma->vm_file;
+	struct inode *inode = file_inode(file);
+	struct folio *folio = page_folio(vmf->page);
+
+	if (!folio || !folio->mapping)
+		return VM_FAULT_NOPAGE;
+	/* Partial/last or unaligned pages use the VFS folio fallback. */
+	if (folio->mapping == inode->i_mapping)
+		return filemap_page_mkwrite(vmf);
+	file_update_time(file);
+	folio_lock(folio);
+	folio_wait_stable(folio);
+	return VM_FAULT_LOCKED;
 }
 
 static const struct vm_operations_struct rustfs_direct_vm_ops = {
 	.fault = rustfs_direct_fault,
+	.page_mkwrite = rustfs_direct_page_mkwrite,
 };
 
 static int rustfs_mmap(struct file *file, struct vm_area_struct *vma)
@@ -2380,8 +2522,11 @@ static int rustfs_mmap(struct file *file, struct vm_area_struct *vma)
 	struct rustfs_mount *m = inode->i_sb->s_fs_info;
 
 	if (S_ISREG(inode->i_mode) && m && m->be && m->be->mmap_direct &&
-	    !(vma->vm_flags & VM_WRITE) && rustfs_has_handle(inode)) {
+	    rustfs_has_handle(inode) &&
+	    !((vma->vm_flags & VM_SHARED) && (vma->vm_flags & VM_WRITE) &&
+	      m->clone)) {
 		file_accessed(file);
+		vm_flags_set(vma, VM_MIXEDMAP);
 		vma->vm_ops = &rustfs_direct_vm_ops;
 		return 0;
 	}

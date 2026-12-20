@@ -472,6 +472,7 @@ impl<S: ChunkSource + Clone, const INLINE: usize, const INDEX: usize> TableStore
         self.buddy.alloc(&mut self.mem, order)
     }
 
+    #[inline]
     fn cap(&self, t: u64) -> usize {
         if t == 0 {
             0
@@ -480,8 +481,13 @@ impl<S: ChunkSource + Clone, const INLINE: usize, const INDEX: usize> TableStore
         }
     }
 
+    #[inline]
     fn get(&self, t: u64, i: usize) -> Option<Child> {
-        if t == 0 || i >= self.cap(t) {
+        if t == 0 {
+            return None;
+        }
+        let order = order_of(t);
+        if i >= (1usize << order) {
             return None;
         }
         self.mem.get(off_of(t) + i).copied()

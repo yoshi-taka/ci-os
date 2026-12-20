@@ -59,7 +59,7 @@ fn digest(bytes: &[u8]) -> u64 {
 fn clones_share_one_image() {
     // 200 dirs x 500 files = 100k; miri only checks UB, so it runs small.
     let (ndirs, nfiles, nclones) = if cfg!(miri) {
-        (2, 8, 2)
+        (2, 8, 3)
     } else {
         (200, 500, 64)
     };

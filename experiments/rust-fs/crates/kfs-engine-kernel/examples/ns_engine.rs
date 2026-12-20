@@ -64,6 +64,9 @@ struct Extra {
     record_allocs: u64,
     record_reuses: u64,
     record_frees: u64,
+    name_arena_bytes: usize,
+    name_free_blocks: usize,
+    name_free_bytes: usize,
 }
 
 trait BenchNs {
@@ -128,8 +131,12 @@ impl BenchNs for FixedNs {
         self.stats()
     }
     fn op_extra(&self) -> Extra {
+        let (name_arena_bytes, name_free_blocks, name_free_bytes) = self.name_memory();
         Extra {
             table_slots: self.tables().arena().0,
+            name_arena_bytes,
+            name_free_blocks,
+            name_free_bytes,
             ..Extra::default()
         }
     }
@@ -191,6 +198,7 @@ impl BenchNs for PackedNs {
             record_allocs: allocs,
             record_reuses: reuses,
             record_frees: frees,
+            ..Extra::default()
         }
     }
 }
@@ -324,7 +332,8 @@ fn print_line(
          ns={ns},ns_per_op={:.3},build_ns={build_ns},mem_bytes={},struct_bytes={struct_bytes},\
          table_slots={},record_live_bytes={},record_arena_bytes={},record_free_blocks={},\
          record_free_bytes={},record_allocs={},record_reuses={},record_frees={},\
-         rehashes={},inserts={},removes={},probes={},lookups={},probes_max={}",
+         rehashes={},inserts={},removes={},probes={},lookups={},probes_max={},\
+         name_arena_bytes={},name_free_blocks={},name_free_bytes={}",
         ns as f64 / ops.max(1) as f64,
         source,
         ex.table_slots,
@@ -341,6 +350,9 @@ fn print_line(
         st.probes,
         st.lookups,
         st.probes_max,
+        ex.name_arena_bytes,
+        ex.name_free_blocks,
+        ex.name_free_bytes,
     );
 }
 

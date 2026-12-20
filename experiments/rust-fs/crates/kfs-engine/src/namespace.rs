@@ -21,7 +21,7 @@ use alloc::vec::Vec;
 use core::cell::Cell;
 use core::cmp::Ordering;
 
-use crate::name_arena::{ByteStorage, NameArena, NameRange};
+use crate::name_arena::{hash_bytes, ByteStorage, NameArena, NameRange};
 use crate::{Error, Result};
 
 pub type Ino = u64;
@@ -29,6 +29,7 @@ pub type Ino = u64;
 pub const ROOT: Ino = 1;
 pub const MAX_NAME: usize = 255;
 
+#[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     Dir,
@@ -63,6 +64,7 @@ fn child_kind_tag(kind: Kind) -> u16 {
     }) << META_KIND_SHIFT
 }
 
+#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Child {
     pub ino: u32,
@@ -111,12 +113,6 @@ impl Child {
         meta: 0,
         name: [0; INLINE_NAME_MAX],
     };
-    pub const TOMB: Child = Child {
-        ino: 0,
-        meta: u16::MAX,
-        name: [0; INLINE_NAME_MAX],
-    };
-
     pub fn is_live(&self) -> bool {
         self.meta != 0 && self.meta != u16::MAX
     }
@@ -209,20 +205,24 @@ impl Child {
 
 const _: () = assert!(core::mem::size_of::<Child>() == 16);
 
+#[repr(C)]
 pub struct Node {
-    parent: u32,
-    kind: Kind,
-    nlink: u32,
-    opens: u32,
     size: u64,
     /// Hash table token; 0 means no table yet.
     table: u64,
+    parent: u32,
+    nlink: u32,
+    opens: u32,
     /// Live entries in `table`.
     children_len: u32,
-    /// Permission bits (07777), stored so a re-iget keeps them.
-    mode: u16,
     /// Caller payload (e.g. a file-data handle + 1); fits in u32.
     aux: u32,
+    /// Permission bits (07777), stored so a re-iget keeps them.
+    mode: u16,
+    kind: Kind,
+    /// Explicit padding keeps the image bytes fully initialized/deterministic
+    /// (checkpoint images copy slots verbatim, including this byte).
+    _pad: u8,
 }
 
 impl Node {
@@ -240,6 +240,7 @@ impl Node {
             children_len: 0,
             mode: 0,
             aux: 0,
+            _pad: 0,
         }
     }
 }
@@ -315,6 +316,7 @@ pub struct Stats {
     pub entries: u64,
 }
 
+#[cfg(not(kernel_build))]
 #[derive(Default)]
 struct Counters {
     lookups: Cell<u64>,
@@ -328,6 +330,10 @@ struct Counters {
     slots: Cell<u64>,
     entries: Cell<u64>,
 }
+
+#[cfg(kernel_build)]
+#[derive(Default)]
+struct Counters {}
 
 pub struct NamespaceOver<N: NodeStore, T: TableStore, S: ByteStorage> {
     nodes: N,
@@ -374,18 +380,31 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
     }
 
     pub fn stats(&self) -> Stats {
-        Stats {
-            lookups: self.counters.lookups.get(),
-            probes: self.counters.probes.get(),
-            inserts: self.counters.inserts.get(),
-            rehashes: self.counters.rehashes.get(),
-            node_allocs: self.counters.node_allocs.get(),
-            removes: self.counters.removes.get(),
-            rehash_moves: self.counters.rehash_moves.get(),
-            probes_max: self.counters.probes_max.get(),
-            slots: self.counters.slots.get(),
-            entries: self.counters.entries.get(),
+        #[cfg(kernel_build)]
+        {
+            Stats::default()
         }
+        #[cfg(not(kernel_build))]
+        {
+            Stats {
+                lookups: self.counters.lookups.get(),
+                probes: self.counters.probes.get(),
+                inserts: self.counters.inserts.get(),
+                rehashes: self.counters.rehashes.get(),
+                node_allocs: self.counters.node_allocs.get(),
+                removes: self.counters.removes.get(),
+                rehash_moves: self.counters.rehash_moves.get(),
+                probes_max: self.counters.probes_max.get(),
+                slots: self.counters.slots.get(),
+                entries: self.counters.entries.get(),
+            }
+        }
+    }
+
+    /// Name arena footprint: (arena bytes, free blocks, free bytes).
+    pub fn name_memory(&self) -> (usize, usize, usize) {
+        let (blocks, bytes) = self.names.free_stats();
+        (self.names.storage().len(), blocks, bytes)
     }
 
     /// Bytes of the namespace checkpoint image (nodes, tables, names).
@@ -542,10 +561,7 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
 
     pub fn lookup(&self, dir: Ino, name: &[u8]) -> Result<Option<Ino>> {
         let n = self.dir(dir)?;
-        Ok(self
-            .find(n, name)
-            .and_then(|i| self.table_get(n, i))
-            .map(|c| c.ino as Ino + 1))
+        Ok(self.find(n, name).map(|(_, c)| c.ino as Ino + 1))
     }
 
     pub fn create(&mut self, dir: Ino, name: &[u8], kind: Kind) -> Result<Ino> {
@@ -816,24 +832,28 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
         }
     }
 
+    #[inline]
     fn name_matches(&self, c: &Child, name: &[u8]) -> bool {
-        if let Some(s) = c.inline_name() {
-            s == name
-        } else if let Some(r) = c.arena_range() {
-            self.names.cmp(r, name) == Ordering::Equal
+        let meta = c.meta;
+        let len = (meta & 0xff) as usize;
+        if len != name.len() {
+            return false;
+        }
+        if meta & META_LONG == 0 {
+            c.name[..len] == *name
         } else {
-            false
+            let off = u32::from_le_bytes([c.name[0], c.name[1], c.name[2], c.name[3]]);
+            let r = NameRange {
+                off,
+                len: len as u32,
+            };
+            self.names.cmp(r, name) == Ordering::Equal
         }
     }
 
+    #[inline]
     fn hash_name(&self, name: &[u8]) -> u64 {
-        let mut h = 0xcbf2_9ce4_8422_2325u64;
-
-        for &b in name {
-            h ^= b as u64;
-            h = h.wrapping_mul(0x100_0000_01b3);
-        }
-        h
+        hash_bytes(name)
     }
 
     fn hash_child(&self, c: &Child) -> u64 {
@@ -846,20 +866,22 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
         }
     }
 
-    fn find_with_hash(&self, n: &Node, name: &[u8], hash: u64) -> Option<usize> {
+    #[inline]
+    fn find_with_hash(&self, n: &Node, name: &[u8], hash: u64) -> Option<(usize, Child)> {
         #[cfg(not(kernel_build))]
         self.counters.lookups.set(self.counters.lookups.get() + 1);
-        let cap = self.cap(n);
-        let mask = cap.checked_sub(1)?;
-        if !cap.is_power_of_two() {
+        let table = n.table;
+        if table == 0 {
             return None;
         }
+        let cap = self.tables.cap(table);
+        let mask = cap.checked_sub(1)?;
         let mut i = (hash as usize) & mask;
         #[cfg(not(kernel_build))]
         let mut run = 0u64;
         for _ in 0..cap {
-            match self.table_get(n, i) {
-                Some(c) if c.name_len() == 0 => return None,
+            match self.tables.get(table, i) {
+                Some(c) if c.meta == 0 => return None,
                 Some(c) => {
                     #[cfg(not(kernel_build))]
                     {
@@ -870,7 +892,7 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
                         }
                     }
                     if self.name_matches(&c, name) {
-                        return Some(i);
+                        return Some((i, c));
                     }
                 }
                 None => return None,
@@ -880,7 +902,7 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
         None
     }
 
-    fn find(&self, n: &Node, name: &[u8]) -> Option<usize> {
+    fn find(&self, n: &Node, name: &[u8]) -> Option<(usize, Child)> {
         let hash = self.hash_name(name);
         self.find_with_hash(n, name, hash)
     }
@@ -888,9 +910,7 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
     fn child_slot(&self, dir: Ino, name: &[u8]) -> Result<(usize, Child)> {
         let n = self.dir(dir)?;
         let hash = self.hash_name(name);
-        let at = self.find_with_hash(n, name, hash).ok_or(Error::NotFound)?;
-        let c = self.table_get(n, at).ok_or(Error::NotFound)?;
-        Ok((at, c))
+        self.find_with_hash(n, name, hash).ok_or(Error::NotFound)
     }
 
     fn insert_child(&mut self, dir: Ino, name: &[u8], kind: Kind) -> Result<Ino> {
@@ -1075,10 +1095,7 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
             let Some(n) = self.nodes.get(h) else {
                 return;
             };
-            let Some(i) = self.find(n, name) else {
-                return;
-            };
-            let Some(c) = self.table_get(n, i) else {
+            let Some((i, c)) = self.find(n, name) else {
                 return;
             };
             (i, c)
@@ -1589,17 +1606,24 @@ impl<N: NodeStore, T: SlotStore, S: ByteStorage> PackedNamespaceOver<N, T, S> {
     }
 
     pub fn stats(&self) -> Stats {
-        Stats {
-            lookups: self.counters.lookups.get(),
-            probes: self.counters.probes.get(),
-            inserts: self.counters.inserts.get(),
-            rehashes: self.counters.rehashes.get(),
-            node_allocs: self.counters.node_allocs.get(),
-            removes: self.counters.removes.get(),
-            rehash_moves: self.counters.rehash_moves.get(),
-            probes_max: self.counters.probes_max.get(),
-            slots: self.counters.slots.get(),
-            entries: self.counters.entries.get(),
+        #[cfg(kernel_build)]
+        {
+            Stats::default()
+        }
+        #[cfg(not(kernel_build))]
+        {
+            Stats {
+                lookups: self.counters.lookups.get(),
+                probes: self.counters.probes.get(),
+                inserts: self.counters.inserts.get(),
+                rehashes: self.counters.rehashes.get(),
+                node_allocs: self.counters.node_allocs.get(),
+                removes: self.counters.removes.get(),
+                rehash_moves: self.counters.rehash_moves.get(),
+                probes_max: self.counters.probes_max.get(),
+                slots: self.counters.slots.get(),
+                entries: self.counters.entries.get(),
+            }
         }
     }
 
@@ -1640,6 +1664,7 @@ impl<N: NodeStore, T: SlotStore, S: ByteStorage> PackedNamespaceOver<N, T, S> {
         self.records.storage().read_bytes(start, &mut out[..len])
     }
 
+    #[inline]
     fn record_header(&self, off: u32) -> Option<(u32, u8, Kind)> {
         let mut h = [0u8; PACKED_HDR];
         if !self.records.storage().read_bytes(off as usize, &mut h) {
@@ -1651,6 +1676,7 @@ impl<N: NodeStore, T: SlotStore, S: ByteStorage> PackedNamespaceOver<N, T, S> {
         Some((ino, len, kind))
     }
 
+    #[inline]
     fn record_name_eq(&self, off: u32, len: usize, name: &[u8]) -> bool {
         if len != name.len() {
             return false;
@@ -1782,15 +1808,10 @@ impl<N: NodeStore, T: SlotStore, S: ByteStorage> PackedNamespaceOver<N, T, S> {
 
     pub fn lookup(&self, dir: Ino, name: &[u8]) -> Result<Option<Ino>> {
         let n = self.dir(dir)?;
-        let hash = self.hash_name(name);
-        let Some(at) = self.find_with_hash(n, name, hash) else {
-            return Ok(None);
-        };
-        let slot = self.table_get_slot(n, at);
-        if slot == 0 {
-            return Ok(None);
-        }
-        Ok(self.record_header(slot - 1).map(|(h, _, _)| h as Ino + 1))
+        let found = self.find(n, name);
+        Ok(found
+            .and_then(|(_, slot)| self.record_header(slot - 1))
+            .map(|(h, _, _)| h as Ino + 1))
     }
 
     pub fn create(&mut self, dir: Ino, name: &[u8], kind: Kind) -> Result<Ino> {
@@ -2023,6 +2044,7 @@ impl<N: NodeStore, T: SlotStore, S: ByteStorage> PackedNamespaceOver<N, T, S> {
         Ok(n)
     }
 
+    #[inline]
     fn cap(&self, n: &Node) -> usize {
         if n.table == 0 {
             0
@@ -2031,6 +2053,7 @@ impl<N: NodeStore, T: SlotStore, S: ByteStorage> PackedNamespaceOver<N, T, S> {
         }
     }
 
+    #[inline]
     fn table_get_slot(&self, n: &Node, i: usize) -> u32 {
         if n.table == 0 {
             0
@@ -2039,28 +2062,26 @@ impl<N: NodeStore, T: SlotStore, S: ByteStorage> PackedNamespaceOver<N, T, S> {
         }
     }
 
+    #[inline]
     fn hash_name(&self, name: &[u8]) -> u64 {
-        let mut h = 0xcbf2_9ce4_8422_2325u64;
-        for &b in name {
-            h ^= b as u64;
-            h = h.wrapping_mul(0x100_0000_01b3);
-        }
-        h
+        hash_bytes(name)
     }
 
-    fn find_with_hash(&self, n: &Node, name: &[u8], hash: u64) -> Option<usize> {
+    #[inline]
+    fn find_with_hash(&self, n: &Node, name: &[u8], hash: u64) -> Option<(usize, u32)> {
         #[cfg(not(kernel_build))]
         self.counters.lookups.set(self.counters.lookups.get() + 1);
-        let cap = self.cap(n);
-        let mask = cap.checked_sub(1)?;
-        if !cap.is_power_of_two() {
+        let table = n.table;
+        if table == 0 {
             return None;
         }
+        let cap = self.tables.cap(table);
+        let mask = cap.checked_sub(1)?;
         let mut i = (hash as usize) & mask;
         #[cfg(not(kernel_build))]
         let mut run = 0u64;
         for _ in 0..cap {
-            let slot = self.table_get_slot(n, i);
+            let slot = self.tables.get(table, i);
             if slot == 0 {
                 return None;
             }
@@ -2077,7 +2098,7 @@ impl<N: NodeStore, T: SlotStore, S: ByteStorage> PackedNamespaceOver<N, T, S> {
                 }
             }
             if self.record_name_eq(off, len as usize, name) {
-                return Some(i);
+                return Some((i, slot));
             }
             i = (i + 1) & mask;
         }
@@ -2087,12 +2108,7 @@ impl<N: NodeStore, T: SlotStore, S: ByteStorage> PackedNamespaceOver<N, T, S> {
     fn child_slot(&self, dir: Ino, name: &[u8]) -> Result<(usize, u32)> {
         let n = self.dir(dir)?;
         let hash = self.hash_name(name);
-        let at = self.find_with_hash(n, name, hash).ok_or(Error::NotFound)?;
-        let slot = self.table_get_slot(n, at);
-        if slot == 0 {
-            return Err(Error::NotFound);
-        }
-        Ok((at, slot))
+        self.find_with_hash(n, name, hash).ok_or(Error::NotFound)
     }
 
     fn insert_child(&mut self, dir: Ino, name: &[u8], kind: Kind) -> Result<Ino> {
@@ -2251,13 +2267,9 @@ impl<N: NodeStore, T: SlotStore, S: ByteStorage> PackedNamespaceOver<N, T, S> {
             let Some(n) = self.nodes.get(h) else {
                 return;
             };
-            let Some(at) = self.find(n, name) else {
+            let Some((at, slot)) = self.find(n, name) else {
                 return;
             };
-            let slot = self.table_get_slot(n, at);
-            if slot == 0 {
-                return;
-            }
             (at, slot)
         };
         if self.record_header(slot - 1).map(|(h, _, _)| h) != Some(Self::handle(ino).unwrap_or(u32::MAX)) {
@@ -2318,7 +2330,7 @@ impl<N: NodeStore, T: SlotStore, S: ByteStorage> PackedNamespaceOver<N, T, S> {
         }
     }
 
-    fn find(&self, n: &Node, name: &[u8]) -> Option<usize> {
+    fn find(&self, n: &Node, name: &[u8]) -> Option<(usize, u32)> {
         let hash = self.hash_name(name);
         self.find_with_hash(n, name, hash)
     }

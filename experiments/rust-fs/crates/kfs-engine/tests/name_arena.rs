@@ -1,6 +1,6 @@
 //! Name arena: reuse, coalescing, model-based random alloc/free, exhaustion.
 
-use kfs_engine::name_arena::{ByteStorage, NameArena, NameRange};
+use kfs_engine::name_arena::{hash_bytes, ByteStorage, NameArena, NameRange};
 use kfs_engine::{Error, Result};
 use proptest::prelude::*;
 
@@ -11,34 +11,50 @@ fn get(a: &NameArena<Vec<u8>>, r: NameRange) -> Vec<u8> {
 }
 
 #[test]
-fn alloc_free_reuse() {
+fn alloc_free_reuse_exact_class() {
     let mut a = NameArena::new(Vec::new());
-    let r1 = a.alloc(b"abcdefghij").unwrap();
-    let r2 = a.alloc(b"ghij").unwrap();
+    let r1 = a.alloc(b"abcdefghij").unwrap(); // class 16
+    let r2 = a.alloc(b"ghij").unwrap(); // class 8
     assert_ne!(r1.off, r2.off);
     a.free(r1);
-    let r3 = a.alloc(b"xy").unwrap();
-    assert_eq!(r3.off, r1.off, "freed range is reused");
-    assert_eq!(get(&a, r3), b"xy");
+    // A class-16 request reuses r1's block.
+    let r3 = a.alloc(b"0123456789").unwrap();
+    assert_eq!(r3.off, r1.off, "same class reuses freed block");
+    assert_eq!(get(&a, r3), b"0123456789");
     assert_eq!(get(&a, r2), b"ghij");
+    // A class-8 request must not split or consume the class-16 block; it
+    // reuses the class-8 free list/new block instead.
+    a.free(r2);
+    let r4 = a.alloc(b"xy").unwrap();
+    assert_eq!(r4.off, r2.off);
+    assert_eq!(get(&a, r4), b"xy");
+    assert_eq!(get(&a, r3), b"0123456789");
 }
 
 #[test]
-fn reuses_a_freed_class_and_splits_larger_blocks() {
+fn fixed_classes_bound_fragmentation_and_never_scan() {
     let mut a = NameArena::new(Vec::new());
-    let r1 = a.alloc(&[7u8; 16]).unwrap();
-    let r2 = a.alloc(&[8u8; 16]).unwrap();
-    a.free(r1);
-    // Same class: the freed block comes back.
-    let r3 = a.alloc(&[9u8; 16]).unwrap();
-    assert_eq!(r3.off, r1.off);
-    assert_ne!(r3.off, r2.off);
-    // Smaller request: the block is split and the remainder stays usable.
-    a.free(r2);
-    let a1 = a.alloc(&[1u8; 8]).unwrap();
-    let a2 = a.alloc(&[2u8; 8]).unwrap();
-    assert_eq!(a1.off, r2.off);
-    assert_eq!(a2.off, r2.off + 8);
+    let lens = [8usize, 9, 16, 17, 33, 64, 129, 255];
+    let mut live = Vec::new();
+    for &l in &lens {
+        live.push((l, a.alloc(&vec![b'a'; l]).unwrap()));
+    }
+    let high = a.storage().len();
+    for round in 0..20 {
+        for (l, r) in live.iter_mut() {
+            a.free(*r);
+            *r = a.alloc(&vec![(b'a' + round) as u8; *l]).unwrap();
+        }
+    }
+    assert_eq!(a.storage().len(), high, "fixed classes reuse without growth");
+    assert_eq!(a.free_stats(), (0, 0));
+    // Mixed class sizes: freed blocks stay in their own class.
+    for (_, r) in &live {
+        a.free(*r);
+    }
+    let (blocks, bytes) = a.free_stats();
+    assert_eq!(blocks, lens.len());
+    assert!(bytes > 0);
 }
 
 #[test]
@@ -46,16 +62,8 @@ fn bulk_name_operations_and_hash_match() {
     let mut a = NameArena::new(Vec::new());
     let names: [&[u8]; 4] = [b"alpha", b"alphabet", b"beta", b"zeta"];
     let ranges: Vec<_> = names.iter().map(|n| a.alloc(n).unwrap()).collect();
-    let fnv = |name: &[u8]| {
-        let mut h = 0xcbf2_9ce4_8422_2325u64;
-        for &b in name {
-            h ^= b as u64;
-            h = h.wrapping_mul(0x100_0000_01b3);
-        }
-        h
-    };
     for (name, r) in names.iter().zip(&ranges) {
-        assert_eq!(a.hash(*r), fnv(name));
+        assert_eq!(a.hash(*r), hash_bytes(name));
         assert_eq!(a.slice_ref(*r), Some(*name));
         assert_eq!(a.cmp(*r, name), core::cmp::Ordering::Equal);
         let mut out = [0u8; 16];

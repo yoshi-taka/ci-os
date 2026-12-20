@@ -111,6 +111,7 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
         INLINE + INDEX * INDEX_SLOTS
     }
 
+    #[inline]
     pub fn get(&self, i: usize) -> Option<&T> {
         if i >= self.len {
             return None;
@@ -119,6 +120,7 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
         Some(unsafe { self.slot(i)?.assume_init_ref() })
     }
 
+    #[inline]
     pub fn get_mut(&mut self, i: usize) -> Option<&mut T> {
         if i >= self.len {
             return None;
@@ -238,18 +240,14 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
         self.len = n.min(self.len);
     }
 
+    #[inline]
     fn slot(&self, i: usize) -> Option<&MaybeUninit<T>> {
-        if self.slots == 0 {
-            return None;
-        }
         let slots = CHUNK_BYTES / core::mem::size_of::<T>();
         self.data(i / slots)?.get(i % slots)
     }
 
+    #[inline]
     fn slot_mut(&mut self, i: usize) -> Option<&mut MaybeUninit<T>> {
-        if self.slots == 0 {
-            return None;
-        }
         let slots = CHUNK_BYTES / core::mem::size_of::<T>();
         self.data_mut(i / slots)?.get_mut(i % slots)
     }
@@ -266,6 +264,7 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
 
     // ---------------- byte-range helpers (u8 storage) ----------------
 
+    #[inline]
     pub fn read_bytes(&self, off: usize, dst: &mut [u8]) -> bool {
         let end = match off.checked_add(dst.len()) {
             Some(e) => e,
@@ -292,6 +291,7 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
         true
     }
 
+    #[inline]
     pub fn write_bytes(&mut self, off: usize, src: &[u8]) -> bool {
         let end = match off.checked_add(src.len()) {
             Some(e) => e,
@@ -342,6 +342,7 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
         true
     }
 
+    #[inline]
     pub fn slice_bytes(&self, off: usize, len: usize) -> Option<&[u8]> {
         let end = off.checked_add(len)?;
         if end > self.len || self.slots == 0 {
@@ -712,6 +713,7 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
     }
 
     /// Chunk `c` as a raw slice.
+    #[inline]
     fn data(&self, c: usize) -> Option<&[MaybeUninit<T>]> {
         if c < INLINE {
             let p = *self.inline.get(c)?;
@@ -736,6 +738,7 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
         Some(unsafe { core::slice::from_raw_parts(p, self.slots) })
     }
 
+    #[inline]
     fn data_mut(&mut self, c: usize) -> Option<&mut [MaybeUninit<T>]> {
         if !self.unshare(c) {
             return None;
@@ -853,6 +856,7 @@ impl<S: ChunkSource + Clone, const INLINE: usize, const INDEX: usize>
         }
     }
 
+    #[inline]
     fn get(&self, off: usize) -> Option<u8> {
         ChunkedVec::get(self, off).copied()
     }
@@ -863,6 +867,7 @@ impl<S: ChunkSource + Clone, const INLINE: usize, const INDEX: usize>
         }
     }
 
+    #[inline]
     fn read_bytes(&self, off: usize, dst: &mut [u8]) -> bool {
         ChunkedVec::read_bytes(self, off, dst)
     }
@@ -875,6 +880,7 @@ impl<S: ChunkSource + Clone, const INLINE: usize, const INDEX: usize>
         ChunkedVec::append_bytes(self, src)
     }
 
+    #[inline]
     fn slice_bytes(&self, off: usize, len: usize) -> Option<&[u8]> {
         ChunkedVec::slice_bytes(self, off, len)
     }

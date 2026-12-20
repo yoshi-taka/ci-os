@@ -1659,20 +1659,19 @@ fn next_reusable_start(ctx: u32, h: u32, off: u64, end: u64) -> u64 {
     end
 }
 
-/// Resolve a page-aligned file range to a dense backing offset for read-only
-/// direct mmap. Returns -EOPNOTSUPP for the LRU store, -ENOENT when the page
-/// is not covered contiguously or not page-aligned (the caller falls back to
-/// the VFS folio copy path).
+/// Resolve the contiguous mapped run at a page-aligned file position for
+/// direct mmap. Returns backing data offset and available contiguous bytes.
+/// -EOPNOTSUPP for the LRU store, -ENOENT when not covered/aligned.
 #[no_mangle]
-pub extern "C" fn rustfs_extent_page(
+pub extern "C" fn rustfs_extent_run(
     ctx: u32,
     h: u32,
     pos: u64,
-    len: u64,
-    out: *mut u64,
+    out_off: *mut u64,
+    out_len: *mut u64,
 ) -> i64 {
     let _g = Guard::new(ctx);
-    if out.is_null() {
+    if out_off.is_null() || out_len.is_null() {
         return -22;
     }
     if store_of(ctx).is_some() {
@@ -1680,13 +1679,14 @@ pub extern "C" fn rustfs_extent_page(
     }
     let Some(files) = files_of(ctx) else { return -5 };
     let Some(fd) = files.get(h as usize) else { return -5 };
-    if pos & 4095 != 0 || len == 0 {
+    if pos & 4095 != 0 {
         return -2;
     }
     if let Some((d, avail)) = fd.map.lookup_ctx(pos, &ctx) {
-        if avail >= len && d & 4095 == 0 {
+        if d & 4095 == 0 && avail >= 4096 {
             unsafe {
-                *out = d;
+                *out_off = d;
+                *out_len = avail;
             }
             return 0;
         }

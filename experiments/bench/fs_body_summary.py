@@ -1164,6 +1164,9 @@ def summarize_engine_layouts(root, out):
                 "record_free_bytes": int(float(info.get("record_free_bytes", 0) or 0)),
                 "record_reuses": int(float(info.get("record_reuses", 0) or 0)),
                 "record_frees": int(float(info.get("record_frees", 0) or 0)),
+                "name_arena_bytes": int(float(info.get("name_arena_bytes", 0) or 0)),
+                "name_free_blocks": int(float(info.get("name_free_blocks", 0) or 0)),
+                "name_free_bytes": int(float(info.get("name_free_bytes", 0) or 0)),
                 "probes_per_op": round(
                     float(info.get("probes", 0) or 0) / ops, 3),
             }
@@ -1196,7 +1199,8 @@ def summarize_engine_layouts(root, out):
         "runner", "workload", "layout", "mode", "n", "dirs", "ops",
         "ns_per_op", "build_ns", "mem_bytes", "struct_bytes", "table_slots",
         "record_live_bytes", "record_arena_bytes", "record_free_bytes",
-        "record_reuses", "record_frees", "probes_per_op",
+        "record_reuses", "record_frees", "name_arena_bytes",
+        "name_free_blocks", "name_free_bytes", "probes_per_op",
     ]
     for ev in pmu_fields:
         cols.append(ev.replace("-", "_") + "_per_op")
