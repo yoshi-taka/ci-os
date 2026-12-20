@@ -763,6 +763,156 @@ static ssize_t rustfs_backing_write(struct rustfs_mount *m, u64 doff,
 	return n;
 }
 
+/* Kernel-buffer variants for the mmap page-cache path. */
+static ssize_t rustfs_backing_read_kbuf(struct rustfs_mount *m, u64 doff,
+					void *buf, size_t len)
+{
+	struct file *f;
+	loff_t off;
+	ssize_t n;
+
+	if (doff >= RUSTFS_BASE_LIMIT) {
+		if (!m || !m->priv)
+			return -EIO;
+		f = m->priv;
+		off = doff - RUSTFS_BASE_LIMIT;
+	} else {
+		if (!m || !m->base)
+			return -EIO;
+		f = m->base;
+		off = doff;
+	}
+	kfs_stat_backing_call();
+	n = kernel_read(f, buf, len, &off);
+	if (n > 0)
+		kfs_stat_copy(1, (unsigned long)n);
+	return n;
+}
+
+static ssize_t rustfs_backing_write_kbuf(struct rustfs_mount *m, u64 doff,
+					 const void *buf, size_t len)
+{
+	struct file *f;
+	loff_t off;
+	ssize_t n;
+
+	if (doff >= RUSTFS_BASE_LIMIT) {
+		if (!m || !m->priv)
+			return -EIO;
+		f = m->priv;
+		off = doff - RUSTFS_BASE_LIMIT;
+	} else {
+		if (!m || !m->base)
+			return -EIO;
+		f = m->base;
+		off = doff;
+	}
+	kfs_stat_backing_call();
+	n = kernel_write(f, buf, len, &off);
+	if (n > 0)
+		kfs_stat_copy(1, (unsigned long)n);
+	return n;
+}
+
+/*
+ * Read a file range into a kernel buffer using the range snapshot API. The
+ * engine lock is released before backing I/O; holes and short backing reads
+ * are zero-filled without pre-zeroing mapped bytes. Returns -EOPNOTSUPP
+ * (before touching the buffer) for the legacy LRU store.
+ */
+static ssize_t rustfs_read_kbuf_direct(struct rustfs_mount *m, u32 ctx,
+				       u32 h, u64 pos, void *buf, size_t len)
+{
+	size_t done = 0;
+
+	while (done < len) {
+		u64 doffs[RUSTFS_IO_SEGS], lens[RUSTFS_IO_SEGS];
+		u32 cnt = 0, i;
+		s64 cov;
+
+		cov = rustfs_read_segments(ctx, h, pos + done, len - done,
+					   doffs, lens, RUSTFS_IO_SEGS, &cnt);
+		if (cov == -95)
+			return -EOPNOTSUPP;
+		if (cov < 0)
+			return cov;
+		if (!cnt)
+			break;
+		for (i = 0; i < cnt && done < len; i++) {
+			size_t l = lens[i];
+			u8 *dst = (u8 *)buf + done;
+
+			if (l > len - done)
+				l = len - done;
+			if (doffs[i] == ~0ULL) {
+				memset(dst, 0, l);
+			} else {
+				ssize_t n = rustfs_backing_read_kbuf(m, doffs[i],
+								     dst, l);
+
+				if (n < 0)
+					return n;
+				if ((size_t)n < l)
+					memset(dst + n, 0, l - (size_t)n);
+			}
+			done += l;
+		}
+	}
+	return (ssize_t)done;
+}
+
+/*
+ * Write a kernel buffer range through the direct extent path without holding
+ * the engine lock across backing I/O. Returns -EOPNOTSUPP before mutation
+ * for the legacy LRU store.
+ */
+static ssize_t rustfs_write_kbuf_direct(struct rustfs_mount *m, u32 ctx,
+					u32 h, u64 pos, const void *buf,
+					size_t len)
+{
+	size_t done = 0;
+
+	while (done < len) {
+		u64 doffs[RUSTFS_IO_SEGS], lens[RUSTFS_IO_SEGS];
+		u8 is_new[RUSTFS_IO_SEGS];
+		u32 cnt = 0, i;
+		s64 cov;
+
+		cov = rustfs_write_prepare(ctx, h, pos + done, len - done,
+					   doffs, lens, is_new,
+					   RUSTFS_IO_SEGS, &cnt);
+		if (cov == -95)
+			return done ? (ssize_t)done : -EOPNOTSUPP;
+		if (cov < 0)
+			return done ? (ssize_t)done : cov;
+		if (!cnt)
+			break;
+		for (i = 0; i < cnt && done < len; i++) {
+			size_t l = lens[i];
+			const u8 *src = (const u8 *)buf + done;
+			ssize_t n, cr;
+
+			if (l > len - done)
+				l = len - done;
+			n = rustfs_backing_write_kbuf(m, doffs[i], src, l);
+			if (n < 0)
+				return done ? (ssize_t)done : n;
+			if (!n)
+				return done ? (ssize_t)done : -EIO;
+			if (is_new[i]) {
+				cr = rustfs_write_commit(ctx, h, pos + done,
+							 doffs[i], (u64)n);
+				if (cr < 0)
+					return done ? (ssize_t)done : cr;
+			}
+			done += (size_t)n;
+			if ((size_t)n < l)
+				return done ? (ssize_t)done : -EIO;
+		}
+	}
+	return (ssize_t)done;
+}
+
 /*
  * Direct range read: take a segment snapshot under the ctx lock, then copy
  * directly from the backing file page cache into the caller's iov without a
@@ -1101,6 +1251,7 @@ static const struct file_operations rustfs_file_operations = {
 static int rustfs_read_folio(struct file *file, struct folio *folio)
 {
 	struct inode *inode = folio->mapping->host;
+	struct rustfs_mount *m = inode->i_sb->s_fs_info;
 	u32 ctx = rustfs_ctx(inode->i_sb);
 	loff_t pos = folio_pos(folio);
 	size_t len = folio_size(folio);
@@ -1109,17 +1260,31 @@ static int rustfs_read_folio(struct file *file, struct folio *folio)
 	ssize_t n = 0;
 
 	(void)file;
-	memset(dst, 0, len);
 	want = (size_t)min_t(loff_t, len,
 			     max_t(loff_t, i_size_read(inode) - pos, 0));
-	if (want) {
-		n = rustfs_read(ctx, rustfs_handle(inode), dst,
-				want, (u64)pos);
-		if (n < 0) {
+	if (!want) {
+		memset(dst, 0, len);
+	} else {
+		n = rustfs_read_kbuf_direct(m, ctx, rustfs_handle(inode),
+					    (u64)pos, dst, want);
+		if (n == -EOPNOTSUPP) {
+			memset(dst, 0, len);
+			n = rustfs_read(ctx, rustfs_handle(inode), dst, want,
+					(u64)pos);
+			if (n < 0) {
+				kunmap_local(dst);
+				folio_unlock(folio);
+				return (int)n;
+			}
+		} else if (n < 0) {
 			kunmap_local(dst);
 			folio_unlock(folio);
 			return (int)n;
 		}
+		if ((size_t)n < want)
+			memset(dst + n, 0, want - (size_t)n);
+		if (want < len)
+			memset(dst + want, 0, len - want);
 	}
 	flush_dcache_folio(folio);
 	kunmap_local(dst);
@@ -1163,7 +1328,9 @@ static int rustfs_writepages(struct address_space *mapping,
 			len = isize - pos;
 		folio_start_writeback(folio);
 		kaddr = kmap_local_folio(folio, 0);
-		n = rustfs_write(ctx, h, kaddr, len, (u64)pos);
+		n = rustfs_write_kbuf_direct(m, ctx, h, (u64)pos, kaddr, len);
+		if (n == -EOPNOTSUPP)
+			n = rustfs_write(ctx, h, kaddr, len, (u64)pos);
 		kunmap_local(kaddr);
 		folio_end_writeback(folio);
 		if (n != (ssize_t)len) {
