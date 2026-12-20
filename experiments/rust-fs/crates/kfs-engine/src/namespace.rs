@@ -48,10 +48,11 @@ pub struct Stat {
 }
 
 /// One open-addressing hash slot. meta == 0 is empty, u16::MAX is a
-/// tombstone. Short names (<= 10 bytes) are stored inline in the slot, so a
-/// lookup does not touch the name arena. Longer names keep a NameArena range
-/// in the first four bytes of the inline area.
-const INLINE_NAME_MAX: usize = 10;
+/// tombstone. Short names (<= 6 bytes) are stored inline in the 12-byte slot,
+/// so a lookup does not touch the name arena or grow the table slot. Longer
+/// names keep a NameArena offset in the first four inline bytes; the length
+/// stays in `meta`.
+const INLINE_NAME_MAX: usize = 6;
 const META_KIND_SHIFT: u16 = 8;
 const META_LONG: u16 = 0x0400;
 
@@ -207,7 +208,7 @@ impl Child {
     }
 }
 
-const _: () = assert!(core::mem::size_of::<Child>() == 16);
+const _: () = assert!(core::mem::size_of::<Child>() == 12);
 
 pub struct Node {
     parent: Ino,

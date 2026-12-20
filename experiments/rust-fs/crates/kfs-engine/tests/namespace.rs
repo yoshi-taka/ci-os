@@ -115,8 +115,8 @@ fn rename_dir_over_empty_dir_and_errors() {
 #[test]
 fn inline_and_arena_names_roundtrip() {
     let mut n = ns();
-    let short = b"0123456789"; // 10 bytes, inline
-    let long = b"0123456789A"; // 11 bytes, arena
+    let short = b"012345"; // 6 bytes, inline
+    let long = b"0123456"; // 7 bytes, arena
     let huge = [b'z'; 255];
     let fs = n.create(ROOT, short, Kind::File).unwrap();
     let fl = n.create(ROOT, long, Kind::File).unwrap();
@@ -136,6 +136,10 @@ fn inline_and_arena_names_roundtrip() {
     n.rename(ROOT, long, ROOT, b"short2").unwrap();
     assert_eq!(n.lookup(ROOT, long).unwrap(), None);
     assert_eq!(n.lookup(ROOT, b"short2").unwrap(), Some(fl));
+    n.rename(ROOT, b"short2", ROOT, b"01234567").unwrap();
+    assert_eq!(n.lookup(ROOT, b"short2").unwrap(), None);
+    assert_eq!(n.lookup(ROOT, b"01234567").unwrap(), Some(fl));
+    n.rename(ROOT, b"01234567", ROOT, b"short2").unwrap();
     n.unlink(ROOT, short).unwrap();
     n.unlink(ROOT, b"short2").unwrap();
     n.unlink(ROOT, &huge).unwrap();

@@ -699,6 +699,8 @@ def summarize_arm64_pmu(root, out):
             if op != "build" and ev in bvals:
                 v -= bvals[ev]
             row[ev.replace("-", "_") + "_per_op"] = round(v / ops, 3)
+        if outinfo.get("mem_bytes"):
+            row["mem_bytes"] = int(float(outinfo["mem_bytes"]))
         l1loads = row.get("L1_dcache_loads_per_op")
         l1miss = row.get("L1_dcache_load_misses_per_op")
         if l1loads:
@@ -714,6 +716,7 @@ def summarize_arm64_pmu(root, out):
         "cache_misses_per_op", "L1_dcache_loads_per_op",
         "L1_dcache_load_misses_per_op", "branch_instructions_per_op",
         "branch_misses_per_op", "l1_load_miss_pct", "branch_miss_pct",
+        "mem_bytes",
     ]
     res.sort(key=lambda r: (r["n"], ("build", "lookup", "readdir",
                                       "readdir_nodes").index(r["op"])

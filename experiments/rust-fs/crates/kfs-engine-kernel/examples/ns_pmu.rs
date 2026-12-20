@@ -6,6 +6,7 @@
 //! Usage: ns_pmu <build|lookup|readdir> <n> <dirs> <ops> <reps>
 
 use core::ptr::NonNull;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use kfs_engine::namespace::{Kind, ROOT};
@@ -16,9 +17,12 @@ use kfs_engine_kernel::KernelNamespace;
 #[derive(Clone)]
 struct LeakSource;
 
+static ALLOC_BYTES: AtomicUsize = AtomicUsize::new(0);
+
 impl ChunkSource for LeakSource {
     fn chunk(&mut self, bytes: usize) -> Option<NonNull<u8>> {
         assert_eq!(bytes, CHUNK_BYTES);
+        ALLOC_BYTES.fetch_add(bytes, Ordering::Relaxed);
         let b: &'static mut [u64] = Box::leak(Box::new([0u64; CHUNK_BYTES / 8]));
         NonNull::new(b.as_mut_ptr().cast())
     }
@@ -26,6 +30,7 @@ impl ChunkSource for LeakSource {
 
 impl kfs_engine::pool::ChunkSource<kfs_engine::Node> for LeakSource {
     fn chunk(&mut self) -> Option<&'static mut [Slot<kfs_engine::Node>]> {
+        ALLOC_BYTES.fetch_add(CHUNK_BYTES, Ordering::Relaxed);
         let b: &'static mut [u64] = Box::leak(Box::new([0u64; CHUNK_BYTES / 8]));
         let p = NonNull::new(b.as_mut_ptr().cast::<Slot<kfs_engine::Node>>())?;
         let slots = CHUNK_BYTES / core::mem::size_of::<Slot<kfs_engine::Node>>();
@@ -150,6 +155,6 @@ fn main() {
     }
     let ns_per_op = elapsed_ns as f64 / ops.max(1) as f64;
     println!(
-        "mode={mode_out},n={n},dirs={dirs},ops={ops},ns={elapsed_ns},ns_per_op={ns_per_op:.3},build_ns={build_ns}"
+        "mode={mode_out},n={n},dirs={dirs},ops={ops},ns={elapsed_ns},ns_per_op={ns_per_op:.3},build_ns={build_ns},mem_bytes={}", ALLOC_BYTES.load(Ordering::Relaxed)
     );
 }
