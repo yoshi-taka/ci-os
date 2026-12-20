@@ -235,7 +235,7 @@ run_mode() {
 		assert os.pread(fd, 6, 1000) == b"MIDDLE"
 		os.fsync(fd)
 		assert os.pread(fd, 6, 1000) == b"MIDDLE"
-		assert os.pread(fd, 4096, 10 * 8192) == blocks[10]
+		assert os.pread(fd, 4096, 10 * 8192) == big[10 * 8192:11 * 8192]
 		os.ftruncate(fd, 100000)
 		os.ftruncate(fd, 200000)
 		assert os.fstat(fd).st_size == 200000
