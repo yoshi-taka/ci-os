@@ -20,6 +20,8 @@
 
 extern crate self as kfs_engine;
 
+#[path = "../../rust-fs/crates/kfs-engine/src/backend.rs"]
+pub mod backend;
 #[path = "../../rust-fs/crates/kfs-engine/src/block.rs"]
 pub mod block;
 #[path = "../../rust-fs/crates/kfs-engine/src/extent.rs"]
@@ -81,6 +83,9 @@ extern "C" {
     fn kfs_priv_len(ctx: u32) -> u64;
     fn kfs_priv_read(ctx: u32, off: u64, buf: *mut u8, len: usize) -> isize;
     fn kfs_priv_write(ctx: u32, off: u64, buf: *const u8, len: usize) -> isize;
+    fn kfs_data_align(ctx: u32) -> u64;
+    fn kfs_data_shards(ctx: u32) -> u32;
+    fn kfs_data_owner(ctx: u32) -> u64;
     fn kfs_report(reloads: u64, evictions: u64, writeback: u64, written: u64, read: u64);
     fn kfs_report_data(
         write_calls: u64,
@@ -218,20 +223,51 @@ impl block::Backing for FileBacking {
     }
 }
 
-unsafe fn read_at(ctx: u32, doff: u64, buf: *mut u8, len: usize) -> isize {
-    if doff >= BASE_LIMIT {
-        kfs_priv_read(ctx, doff - BASE_LIMIT, buf, len)
-    } else {
-        kfs_base_read(ctx, doff, buf, len)
+/// VFS adapter binding of the engine's storage contract to the C shim.
+/// The shim decides single-file / striped / per-CPU / memory / block I/O;
+/// nothing in the engine or this adapter depends on which one is active.
+struct KernelBackend;
+
+impl backend::DataBackend for KernelBackend {
+    fn read_at(ctx: u32, doff: u64, buf: *mut u8, len: usize) -> isize {
+        unsafe {
+            if doff >= BASE_LIMIT {
+                kfs_priv_read(ctx, doff - BASE_LIMIT, buf, len)
+            } else {
+                kfs_base_read(ctx, doff, buf, len)
+            }
+        }
+    }
+
+    fn write_at(ctx: u32, doff: u64, buf: *const u8, len: usize) -> isize {
+        unsafe {
+            if doff >= BASE_LIMIT {
+                kfs_priv_write(ctx, doff - BASE_LIMIT, buf, len)
+            } else {
+                kfs_base_write(ctx, doff, buf, len)
+            }
+        }
+    }
+
+    fn alloc_hint(ctx: u32) -> backend::AllocHint {
+        unsafe {
+            let o = kfs_data_owner(ctx);
+
+            backend::AllocHint {
+                align: kfs_data_align(ctx),
+                owner: if o == u64::MAX { None } else { Some(o as u32) },
+                shards: kfs_data_shards(ctx),
+            }
+        }
     }
 }
 
+unsafe fn read_at(ctx: u32, doff: u64, buf: *mut u8, len: usize) -> isize {
+    <KernelBackend as backend::DataBackend>::read_at(ctx, doff, buf, len)
+}
+
 unsafe fn write_at(ctx: u32, doff: u64, buf: *const u8, len: usize) -> isize {
-    if doff >= BASE_LIMIT {
-        kfs_priv_write(ctx, doff - BASE_LIMIT, buf, len)
-    } else {
-        kfs_base_write(ctx, doff, buf, len)
-    }
+    <KernelBackend as backend::DataBackend>::write_at(ctx, doff, buf, len)
 }
 
 type ExtentVec = chunked::ChunkedVec<KernelSource, extent::Extent, EXTENT_INLINE, EXTENT_INDEX>;
@@ -619,9 +655,21 @@ fn next_block(id: u32) -> u64 {
 fn dense_alloc(id: u32, len: u64) -> Option<u64> {
     let len = (len + 7) & !7;
     let clone = clone_of(id);
+    let hint = <KernelBackend as backend::DataBackend>::alloc_hint(id);
+    let align = core::cmp::max(hint.align, 8);
+    let shards = hint.shards.max(1) as u64;
     unsafe {
         let p = ctx_field!(id, data_next)?;
-        let off = *p;
+        let mut off = *p;
+        if shards > 1 && align > 8 {
+            off = off.checked_add(align - 1)? & !(align - 1);
+            if let Some(owner) = hint.owner {
+                let rem = (off / align) % shards;
+                let delta = ((owner as u64 + shards - rem) % shards) * align;
+
+                off = off.checked_add(delta)?;
+            }
+        }
         let end = off.checked_add(len)?;
         if !clone && end >= BASE_LIMIT {
             return None;
@@ -986,7 +1034,18 @@ pub extern "C" fn rustfs_ns_readdir(
     let Some(ns) = ns_of(ctx) else { return -5 };
     let nsr: &Ns = ns;
     let mut buf = [0u8; 255];
-    let r = nsr.readdir_ranges_from(ino, start as usize, |slot, child, kind, range| {
+    let r = nsr.readdir_ranges_from(ino, start as usize, |slot, child, kind, c| {
+        if let Some(s) = c.inline_name() {
+            return emit(
+                emit_ctx,
+                slot as u64,
+                child,
+                kind_code(kind),
+                s.as_ptr(),
+                s.len(),
+            );
+        }
+        let Some(range) = c.arena_range() else { return false };
         if let Some(s) = nsr.name_slice(range) {
             return emit(
                 emit_ctx,

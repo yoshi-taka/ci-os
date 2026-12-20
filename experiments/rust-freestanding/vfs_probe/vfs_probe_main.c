@@ -33,6 +33,11 @@
 #include <linux/uio.h>
 #include <linux/vmalloc.h>
 #include <linux/writeback.h>
+#include <linux/xarray.h>
+#include <linux/highmem.h>
+#include <linux/mm.h>
+#include <linux/smp.h>
+#include <linux/kstrtox.h>
 
 #define RUSTFS_MAX_CTX 64
 #define RUSTFS_CHUNKS_MAX 131072
@@ -40,6 +45,9 @@
 /* Keep in sync with BASE_LIMIT in vfs_probe_rust.rs. */
 #define RUSTFS_BASE_LIMIT (1ULL << 40)
 #define RUSTFS_IO_SEGS 64
+#define RUSTFS_BACKEND_MAX 16
+#define RUSTFS_SHARD_SHIFT 16
+#define RUSTFS_SHARD_BYTES (1UL << RUSTFS_SHARD_SHIFT)
 
 extern bool rustfs_ctx_create(u32 id, u64 mem_blocks, bool clone);
 extern void rustfs_ctx_destroy(u32 id);
@@ -94,14 +102,43 @@ extern s64 rustfs_ns_readdir(u32 ctx, u64 ino, u64 start, void *emit_ctx,
 #define RUSTFS_KIND_REG 1
 #define RUSTFS_KIND_LNK 2
 
+enum rustfs_backend_kind {
+	RUSTFS_BE_SINGLE = 0,
+	RUSTFS_BE_MULTI,
+	RUSTFS_BE_CPU,
+	RUSTFS_BE_MEM,
+	RUSTFS_BE_BLOCK,
+};
+
+/* One mount's storage backend. The engine only sees byte offsets through
+ * kfs_base_* / kfs_priv_*; a mount can use one file, striped files, per-CPU
+ * owned files, a memory page store, or a dedicated block device. */
+struct rustfs_backend {
+	enum rustfs_backend_kind kind;
+	u32 shards;
+	struct file *base[RUSTFS_BACKEND_MAX];
+	struct file *priv[RUSTFS_BACKEND_MAX];
+	char *priv_paths[RUSTFS_BACKEND_MAX];
+	u32 nbase;
+	u32 npriv;
+	u64 mem_len;
+	struct xarray pages;
+};
+
 /* Mount-private state. The Rust side only knows the numeric context id. */
 struct rustfs_mount {
 	u32 ctx;
 	bool clone;
-	struct file *base;
-	struct file *priv;
-	char *priv_path;
+	struct rustfs_backend *be;
 	struct list_head node;
+};
+
+struct rustfs_fs_context {
+	char *build_path;
+	char *build_dir;
+	char *priv_dir;
+	char *backend;
+	int shards;
 };
 
 static struct rustfs_mount *rustfs_mounts[RUSTFS_MAX_CTX];
@@ -470,80 +507,665 @@ static void rustfs_save_checkpoint(u32 ctx)
 	vfree(buf);
 }
 
-/* ---------------- backing files ---------------- */
+/* ---------------- storage backends ---------------- */
+
+static const char *rustfs_be_name(enum rustfs_backend_kind kind)
+{
+	switch (kind) {
+	case RUSTFS_BE_MULTI: return "multi";
+	case RUSTFS_BE_CPU: return "cpu";
+	case RUSTFS_BE_MEM: return "mem";
+	case RUSTFS_BE_BLOCK: return "block";
+	default: return "single";
+	}
+}
+
+static int rustfs_be_kind(const char *s, enum rustfs_backend_kind *out)
+{
+	if (!s || !strcmp(s, "single"))
+		*out = RUSTFS_BE_SINGLE;
+	else if (!strcmp(s, "multi"))
+		*out = RUSTFS_BE_MULTI;
+	else if (!strcmp(s, "cpu"))
+		*out = RUSTFS_BE_CPU;
+	else if (!strcmp(s, "mem"))
+		*out = RUSTFS_BE_MEM;
+	else if (!strcmp(s, "block"))
+		*out = RUSTFS_BE_BLOCK;
+	else
+		return -EINVAL;
+	return 0;
+}
+
+static char *rustfs_be_path(const char *base, u32 shards, u32 idx)
+{
+	if (shards <= 1)
+		return kstrdup(base, GFP_KERNEL);
+	return kasprintf(GFP_KERNEL, "%s.b%u", base, idx);
+}
+
+struct rustfs_be_dest {
+	struct file *f;
+	u64 off;
+	size_t contig;
+};
+
+/* Resolve a backend byte offset to a file/shard-local offset. Striped modes
+ * keep 64 KiB chunks across shards; a range may split at a stripe boundary. */
+static int rustfs_be_resolve(struct rustfs_mount *m, bool priv, u64 off,
+			     struct rustfs_be_dest *d)
+{
+	struct rustfs_backend *be = m ? m->be : NULL;
+
+	if (!be)
+		return -EIO;
+	if (be->kind == RUSTFS_BE_MEM) {
+		if (priv)
+			return -EIO;
+		d->f = NULL;
+		d->off = off;
+		d->contig = SIZE_MAX;
+		return 0;
+	}
+	if (be->kind == RUSTFS_BE_SINGLE || be->kind == RUSTFS_BE_BLOCK ||
+	    be->shards <= 1) {
+		d->f = priv ? be->priv[0] : be->base[0];
+		if (!d->f)
+			return -EIO;
+		d->off = off;
+		d->contig = SIZE_MAX;
+		return 0;
+	}
+	{
+		u64 chunk = off >> RUSTFS_SHARD_SHIFT;
+		u32 sub = (u32)(off & (RUSTFS_SHARD_BYTES - 1));
+		u32 idx = (u32)(chunk % be->shards);
+		u64 local_chunk = chunk / be->shards;
+
+		d->f = priv ? be->priv[idx] : be->base[idx];
+		if (!d->f)
+			return -EIO;
+		d->off = (local_chunk << RUSTFS_SHARD_SHIFT) | sub;
+		d->contig = RUSTFS_SHARD_BYTES - sub;
+		return 0;
+	}
+}
+
+static struct page *rustfs_be_mem_page(struct rustfs_backend *be,
+				       unsigned long idx, bool create)
+{
+	struct page *page, *np, *old;
+
+	page = xa_load(&be->pages, idx);
+	if (page || !create)
+		return page;
+	np = alloc_page(GFP_KERNEL_ACCOUNT | __GFP_ZERO);
+	if (!np)
+		return NULL;
+	old = xa_cmpxchg(&be->pages, idx, NULL, np, GFP_KERNEL);
+	if (xa_is_err(old)) {
+		__free_page(np);
+		return NULL;
+	}
+	if (old) {
+		__free_page(np);
+		return old;
+	}
+	return np;
+}
+
+static ssize_t rustfs_be_mem_read_kbuf(struct rustfs_backend *be, u64 off,
+				       void *buf, size_t len)
+{
+	size_t done = 0;
+
+	if (off >= be->mem_len)
+		return 0;
+	if (len > be->mem_len - off)
+		len = (size_t)(be->mem_len - off);
+	while (done < len) {
+		u64 pos = off + done;
+		unsigned long idx = (unsigned long)(pos >> PAGE_SHIFT);
+		size_t po = (size_t)(pos & (PAGE_SIZE - 1));
+		size_t take = min_t(size_t, len - done, PAGE_SIZE - po);
+		struct page *page = rustfs_be_mem_page(be, idx, false);
+
+		if (!page) {
+			memset((u8 *)buf + done, 0, take);
+		} else {
+			u8 *src = kmap_local_page(page);
+
+			memcpy((u8 *)buf + done, src + po, take);
+			kunmap_local(src);
+		}
+		done += take;
+	}
+	if (done) {
+		kfs_stat_backing_call();
+		kfs_stat_copy(1, (unsigned long)done);
+	}
+	return (ssize_t)done;
+}
+
+static ssize_t rustfs_be_mem_write_kbuf(struct rustfs_backend *be, u64 off,
+					const void *buf, size_t len)
+{
+	size_t done = 0;
+
+	while (done < len) {
+		u64 pos = off + done;
+		unsigned long idx = (unsigned long)(pos >> PAGE_SHIFT);
+		size_t po = (size_t)(pos & (PAGE_SIZE - 1));
+		size_t take = min_t(size_t, len - done, PAGE_SIZE - po);
+		struct page *page = rustfs_be_mem_page(be, idx, true);
+		u8 *dst;
+
+		if (!page)
+			return done ? (ssize_t)done : -ENOMEM;
+		dst = kmap_local_page(page);
+		memcpy(dst + po, (const u8 *)buf + done, take);
+		kunmap_local(dst);
+		done += take;
+	}
+	if (off + done > be->mem_len)
+		be->mem_len = off + done;
+	kfs_stat_backing_call();
+	kfs_stat_copy(1, (unsigned long)done);
+	return (ssize_t)done;
+}
+
+static ssize_t rustfs_be_mem_read_iov(struct rustfs_backend *be, u64 off,
+				      struct iov_iter *to, size_t len)
+{
+	size_t done = 0;
+
+	if (off >= be->mem_len)
+		return 0;
+	if (len > be->mem_len - off)
+		len = (size_t)(be->mem_len - off);
+	if (len > iov_iter_count(to))
+		len = iov_iter_count(to);
+	kfs_stat_backing_call();
+	while (done < len) {
+		u64 pos = off + done;
+		unsigned long idx = (unsigned long)(pos >> PAGE_SHIFT);
+		size_t po = (size_t)(pos & (PAGE_SIZE - 1));
+		size_t take = min_t(size_t, len - done, PAGE_SIZE - po);
+		struct page *page = rustfs_be_mem_page(be, idx, false);
+
+		if (!page) {
+			size_t z = iov_iter_zero(take, to);
+
+			done += z;
+			if (z < take)
+				break;
+		} else {
+			u8 *src = kmap_local_page(page);
+			size_t c = copy_to_iter(src + po, take, to);
+
+			kunmap_local(src);
+			done += c;
+			if (c < take)
+				break;
+		}
+	}
+	if (done)
+		kfs_stat_copy(1, (unsigned long)done);
+	return (ssize_t)done;
+}
+
+static ssize_t rustfs_be_mem_write_iov(struct rustfs_backend *be, u64 off,
+				       struct iov_iter *from, size_t len)
+{
+	size_t done = 0;
+
+	if (len > iov_iter_count(from))
+		len = iov_iter_count(from);
+	kfs_stat_backing_call();
+	while (done < len) {
+		u64 pos = off + done;
+		unsigned long idx = (unsigned long)(pos >> PAGE_SHIFT);
+		size_t po = (size_t)(pos & (PAGE_SIZE - 1));
+		size_t take = min_t(size_t, len - done, PAGE_SIZE - po);
+		struct page *page = rustfs_be_mem_page(be, idx, true);
+		u8 *dst;
+		size_t c;
+
+		if (!page)
+			return done ? (ssize_t)done : -ENOMEM;
+		dst = kmap_local_page(page);
+		c = copy_from_iter(dst + po, take, from);
+		kunmap_local(dst);
+		done += c;
+		if (c < take)
+			break;
+	}
+	if (off + done > be->mem_len)
+		be->mem_len = off + done;
+	if (done)
+		kfs_stat_copy(1, (unsigned long)done);
+	return (ssize_t)done;
+}
+
+static ssize_t rustfs_be_read_kbuf(struct rustfs_mount *m, bool priv, u64 off,
+				   void *buf, size_t len)
+{
+	struct rustfs_backend *be = m ? m->be : NULL;
+	size_t done = 0;
+
+	if (!be)
+		return -EIO;
+	if (be->kind == RUSTFS_BE_MEM) {
+		if (priv)
+			return -EIO;
+		return rustfs_be_mem_read_kbuf(be, off, buf, len);
+	}
+	while (done < len) {
+		struct rustfs_be_dest d;
+		loff_t pos;
+		size_t l;
+		ssize_t n;
+
+		if (rustfs_be_resolve(m, priv, off + done, &d))
+			return done ? (ssize_t)done : -EIO;
+		l = min_t(size_t, len - done, d.contig);
+		pos = d.off;
+		kfs_stat_backing_call();
+		n = kernel_read(d.f, (u8 *)buf + done, l, &pos);
+		if (n > 0)
+			kfs_stat_copy(1, (unsigned long)n);
+		if (n < 0)
+			return done ? (ssize_t)done : n;
+		if (!n)
+			break;
+		done += (size_t)n;
+		if ((size_t)n < l)
+			break;
+	}
+	return (ssize_t)done;
+}
+
+static ssize_t rustfs_be_write_kbuf(struct rustfs_mount *m, bool priv,
+				    u64 off, const void *buf, size_t len)
+{
+	struct rustfs_backend *be = m ? m->be : NULL;
+	size_t done = 0;
+
+	if (!be)
+		return -EIO;
+	if (be->kind == RUSTFS_BE_MEM) {
+		if (priv)
+			return -EIO;
+		return rustfs_be_mem_write_kbuf(be, off, buf, len);
+	}
+	while (done < len) {
+		struct rustfs_be_dest d;
+		loff_t pos;
+		size_t l;
+		ssize_t n;
+
+		if (rustfs_be_resolve(m, priv, off + done, &d))
+			return done ? (ssize_t)done : -EIO;
+		l = min_t(size_t, len - done, d.contig);
+		pos = d.off;
+		kfs_stat_backing_call();
+		n = kernel_write(d.f, (const u8 *)buf + done, l, &pos);
+		if (n > 0)
+			kfs_stat_copy(1, (unsigned long)n);
+		if (n < 0)
+			return done ? (ssize_t)done : n;
+		if (!n)
+			return done ? (ssize_t)done : -EIO;
+		done += (size_t)n;
+		if ((size_t)n < l)
+			return (ssize_t)done;
+	}
+	return (ssize_t)done;
+}
+
+static ssize_t rustfs_be_read_iov(struct rustfs_mount *m, bool priv, u64 off,
+				  struct iov_iter *to, size_t len)
+{
+	struct rustfs_backend *be = m ? m->be : NULL;
+	size_t total = min_t(size_t, len, iov_iter_count(to));
+	size_t done = 0;
+
+	if (!be)
+		return -EIO;
+	if (be->kind == RUSTFS_BE_MEM) {
+		if (priv)
+			return -EIO;
+		return rustfs_be_mem_read_iov(be, off, to, total);
+	}
+	while (done < total) {
+		struct rustfs_be_dest d;
+		struct iov_iter sub = *to;
+		loff_t pos;
+		size_t l;
+		ssize_t n;
+
+		if (rustfs_be_resolve(m, priv, off + done, &d))
+			return done ? (ssize_t)done : -EIO;
+		l = min_t(size_t, total - done, d.contig);
+		iov_iter_truncate(&sub, l);
+		pos = d.off;
+		kfs_stat_backing_call();
+		n = vfs_iter_read(d.f, &sub, &pos, 0);
+		if (n > 0) {
+			kfs_stat_copy(1, (unsigned long)n);
+			iov_iter_advance(to, n);
+			done += (size_t)n;
+		}
+		if (n <= 0)
+			return done ? (ssize_t)done : n;
+		if ((size_t)n < l)
+			break;
+	}
+	return (ssize_t)done;
+}
+
+static ssize_t rustfs_be_write_iov(struct rustfs_mount *m, bool priv, u64 off,
+				   struct iov_iter *from, size_t len)
+{
+	struct rustfs_backend *be = m ? m->be : NULL;
+	size_t total = min_t(size_t, len, iov_iter_count(from));
+	size_t done = 0;
+
+	if (!be)
+		return -EIO;
+	if (be->kind == RUSTFS_BE_MEM) {
+		if (priv)
+			return -EIO;
+		return rustfs_be_mem_write_iov(be, off, from, total);
+	}
+	while (done < total) {
+		struct rustfs_be_dest d;
+		struct iov_iter sub = *from;
+		loff_t pos;
+		size_t l;
+		ssize_t n;
+
+		if (rustfs_be_resolve(m, priv, off + done, &d))
+			return done ? (ssize_t)done : -EIO;
+		l = min_t(size_t, total - done, d.contig);
+		iov_iter_truncate(&sub, l);
+		pos = d.off;
+		kfs_stat_backing_call();
+		n = vfs_iter_write(d.f, &sub, &pos, 0);
+		if (n > 0) {
+			kfs_stat_copy(1, (unsigned long)n);
+			iov_iter_advance(from, n);
+			done += (size_t)n;
+		}
+		if (n <= 0)
+			return done ? (ssize_t)done : n;
+		if ((size_t)n < l)
+			return (ssize_t)done;
+	}
+	return (ssize_t)done;
+}
+
+static u64 rustfs_be_len(struct rustfs_mount *m, bool priv)
+{
+	struct rustfs_backend *be = m ? m->be : NULL;
+	u64 end = 0;
+	u32 i;
+
+	if (!be)
+		return 0;
+	if (be->kind == RUSTFS_BE_MEM)
+		return priv ? 0 : be->mem_len;
+	if (be->kind == RUSTFS_BE_SINGLE || be->kind == RUSTFS_BE_BLOCK ||
+	    be->shards <= 1) {
+		struct file *f = priv ? be->priv[0] : be->base[0];
+
+		return f ? (u64)i_size_read(file_inode(f)) : 0;
+	}
+	for (i = 0; i < be->shards; i++) {
+		struct file *f = priv ? be->priv[i] : be->base[i];
+		u64 sz, last_local, logical_chunk, logical_end;
+
+		if (!f)
+			continue;
+		sz = (u64)i_size_read(file_inode(f));
+		if (!sz)
+			continue;
+		last_local = (sz - 1) >> RUSTFS_SHARD_SHIFT;
+		logical_chunk = last_local * be->shards + i;
+		logical_end = (logical_chunk << RUSTFS_SHARD_SHIFT) +
+			      ((sz - 1) & (RUSTFS_SHARD_BYTES - 1)) + 1;
+		if (logical_end > end)
+			end = logical_end;
+	}
+	return end;
+}
 
 u64 kfs_base_len(u32 ctx)
 {
-	struct rustfs_mount *m = rustfs_mount_of(ctx);
-
-	return m && m->base ? (u64)i_size_read(file_inode(m->base)) : 0;
+	return rustfs_be_len(rustfs_mount_of(ctx), false);
 }
 
 ssize_t kfs_base_read(u32 ctx, u64 off, void *buf, size_t len)
 {
-	struct rustfs_mount *m = rustfs_mount_of(ctx);
-	loff_t pos = off;
-	ssize_t r;
-
-	if (!m || !m->base)
-		return -EIO;
-	kfs_stat_backing_call();
-	r = kernel_read(m->base, buf, len, &pos);
-	if (r > 0)
-		kfs_stat_copy(1, (unsigned long)r);
-	return r;
+	return rustfs_be_read_kbuf(rustfs_mount_of(ctx), false, off, buf, len);
 }
 
 ssize_t kfs_base_write(u32 ctx, u64 off, const void *buf, size_t len)
 {
-	struct rustfs_mount *m = rustfs_mount_of(ctx);
-	loff_t pos = off;
-	ssize_t r;
-
-	if (!m || !m->base)
-		return -EIO;
-	kfs_stat_backing_call();
-	r = kernel_write(m->base, buf, len, &pos);
-	if (r > 0)
-		kfs_stat_copy(1, (unsigned long)r);
-	return r;
+	return rustfs_be_write_kbuf(rustfs_mount_of(ctx), false, off, buf, len);
 }
 
 u64 kfs_priv_len(u32 ctx)
 {
-	struct rustfs_mount *m = rustfs_mount_of(ctx);
-
-	return m && m->priv ? (u64)i_size_read(file_inode(m->priv)) : 0;
+	return rustfs_be_len(rustfs_mount_of(ctx), true);
 }
 
 ssize_t kfs_priv_read(u32 ctx, u64 off, void *buf, size_t len)
 {
-	struct rustfs_mount *m = rustfs_mount_of(ctx);
-	loff_t pos = off;
-	ssize_t r;
-
-	if (!m || !m->priv)
-		return -EIO;
-	kfs_stat_backing_call();
-	r = kernel_read(m->priv, buf, len, &pos);
-	if (r > 0)
-		kfs_stat_copy(1, (unsigned long)r);
-	return r;
+	return rustfs_be_read_kbuf(rustfs_mount_of(ctx), true, off, buf, len);
 }
 
 ssize_t kfs_priv_write(u32 ctx, u64 off, const void *buf, size_t len)
 {
-	struct rustfs_mount *m = rustfs_mount_of(ctx);
-	loff_t pos = off;
-	ssize_t r;
+	return rustfs_be_write_kbuf(rustfs_mount_of(ctx), true, off, buf, len);
+}
 
-	if (!m || !m->priv)
-		return -EIO;
-	kfs_stat_backing_call();
-	r = kernel_write(m->priv, buf, len, &pos);
-	if (r > 0)
-		kfs_stat_copy(1, (unsigned long)r);
-	return r;
+/* Allocation hints for the VFS adapter: striped/CPU-owned modes give each
+ * dense extent its own 64 KiB region; CPU mode also picks the shard owned by
+ * the current CPU so concurrent writers stay on separate backing inodes. */
+u64 kfs_data_align(u32 ctx)
+{
+	struct rustfs_mount *m = rustfs_mount_of(ctx);
+
+	if (m && m->be && (m->be->kind == RUSTFS_BE_MULTI ||
+			   m->be->kind == RUSTFS_BE_CPU))
+		return RUSTFS_SHARD_BYTES;
+	return 8;
+}
+
+u32 kfs_data_shards(u32 ctx)
+{
+	struct rustfs_mount *m = rustfs_mount_of(ctx);
+
+	if (m && m->be && (m->be->kind == RUSTFS_BE_MULTI ||
+			   m->be->kind == RUSTFS_BE_CPU))
+		return m->be->shards;
+	return 1;
+}
+
+u64 kfs_data_owner(u32 ctx)
+{
+	struct rustfs_mount *m = rustfs_mount_of(ctx);
+
+	if (m && m->be && m->be->kind == RUSTFS_BE_CPU)
+		return raw_smp_processor_id() % m->be->shards;
+	return ~0ULL;
+}
+
+static void rustfs_be_close_all(struct rustfs_backend *be)
+{
+	u32 i;
+
+	if (!be)
+		return;
+	for (i = 0; i < be->nbase && i < RUSTFS_BACKEND_MAX; i++) {
+		if (be->base[i]) {
+			filp_close(be->base[i], NULL);
+			be->base[i] = NULL;
+		}
+	}
+	for (i = 0; i < be->npriv && i < RUSTFS_BACKEND_MAX; i++) {
+		if (be->priv[i]) {
+			filp_close(be->priv[i], NULL);
+			be->priv[i] = NULL;
+		}
+	}
+	be->nbase = 0;
+	be->npriv = 0;
+}
+
+static void rustfs_be_destroy(struct rustfs_mount *m)
+{
+	struct rustfs_backend *be = m ? m->be : NULL;
+	u32 i;
+
+	if (!be)
+		return;
+	rustfs_be_close_all(be);
+	for (i = 0; i < RUSTFS_BACKEND_MAX; i++) {
+		kfree(be->priv_paths[i]);
+		be->priv_paths[i] = NULL;
+	}
+	if (be->kind == RUSTFS_BE_MEM) {
+		struct page *page;
+		unsigned long idx;
+
+		xa_for_each(&be->pages, idx, page) {
+			if (!xa_is_value(page))
+				__free_page(page);
+		}
+		xa_destroy(&be->pages);
+	}
+	kfree(be);
+	m->be = NULL;
+}
+
+static int rustfs_be_open(struct rustfs_mount *m, struct fs_context *fc,
+			  struct rustfs_fs_context *fctx, bool clone)
+{
+	struct rustfs_backend *be;
+	enum rustfs_backend_kind kind = RUSTFS_BE_SINGLE;
+	u32 shards = 1, i;
+	char *privbase = NULL;
+	int err = 0;
+
+	if (fctx && fctx->backend) {
+		err = rustfs_be_kind(fctx->backend, &kind);
+		if (err)
+			return err;
+	}
+	if (kind == RUSTFS_BE_MULTI || kind == RUSTFS_BE_CPU) {
+		int n = (fctx && fctx->shards > 0) ? fctx->shards : 4;
+
+		if (n < 1 || n > RUSTFS_BACKEND_MAX)
+			return -EINVAL;
+		shards = (u32)n;
+	}
+	if (clone && (kind == RUSTFS_BE_MEM || kind == RUSTFS_BE_BLOCK))
+		return -EINVAL;
+	be = kzalloc(sizeof(*be), GFP_KERNEL);
+	if (!be)
+		return -ENOMEM;
+	be->kind = kind;
+	be->shards = shards;
+	if (kind == RUSTFS_BE_MEM)
+		xa_init(&be->pages);
+	m->be = be;
+	if (kind != RUSTFS_BE_MEM) {
+		for (i = 0; i < shards; i++) {
+			char *path = rustfs_be_path(fc->source, shards, i);
+			struct file *f;
+
+			if (!path) {
+				err = -ENOMEM;
+				goto fail;
+			}
+			if (kind == RUSTFS_BE_BLOCK)
+				f = filp_open(path, O_RDWR | O_LARGEFILE, 0);
+			else if (clone)
+				f = filp_open(path, O_RDONLY | O_LARGEFILE, 0);
+			else
+				f = filp_open(path, O_RDWR | O_CREAT | O_LARGEFILE,
+					      0600);
+			kfree(path);
+			if (IS_ERR(f)) {
+				err = PTR_ERR(f);
+				goto fail;
+			}
+			be->base[i] = f;
+			be->nbase++;
+		}
+	}
+	if (clone) {
+		if (fctx && fctx->priv_dir)
+			privbase = kasprintf(GFP_KERNEL, "%s/priv.%u",
+					     fctx->priv_dir,
+					     atomic_inc_return(&rustfs_priv_seq));
+		else
+			privbase = kasprintf(GFP_KERNEL, "%s.priv.%u", fc->source,
+					     atomic_inc_return(&rustfs_priv_seq));
+		if (!privbase) {
+			err = -ENOMEM;
+			goto fail;
+		}
+		for (i = 0; i < shards; i++) {
+			char *path = rustfs_be_path(privbase, shards, i);
+			struct file *f;
+
+			if (!path) {
+				err = -ENOMEM;
+				goto fail;
+			}
+			f = filp_open(path, O_RDWR | O_CREAT | O_TRUNC | O_LARGEFILE,
+				      0600);
+			if (IS_ERR(f)) {
+				kfree(path);
+				err = PTR_ERR(f);
+				goto fail;
+			}
+			be->priv_paths[i] = path;
+			be->priv[i] = f;
+			be->npriv++;
+		}
+		kfree(privbase);
+	}
+	return 0;
+fail:
+	kfree(privbase);
+	rustfs_be_destroy(m);
+	return err;
+}
+
+static int rustfs_be_fsync(struct rustfs_mount *m)
+{
+	struct rustfs_backend *be = m ? m->be : NULL;
+	u32 i, n;
+	int first = 0;
+
+	if (!be || be->kind == RUSTFS_BE_MEM)
+		return 0;
+	n = be->npriv ? be->npriv : be->nbase;
+	for (i = 0; i < n && i < RUSTFS_BACKEND_MAX; i++) {
+		struct file *f = be->npriv ? be->priv[i] : be->base[i];
+		int err;
+
+		if (!f)
+			continue;
+		err = vfs_fsync(f, 0);
+		if (err && !first)
+			first = err;
+	}
+	return first;
 }
 
 /* ---------------- reports ---------------- */
@@ -706,112 +1328,42 @@ static int rustfs_flush_range(struct inode *inode, loff_t start, loff_t end)
 static ssize_t rustfs_backing_read(struct rustfs_mount *m, u64 doff,
 				   struct iov_iter *to, size_t len)
 {
-	struct file *f;
-	struct iov_iter sub;
-	loff_t off;
-	ssize_t n;
+	bool priv = doff >= RUSTFS_BASE_LIMIT;
 
-	if (doff >= RUSTFS_BASE_LIMIT) {
-		if (!m || !m->priv)
-			return -EIO;
-		f = m->priv;
-		off = doff - RUSTFS_BASE_LIMIT;
-	} else {
-		if (!m || !m->base)
-			return -EIO;
-		f = m->base;
-		off = doff;
-	}
-	sub = *to;
-	iov_iter_truncate(&sub, len);
-	kfs_stat_backing_call();
-	n = vfs_iter_read(f, &sub, &off, 0);
-	if (n > 0) {
-		kfs_stat_copy(1, (unsigned long)n);
-		iov_iter_advance(to, n);
-	}
-	return n;
+	return rustfs_be_read_iov(m, priv,
+				  priv ? doff - RUSTFS_BASE_LIMIT : doff,
+				  to, len);
 }
 
 static ssize_t rustfs_backing_write(struct rustfs_mount *m, u64 doff,
 				    struct iov_iter *from, size_t len)
 {
-	struct file *f;
-	struct iov_iter sub;
-	loff_t off;
-	ssize_t n;
+	bool priv = doff >= RUSTFS_BASE_LIMIT;
 
-	if (doff >= RUSTFS_BASE_LIMIT) {
-		if (!m || !m->priv)
-			return -EIO;
-		f = m->priv;
-		off = doff - RUSTFS_BASE_LIMIT;
-	} else {
-		if (!m || !m->base)
-			return -EIO;
-		f = m->base;
-		off = doff;
-	}
-	sub = *from;
-	iov_iter_truncate(&sub, len);
-	kfs_stat_backing_call();
-	n = vfs_iter_write(f, &sub, &off, 0);
-	if (n > 0) {
-		kfs_stat_copy(1, (unsigned long)n);
-		iov_iter_advance(from, n);
-	}
-	return n;
+	return rustfs_be_write_iov(m, priv,
+				   priv ? doff - RUSTFS_BASE_LIMIT : doff,
+				   from, len);
 }
 
 /* Kernel-buffer variants for the mmap page-cache path. */
 static ssize_t rustfs_backing_read_kbuf(struct rustfs_mount *m, u64 doff,
 					void *buf, size_t len)
 {
-	struct file *f;
-	loff_t off;
-	ssize_t n;
+	bool priv = doff >= RUSTFS_BASE_LIMIT;
 
-	if (doff >= RUSTFS_BASE_LIMIT) {
-		if (!m || !m->priv)
-			return -EIO;
-		f = m->priv;
-		off = doff - RUSTFS_BASE_LIMIT;
-	} else {
-		if (!m || !m->base)
-			return -EIO;
-		f = m->base;
-		off = doff;
-	}
-	kfs_stat_backing_call();
-	n = kernel_read(f, buf, len, &off);
-	if (n > 0)
-		kfs_stat_copy(1, (unsigned long)n);
-	return n;
+	return rustfs_be_read_kbuf(m, priv,
+				   priv ? doff - RUSTFS_BASE_LIMIT : doff,
+				   buf, len);
 }
 
 static ssize_t rustfs_backing_write_kbuf(struct rustfs_mount *m, u64 doff,
 					 const void *buf, size_t len)
 {
-	struct file *f;
-	loff_t off;
-	ssize_t n;
+	bool priv = doff >= RUSTFS_BASE_LIMIT;
 
-	if (doff >= RUSTFS_BASE_LIMIT) {
-		if (!m || !m->priv)
-			return -EIO;
-		f = m->priv;
-		off = doff - RUSTFS_BASE_LIMIT;
-	} else {
-		if (!m || !m->base)
-			return -EIO;
-		f = m->base;
-		off = doff;
-	}
-	kfs_stat_backing_call();
-	n = kernel_write(f, buf, len, &off);
-	if (n > 0)
-		kfs_stat_copy(1, (unsigned long)n);
-	return n;
+	return rustfs_be_write_kbuf(m, priv,
+				    priv ? doff - RUSTFS_BASE_LIMIT : doff,
+				    buf, len);
 }
 
 /*
@@ -1219,9 +1771,7 @@ static int rustfs_fsync(struct file *file, loff_t start, loff_t end, int datasyn
 		return err;
 	if (!m)
 		return 0;
-	if (m->priv)
-		return vfs_fsync(m->priv, 0);
-	return m->base ? vfs_fsync(m->base, 0) : 0;
+	return rustfs_be_fsync(m);
 }
 
 static const struct file_operations rustfs_file_operations = {
@@ -1825,12 +2375,6 @@ static const struct inode_operations rustfs_symlink_inode_operations = {
  * same ones the VFS bridge uses; only the per-entry VFS layer is skipped.
  */
 
-struct rustfs_fs_context {
-	char *build_path;
-	char *build_dir;
-	char *priv_dir;
-};
-
 static u64 rustfs_tar_number(const u8 *p, size_t n)
 {
 	u64 v = 0;
@@ -2230,25 +2774,37 @@ static int rustfs_ingest_dir(u32 ctx, const char *path)
 
 static void rustfs_remove_private(struct rustfs_mount *m)
 {
-	struct path path;
+	struct rustfs_backend *be = m ? m->be : NULL;
+	u32 i;
 
-	if (m->priv) {
-		filp_close(m->priv, NULL);
-		m->priv = NULL;
-	}
-	if (!m->priv_path)
+	if (!be)
 		return;
-	if (!kern_path(m->priv_path, 0, &path)) {
-		struct inode *dir = d_inode(path.dentry->d_parent);
-
-		inode_lock_nested(dir, I_MUTEX_PARENT);
-		if (d_really_is_positive(path.dentry))
-			vfs_unlink(mnt_idmap(path.mnt), dir, path.dentry, NULL);
-		inode_unlock(dir);
-		path_put(&path);
+	for (i = 0; i < be->npriv && i < RUSTFS_BACKEND_MAX; i++) {
+		if (be->priv[i]) {
+			filp_close(be->priv[i], NULL);
+			be->priv[i] = NULL;
+		}
 	}
-	kfree(m->priv_path);
-	m->priv_path = NULL;
+	be->npriv = 0;
+	for (i = 0; i < RUSTFS_BACKEND_MAX; i++) {
+		char *pp = be->priv_paths[i];
+		struct path path;
+
+		if (!pp)
+			continue;
+		if (!kern_path(pp, 0, &path)) {
+			struct inode *dir = d_inode(path.dentry->d_parent);
+
+			inode_lock_nested(dir, I_MUTEX_PARENT);
+			if (d_really_is_positive(path.dentry))
+				vfs_unlink(mnt_idmap(path.mnt), dir, path.dentry,
+					   NULL);
+			inode_unlock(dir);
+			path_put(&path);
+		}
+		kfree(pp);
+		be->priv_paths[i] = NULL;
+	}
 }
 
 /*
@@ -2299,10 +2855,7 @@ static void rustfs_release_one(struct rustfs_mount *m)
 
 	rustfs_ctx_destroy(m->ctx);
 	rustfs_remove_private(m);
-	if (m->base) {
-		filp_close(m->base, NULL);
-		m->base = NULL;
-	}
+	rustfs_be_destroy(m);
 	rustfs_detach_image(m->clone);
 	mutex_lock(&rustfs_global_lock);
 	rustfs_reserved[m->ctx] = false;
@@ -2380,10 +2933,7 @@ static void rustfs_put_super(struct super_block *sb)
 	mutex_unlock(&rustfs_global_lock);
 	rustfs_report_lock();
 	rustfs_remove_private(m);
-	if (m->base) {
-		filp_close(m->base, NULL);
-		m->base = NULL;
-	}
+	rustfs_be_destroy(m);
 	rustfs_detach_image(m->clone);
 	sb->s_fs_info = NULL;
 	kfree(m);
@@ -2459,37 +3009,10 @@ static int rustfs_fill_super(struct super_block *sb, struct fs_context *fc)
 		goto fail_image;
 	}
 
-	if (clone)
-		m->base = filp_open(fc->source, O_RDONLY | O_LARGEFILE, 0);
-	else
-		m->base = filp_open(fc->source,
-				    O_RDWR | O_CREAT | O_LARGEFILE, 0600);
-	if (IS_ERR(m->base)) {
-		err = PTR_ERR(m->base);
-		m->base = NULL;
+	err = rustfs_be_open(m, fc, fctx, clone);
+	if (err) {
+		pr_info("rustfs: backend open failed: %d\n", err);
 		goto fail_image;
-	}
-
-	if (clone) {
-		if (fctx && fctx->priv_dir)
-			m->priv_path = kasprintf(GFP_KERNEL, "%s/priv.%u",
-						 fctx->priv_dir,
-						 atomic_inc_return(&rustfs_priv_seq));
-		else
-			m->priv_path = kasprintf(GFP_KERNEL, "%s.priv.%u", fc->source,
-						 atomic_inc_return(&rustfs_priv_seq));
-		if (!m->priv_path) {
-			err = -ENOMEM;
-			goto fail_base;
-		}
-		m->priv = filp_open(m->priv_path,
-				    O_RDWR | O_CREAT | O_TRUNC | O_LARGEFILE,
-				    0600);
-		if (IS_ERR(m->priv)) {
-			err = PTR_ERR(m->priv);
-			m->priv = NULL;
-			goto fail_private;
-		}
 	}
 
 	mutex_lock(&rustfs_global_lock);
@@ -2504,7 +3027,7 @@ static int rustfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	if (ctx >= RUSTFS_MAX_CTX) {
 		pr_info("rustfs: context table full (%d)\n", RUSTFS_MAX_CTX);
 		err = -ENOMEM;
-		goto fail_private;
+		goto fail_backend;
 	}
 
 	if (!rustfs_ctx_create(m->ctx, (u64)rustfs_mem_blocks, clone)) {
@@ -2545,8 +3068,9 @@ static int rustfs_fill_super(struct super_block *sb, struct fs_context *fc)
 		err = -ENOMEM;
 		goto fail_created;
 	}
-	pr_info("rustfs: mounted ctx=%d clone=%d image=%zu\n",
-		m->ctx, clone, rustfs_image_len);
+	pr_info("rustfs: mounted ctx=%d clone=%d image=%zu backend=%s shards=%u\n",
+		m->ctx, clone, rustfs_image_len,
+		rustfs_be_name(m->be->kind), m->be->shards);
 	return 0;
 
 fail_created:
@@ -2555,13 +3079,9 @@ fail_ctx:
 	mutex_lock(&rustfs_global_lock);
 	rustfs_mounts[m->ctx] = NULL;
 	mutex_unlock(&rustfs_global_lock);
-fail_private:
+fail_backend:
 	rustfs_remove_private(m);
-fail_base:
-	if (m->base) {
-		filp_close(m->base, NULL);
-		m->base = NULL;
-	}
+	rustfs_be_destroy(m);
 fail_image:
 	rustfs_detach_image(clone);
 fail_mount:
@@ -2620,6 +3140,23 @@ static int rustfs_parse_monolithic(struct fs_context *fc, void *data)
 			}
 			kfree(fctx->priv_dir);
 			fctx->priv_dir = v;
+		} else if (!strcmp(p, "backend")) {
+			char *v = kstrdup(eq, GFP_KERNEL);
+
+			if (!v) {
+				kfree(opts);
+				return -ENOMEM;
+			}
+			kfree(fctx->backend);
+			fctx->backend = v;
+		} else if (!strcmp(p, "shards")) {
+			int n = 0, r = kstrtoint(eq, 0, &n);
+
+			if (r || n < 1 || n > RUSTFS_BACKEND_MAX) {
+				kfree(opts);
+				return -EINVAL;
+			}
+			fctx->shards = n;
 		}
 	}
 	kfree(opts);
@@ -2633,8 +3170,9 @@ static void rustfs_free_fs_context(struct fs_context *fc)
 	if (!fctx)
 		return;
 	kfree(fctx->build_path);
-kfree(fctx->build_dir);
+	kfree(fctx->build_dir);
 	kfree(fctx->priv_dir);
+	kfree(fctx->backend);
 	kfree(fctx);
 	fc->fs_private = NULL;
 }

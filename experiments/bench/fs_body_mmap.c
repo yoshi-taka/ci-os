@@ -86,7 +86,54 @@ int main(int argc, char **argv)
 			return 2;
 		}
 	}
-	if (!root || !op || mkdir_p(root) != 0)
+	if (!op)
+		return 2;
+	if (strcmp(op, "anon") == 0) {
+		uint64_t pages = (size + 4095) / 4096;
+		uint64_t total_pages = files * pages;
+		uint64_t bytes = total_pages * 4096;
+		volatile unsigned char sink = 0;
+		uint64_t t0, t1;
+		unsigned char *m;
+
+		if (bytes == 0)
+			return 2;
+		printf("op,files,size,pages,bytes,ns,ns_per_page,errors\n");
+		m = mmap(NULL, (size_t)bytes, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS,
+			 -1, 0);
+		if (m == MAP_FAILED)
+			return 1;
+		t0 = now_ns();
+		for (uint64_t p = 0; p < total_pages; p++)
+			sink ^= m[p * 4096];
+		t1 = now_ns();
+		printf("anon_read_fault,%" PRIu64 ",%" PRIu64 ",%" PRIu64
+		       ",%" PRIu64 ",%" PRIu64 ",%.2f,0\n",
+		       files, size, total_pages, bytes, t1 - t0,
+		       total_pages ? (double)(t1 - t0) / (double)total_pages :
+		       0.0);
+		munmap(m, (size_t)bytes);
+		(void)sink;
+		m = mmap(NULL, (size_t)bytes, PROT_READ | PROT_WRITE,
+			 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		if (m == MAP_FAILED)
+			return 1;
+		t0 = now_ns();
+		for (uint64_t p = 0; p < total_pages; p++) {
+			m[p * 4096] = (unsigned char)(p + 1);
+			sink ^= m[p * 4096];
+		}
+		t1 = now_ns();
+		printf("anon_write_fault,%" PRIu64 ",%" PRIu64 ",%" PRIu64
+		       ",%" PRIu64 ",%" PRIu64 ",%.2f,0\n",
+		       files, size, total_pages, bytes, t1 - t0,
+		       total_pages ? (double)(t1 - t0) / (double)total_pages :
+		       0.0);
+		munmap(m, (size_t)bytes);
+		(void)sink;
+		return 0;
+	}
+	if (!root || mkdir_p(root) != 0)
 		return 2;
 
 	if (strcmp(op, "prepare") == 0) {

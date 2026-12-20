@@ -797,6 +797,92 @@ def summarize_mmap(root, out):
 
 
 
+def summarize_backend(root, out):
+    bdir = os.path.join(root, "backend")
+    if not os.path.isdir(bdir):
+        return
+    rows = parse_series(os.path.join(bdir, "ops.csv"))
+    if rows:
+        res = []
+        keys = sorted({(r["fs"], r.get("label", ""), r["op"]) for r in rows})
+        for cfg, label, op in keys:
+            g = [r for r in rows if r["fs"] == cfg
+                 and r.get("label", "") == label and r["op"] == op]
+            res.append({
+                "cfg": cfg, "label": label, "op": op, "reps": len(g),
+                "mean_ns": round(med([r.get("mean_ns") for r in g]), 1),
+                "p50_ns": round(med([r.get("p50_ns") for r in g]), 1),
+                "p95_ns": round(med([r.get("p95_ns") for r in g]), 1),
+                "p99_ns": round(med([r.get("p99_ns") for r in g]), 1),
+            })
+        write_csv(os.path.join(out, "backend-ops.csv"), res,
+                  ["cfg", "label", "op", "reps", "mean_ns", "p50_ns",
+                   "p95_ns", "p99_ns"])
+
+    rows = parse_csv(os.path.join(bdir, "par.csv"))
+    if rows:
+        fields = ["mean_ns", "mb_per_s", "locks", "extents",
+                  "backing_calls", "copy_events", "copy_bytes",
+                  "bounce_bytes", "temp_alloc_bytes", "lock_contended",
+                  "lock_wait_ns"]
+        res = []
+        keys = sorted({(r["cfg"], r["mode"], int(float(r["threads"])))
+                       for r in rows})
+        for cfg, mode, threads in keys:
+            g = [r for r in rows if r["cfg"] == cfg and r["mode"] == mode
+                 and int(float(r["threads"])) == threads]
+            row = {"cfg": cfg, "mode": mode, "threads": threads,
+                   "reps": len(g),
+                   "errors": sum(int(float(r.get("errors") or 0)) for r in g)}
+            for k in fields:
+                row[k] = round(med([num(r.get(k)) for r in g]), 3)
+            res.append(row)
+        write_csv(os.path.join(out, "backend-par.csv"), res,
+                  ["cfg", "mode", "threads", "reps", "mean_ns", "mb_per_s",
+                   "errors"] + fields[2:])
+
+    rows = parse_csv(os.path.join(bdir, "mmap.csv"))
+    if rows:
+        res = []
+        keys = sorted({(r["cfg"], r["label"], r["op"]) for r in rows})
+        for cfg, label, op in keys:
+            g = [r for r in rows if r["cfg"] == cfg
+                 and r["label"] == label and r["op"] == op]
+            res.append({
+                "cfg": cfg, "label": label, "op": op, "reps": len(g),
+                "files": int(float(g[0].get("files") or 0)),
+                "size": int(float(g[0].get("size") or 0)),
+                "pages": int(float(g[0].get("pages") or 0)),
+                "ns_per_page": round(med([num(r.get("ns_per_page"))
+                                          for r in g]), 2),
+                "errors": sum(int(float(r.get("errors") or 0)) for r in g),
+            })
+        write_csv(os.path.join(out, "backend-mmap.csv"), res,
+                  ["cfg", "label", "op", "reps", "files", "size", "pages",
+                   "ns_per_page", "errors"])
+
+    rows = parse_csv(os.path.join(bdir, "io.csv"))
+    if rows:
+        res = []
+        keys = sorted({(r["cfg"], r["workload"]) for r in rows})
+        for cfg, workload in keys:
+            g = [r for r in rows if r["cfg"] == cfg
+                 and r["workload"] == workload]
+            res.append({
+                "cfg": cfg, "workload": workload, "reps": len(g),
+                "logical_bytes": int(float(g[0].get("logical_bytes") or 0)),
+                "fs_alloc_bytes": round(med([num(r.get("fs_alloc_bytes"))
+                                             for r in g]), 0),
+                "disk_write_bytes": round(med([num(r.get("disk_write_bytes"))
+                                               for r in g]), 0),
+                "dev": g[0].get("dev", ""),
+            })
+        write_csv(os.path.join(out, "backend-io.csv"), res,
+                  ["cfg", "workload", "reps", "logical_bytes",
+                   "fs_alloc_bytes", "disk_write_bytes", "dev"])
+
+
+
 def main():
     if len(sys.argv) != 3:
         sys.exit("usage: fs_body_summary.py <artifact-root> <outdir>")
@@ -827,6 +913,8 @@ def main():
         summarize_par(root, out)
     if os.path.isdir(os.path.join(root, "mmap")):
         summarize_mmap(root, out)
+    if os.path.isdir(os.path.join(root, "backend")):
+        summarize_backend(root, out)
     print(f"wrote summaries to {out}")
 
 

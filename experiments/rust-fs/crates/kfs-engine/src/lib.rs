@@ -26,6 +26,7 @@ pub enum Error {
 
 pub type Result<T> = core::result::Result<T, Error>;
 
+pub mod backend;
 pub mod block;
 pub mod block_vec;
 pub mod extent;
@@ -35,6 +36,7 @@ pub mod name_arena;
 pub mod namespace;
 pub mod pool;
 
+pub use backend::{AllocHint, DataBackend};
 pub use block::{Backing, BlockStore};
 pub use extent::{Extent, ExtentMap, Segment};
 pub use log::{Rec, RecKind, Super};

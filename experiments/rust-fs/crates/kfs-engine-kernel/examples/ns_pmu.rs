@@ -110,7 +110,7 @@ fn main() {
             let t = Instant::now();
             for _ in 0..reps {
                 for &dir in &dir_inos {
-                    ns.readdir_ranges(dir, |_slot, ino, kind, range| {
+                    ns.readdir_ranges(dir, |_slot, ino, kind, c| {
                         if with_node {
                             if let Some(st) = ns.stat(ino) {
                                 sum += match st.kind {
@@ -126,12 +126,16 @@ fn main() {
                                 Kind::Symlink => 3,
                             };
                         }
-                        if let Some(s) = ns.name_slice(range) {
+                        if let Some(s) = c.inline_name() {
                             sum += s.len() as u64;
-                        } else {
-                            let mut local = [0u8; 255];
-                            if ns.name(range, &mut local[..range.len as usize]) {
-                                sum += range.len as u64;
+                        } else if let Some(r) = c.arena_range() {
+                            if let Some(s) = ns.name_slice(r) {
+                                sum += s.len() as u64;
+                            } else {
+                                let mut local = [0u8; 255];
+                                if ns.name(r, &mut local[..r.len as usize]) {
+                                    sum += r.len as u64;
+                                }
                             }
                         }
                         count += 1;

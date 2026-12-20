@@ -24,6 +24,9 @@ WORK=${WORK:-/tmp/fs-body-work-$$}
 MNT="$WORK/mnt"
 CUR_IMG=""
 CUR_FS=""
+CUR_LOOP=""
+RUSTFS_MOUNT_OPTS=""
+RUSTFS_MOUNT_SOURCE=""
 PERF_EVENTS=""
 
 now_ns() { date +%s%N; }
@@ -40,8 +43,12 @@ cleanup_fs() {
 	if [ -d /sys/module/rustfs_probe ]; then
 		timeout 60 rmmod rustfs_probe 2>/dev/null || true
 	fi
+	if [ -n "$CUR_LOOP" ]; then
+		losetup -d "$CUR_LOOP" 2>/dev/null || true
+		CUR_LOOP=""
+	fi
 	if [ -n "$CUR_IMG" ]; then
-		rm -f "$CUR_IMG" "$CUR_IMG".priv.* 2>/dev/null || true
+		rm -f "$CUR_IMG" "$CUR_IMG".priv.* "$CUR_IMG".b* 2>/dev/null || true
 	fi
 	CUR_IMG=""
 	CUR_FS=""
@@ -69,8 +76,15 @@ mount_fs() { # fs label [ext4_min_inodes]
 		# Normal writer mount: rustfs_mem_blocks=0, no rustfs_checkpoint=.
 		insmod "$KO" rustfs_mem_blocks=0 || return 1
 		CUR_IMG="$WORK/rustfs-$label.img"
-		truncate -s "${IMG_MB}M" "$CUR_IMG" || return 1
-		mount -t rustfs "$CUR_IMG" "$MNT" || return 1
+		if [ -z "${RUSTFS_MOUNT_SOURCE:-}" ]; then
+			truncate -s "${IMG_MB}M" "$CUR_IMG" || return 1
+		fi
+		local src=${RUSTFS_MOUNT_SOURCE:-$CUR_IMG}
+		if [ -n "${RUSTFS_MOUNT_OPTS:-}" ]; then
+			mount -t rustfs -o "$RUSTFS_MOUNT_OPTS" "$src" "$MNT" || return 1
+		else
+			mount -t rustfs "$src" "$MNT" || return 1
+		fi
 		;;
 	*)
 		echo "unknown fs: $fs" >&2
@@ -87,11 +101,15 @@ fs_used_bytes() {
 }
 
 image_alloc_bytes() {
-	if [ -n "$CUR_IMG" ] && [ -f "$CUR_IMG" ]; then
-		du -s --block-size=1 "$CUR_IMG" 2>/dev/null | awk '{print $1}'
-	else
-		echo 0
+	local total=0 f v
+	if [ -n "$CUR_IMG" ]; then
+		for f in "$CUR_IMG" "$CUR_IMG".b*; do
+			[ -f "$f" ] || continue
+			v=$(du -s --block-size=1 "$f" 2>/dev/null | awk '{print $1}')
+			total=$((total + ${v:-0}))
+		done
 	fi
+	echo "$total"
 }
 
 diskstat_delta() { # before after -> "dev read_bytes write_bytes"
@@ -949,6 +967,123 @@ suite_pnpmprobe() {
 	done
 }
 
+
+# ---------------------------------------------------------------- backend
+backend_mount() { # cfg label
+	local cfg=$1 label=$2 loop
+	RUSTFS_MOUNT_OPTS=""
+	RUSTFS_MOUNT_SOURCE=""
+	case "$cfg" in
+	ext4|tmpfs)
+		mount_fs "$cfg" "$label"
+		;;
+	single)
+		RUSTFS_MOUNT_OPTS="backend=single"
+		mount_fs rustfs "$label"
+		;;
+	multi4)
+		RUSTFS_MOUNT_OPTS="backend=multi,shards=4"
+		mount_fs rustfs "$label"
+		;;
+	cpu4)
+		RUSTFS_MOUNT_OPTS="backend=cpu,shards=4"
+		mount_fs rustfs "$label"
+		;;
+	mem)
+		RUSTFS_MOUNT_OPTS="backend=mem"
+		mount_fs rustfs "$label"
+		;;
+	block)
+		# Safe experiment only: a dedicated loop block device, not a shared
+		# system device. The loop module is available on the ext4 runner.
+		cleanup_fs
+		mkdir -p "$MNT" || return 1
+		CUR_IMG="$WORK/block-$label.img"
+		truncate -s 256M "$CUR_IMG" || return 1
+		loop=$(losetup --find --show "$CUR_IMG" 2>/dev/null) || return 1
+		CUR_LOOP="$loop"
+		insmod "$KO" rustfs_mem_blocks=0 || return 1
+		RUSTFS_MOUNT_SOURCE="$loop"
+		RUSTFS_MOUNT_OPTS="backend=block"
+		mount -t rustfs -o "$RUSTFS_MOUNT_OPTS" "$loop" "$MNT" || return 1
+		CUR_FS=block
+		;;
+	*)
+		return 2
+		;;
+	esac
+}
+
+suite_backend() {
+	mkdir -p "$OUT/backend"
+	[ -x "$PAR" ] || { echo "missing $PAR" >> "$OUT/errors.log"; return 1; }
+	[ -x "$MMAP" ] || { echo "missing $MMAP" >> "$OUT/errors.log"; return 1; }
+	local reps=${BACKEND_REPS:-2}
+	local cfgs=${BACKEND_CFGS:-"single multi4 cpu4 mem block ext4 tmpfs"}
+	local modes="same_file_read same_file_write diff_inode_read diff_inode_write same_dir_create diff_dir_create"
+	local LP=/sys/module/rustfs_probe/parameters
+	local rep cfg fs_order mode T tmp row cfg_list
+	cfg_list="$cfgs"
+	printf 'cfg,rep,mode,threads,ops,bytes,mean_ns,mb_per_s,errors,locks,extents,backing_calls,copy_events,copy_bytes,bounce_bytes,temp_alloc_bytes,lock_contended,lock_wait_ns\n' > "$OUT/backend/par.csv"
+	printf 'cfg,rep,label,op,files,size,pages,bytes,ns,ns_per_page,errors\n' > "$OUT/backend/mmap.csv"
+	printf 'cfg,rep,workload,logical_bytes,fs_alloc_bytes,disk_write_bytes,dev\n' > "$OUT/backend/io.csv"
+	if [ -w "$LP/rustfs_stats_enable" ]; then
+		echo 1 > "$LP/rustfs_stats_enable"
+	fi
+	for rep in $(seq 1 "$reps"); do
+		fs_order=$(shuffle_words $((SEED + 700 + rep)) $cfg_list)
+		for cfg in $fs_order; do
+			log "backend $cfg r$rep"
+			if ! backend_mount "$cfg" "be-$cfg-r$rep"; then
+				echo "backend mount failed $cfg r$rep" >> "$OUT/errors.log"
+				continue
+			fi
+			append_bench "$OUT/backend/ops.csv" backend "$cfg" "$rep" "ops-4k-1k" 300 -- \
+				"$BENCH" -d "$MNT/ops" -n 1000 -t 1 -s 4096 --dirs 16 \
+				--ops create,stat,open,read,write,readdir,rename,unlink
+			local extra=""
+			[ "$cfg" = single ] || [ "$cfg" = multi4 ] || [ "$cfg" = cpu4 ] || [ "$cfg" = mem ] || [ "$cfg" = block ] && extra="--stats"
+			for T in 1 4 16; do
+				for mode in $modes; do
+					tmp="$WORK/be-par.$$.csv"
+					if timeout 120 "$PAR" -d "$MNT/par" --mode "$mode" -t "$T" -n 80 -s 65536 $extra > "$tmp" 2>> "$OUT/errors.log"; then
+						row=$(tail -1 "$tmp")
+						[ -n "$row" ] && printf '%s,%s,%s\n' "$cfg" "$rep" "$row" >> "$OUT/backend/par.csv"
+					else
+						echo "backend par failed $cfg $mode T$T r$rep" >> "$OUT/errors.log"
+					fi
+				done
+			done
+			# mmap cold/warm/write with diskstat and allocation capture
+			if timeout 120 "$MMAP" -d "$MNT/mm" --op prepare -n 128 -s 65536 >/dev/null 2>> "$OUT/errors.log"; then
+				for step in cold warm; do
+					timeout 120 "$MMAP" -d "$MNT/mm" --op read -n 128 -s 65536 > "$WORK/be-mmap.$$.csv" 2>> "$OUT/errors.log" || true
+					tail -n +2 "$WORK/be-mmap.$$.csv" 2>/dev/null | sed "s/^/$cfg,$rep,$step,/" >> "$OUT/backend/mmap.csv"
+				done
+				cp /proc/diskstats "$WORK/be-disk0.$$" 2>/dev/null || true
+				timeout 120 "$MMAP" -d "$MNT/mm" --op write -n 128 -s 65536 > "$WORK/be-mmap.$$.csv" 2>> "$OUT/errors.log" || true
+				cp /proc/diskstats "$WORK/be-disk1.$$" 2>/dev/null || true
+				tail -n +2 "$WORK/be-mmap.$$.csv" 2>/dev/null | sed "s/^/$cfg,$rep,write,/" >> "$OUT/backend/mmap.csv"
+				local dev rb wb alloc used
+				read -r dev rb wb <<< "$(diskstat_delta "$WORK/be-disk0.$$" "$WORK/be-disk1.$$")"
+				used=$(fs_used_bytes)
+				alloc=$(image_alloc_bytes)
+				[ "$cfg" = ext4 ] || [ "$cfg" = tmpfs ] && alloc=$used
+				printf '%s,%s,mmap_write,%d,%d,%d,%s\n' "$cfg" "$rep" $((128 * 65536)) "$alloc" "$wb" "$dev" >> "$OUT/backend/io.csv"
+				rm -f "$WORK/be-mmap.$$.csv" "$WORK/be-disk0.$$" "$WORK/be-disk1.$$"
+			else
+				echo "backend mmap prepare failed $cfg r$rep" >> "$OUT/errors.log"
+			fi
+			cleanup_fs
+		done
+		# anonymous page-fault lower bound (backend independent)
+		"$MMAP" -d "$WORK" --op anon -n 128 -s 65536 > "$WORK/be-anon.$$.csv" 2>> "$OUT/errors.log" || true
+		tail -n +2 "$WORK/be-anon.$$.csv" 2>/dev/null | sed "s/^/anon,$rep,anon,/" >> "$OUT/backend/mmap.csv"
+		rm -f "$WORK/be-anon.$$.csv"
+	done
+	cleanup_fs
+}
+
 # ---------------------------------------------------------------- main
 if [ "${1:-}" = "--workload-cell" ]; then
 	shift
@@ -963,7 +1098,7 @@ fi
 ulimit -n 65536 2>/dev/null || true
 
 if [ -z "$SUITE" ]; then
-	echo "usage: $0 <micro|read|perf|counters|scale|memory|disk|workloads|pnpmprobe|par|mmap> [outdir]" >&2
+	echo "usage: $0 <micro|read|perf|counters|scale|memory|disk|workloads|pnpmprobe|par|mmap|backend> [outdir]" >&2
 	exit 2
 fi
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
@@ -1007,6 +1142,7 @@ workloads) suite_workloads ;;
 pnpmprobe) suite_pnpmprobe ;;
 par) suite_par ;;
 mmap) suite_mmap ;;
+backend) suite_backend ;;
 *) echo "unknown suite: $SUITE" >&2; exit 2 ;;
 esac
 
