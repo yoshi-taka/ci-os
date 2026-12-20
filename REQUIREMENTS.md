@@ -142,3 +142,15 @@ R1–R7 の必須要件ではないため、この一覧から外す。
 以降のすべての変更は、どの要件（R1–R7）または評価指標（M1–M8）に
 対応するかを commit message と説明に明記する。要件に対応しない作業は
 行わない。
+
+## 11. Phase 1 完了条件と現状（GitHub-hosted Linux x86_64）
+
+| 条件 | 状態 | 根拠・残り |
+|---|---|---|
+| 別リポジトリから Action を導入可能 | **達成** | `yoshi-taka/ci-os-action-test` から `uses: yoshi-taka/ci-os@instant-clone-kernel` で mount・利用・fallback が成功 |
+| 非対応環境で既存データを壊さず fallback | **達成** | 非空 mount point と非空 backing の self-test。backing は SHA-256 一致、既存ファイルは無傷。backing 再利用は `reuse-backing: true` か明示 checkpoint のみ |
+| 導入時間が性能上の利点を打ち消さない | **一部** | module build 8–10 s。prebuilt module 経路（SHA-256 pin、vermagic、module 名の検証）を実装。1 秒未満の目標は実測で判断中 |
+| 少なくとも対象 workload で全体時間の優位を再現 | **未達** | workspace 生成・破棄では優位（10k W=16: 43 ms vs ext4 7.4 s）。build 主体の OSS workflow では同等で、導入費用を含めると劣る |
+| Workspace の隔離と資源回収の正当性 | **一部** | 64 mount 隔離、COW 失敗、Clear/Release 分離、10,000 回反復（p50 1.9 ms、pending 0、上限 64）は確認。0/10k/100k/1M の sweep、open file/mmap/writeback の参照寿命は未実施 |
+
+Phase 1 は未完了。次のセッションでもこの表の方針を維持する。
