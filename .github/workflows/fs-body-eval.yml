@@ -404,22 +404,3 @@ jobs:
           retention-days: 30
           if-no-files-found: warn
 
-  splice-probe:
-    if: contains(github.event.inputs.suites || 'none', 'splice-probe')
-    name: splice-probe
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - name: probe
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
-          K=/usr/src/linux-headers-$(uname -r)
-          echo "=== fs.h file_operations splice ==="
-          grep -n -C3 "splice_read\|splice_write\|splice_eof\|copy_file_range\|remap_file_range" "$K/include/linux/fs.h" | head -100 || true
-          echo "=== splice prototypes ==="
-          grep -rn "iter_file_splice_write\|filemap_splice_read\|default_file_splice_read\|generic_splice_read\|do_splice_direct" "$K/include" | head -100 || true
-          echo "=== kallsyms ==="
-          grep -E " (iter_file_splice_write|filemap_splice_read|default_file_splice_read|generic_file_splice_read|vfs_iter_read|vfs_iter_write|generic_copy_file_range)$" /proc/kallsyms || true
-          echo "=== uio iter types ==="
-          grep -n "ITER_" "$K/include/linux/uio.h" | head -40 || true

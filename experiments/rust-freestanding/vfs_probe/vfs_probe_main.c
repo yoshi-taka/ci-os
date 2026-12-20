@@ -1018,6 +1018,8 @@ static int rustfs_fsync(struct file *file, loff_t start, loff_t end, int datasyn
 static const struct file_operations rustfs_file_operations = {
 	.read_iter = rustfs_read_iter,
 	.write_iter = rustfs_write_iter,
+	.splice_read = filemap_splice_read,
+	.splice_write = iter_file_splice_write,
 	.mmap = generic_file_mmap,
 	.fsync = rustfs_fsync,
 	.llseek = generic_file_llseek,

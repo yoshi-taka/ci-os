@@ -242,6 +242,32 @@ run_mode() {
 		assert os.pread(fd, 100, 150000) == b"\0" * 100
 		os.close(fd)
 	PY
+	# sendfile/splice: pnpm copies package files with sendfile when
+	# copy_file_range is unavailable across filesystems.
+	stamp "== $label: sendfile =="
+	python3 - "$MNT/sf-dst" <<-'PY' || fail "$label sendfile"
+		import os, sys
+		src = "/tmp/rustfs-send-src"
+		back = "/tmp/rustfs-send-back"
+		with open(src, "wb") as f:
+		    f.write(bytes((i * 17 + 3) % 251 for i in range(65536)))
+		with open(src, "rb") as s, open(sys.argv[1], "wb") as d:
+		    n = os.sendfile(d.fileno(), s.fileno(), 0, 65536)
+		    assert n == 65536, n
+		with open(src, "rb") as f:
+		    expect = f.read()
+		with open(sys.argv[1], "rb") as f:
+		    got = f.read()
+		assert got == expect, "sendfile into RustFS"
+		with open(sys.argv[1], "rb") as s, open(back, "wb") as d:
+		    n = os.sendfile(d.fileno(), s.fileno(), 4096, 32768)
+		    assert n == 32768, n
+		with open(back, "rb") as f:
+		    got = f.read()
+		assert got == expect[4096:4096 + 32768], "sendfile out of RustFS"
+		os.unlink(src)
+		os.unlink(back)
+	PY
 	printf '%s,%d,%d\n' "$label" "$w" "$r" >> "$CSV"
 	rm -f /tmp/rustfs-big
 	stamp "== $label: unlink =="
