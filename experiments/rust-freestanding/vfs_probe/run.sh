@@ -242,6 +242,8 @@ for mode in ${MODES:-direct lru4 lru16}; do
 	*) fail "unknown mode $mode" ;;
 	esac
 done
+# Capture now: later lifecycle churn can rotate the dmesg ring.
+EVICTIONS=$(dmesg | grep -o 'evictions=[0-9]*' | tail -1 | cut -d= -f2)
 
 # Checkpoint: mount 1 creates and saves. Later mounts are clones: they see the
 # saved state, may change it privately, and never write the base back.
@@ -546,8 +548,7 @@ umount "$MNT" || fail "small umount2"
 rmmod rustfs_probe || fail "small rmmod"
 umount "$SMALL" || fail "small tmpfs umount"
 
-ev=$(dmesg | grep -o 'evictions=[0-9]*' | tail -1 | cut -d= -f2)
-[ "${ev:-0}" -gt 0 ] || fail "no cache evictions in LRU mode"
+[ "${EVICTIONS:-0}" -gt 0 ] || fail "no cache evictions in LRU mode"
 cat "$CSV"
 
 dmesg | grep -E "rustfs" | tee "$OUT/dmesg.txt"
