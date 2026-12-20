@@ -150,6 +150,7 @@ impl State {
         let off = c as u64 * self.chunk;
         let len = (self.size - off).min(self.chunk);
         let t0 = Instant::now();
+        eprintln!("lazyfs: fetch chunk={c} off={off} len={len}");
         let tmp = format!("/tmp/lazyfs-chunk-{}", std::process::id());
         let range = format!("{}-{}", off, off + len - 1);
         let status = Command::new("curl")
@@ -231,6 +232,7 @@ impl State {
 
 impl Filesystem for LazyFs {
     fn lookup(&mut self, _req: &Request, parent: u64, name: &OsStr, reply: ReplyEntry) {
+        eprintln!("lazyfs: lookup parent={parent} name={name:?}");
         if parent == ROOT && name == OsStr::new("backing") {
             let st = self.st.lock().unwrap();
             reply.entry(&TTL, &attr(FILE, FileType::RegularFile, st.size), 0);
@@ -249,6 +251,7 @@ impl Filesystem for LazyFs {
     }
 
     fn open(&mut self, _req: &Request, ino: u64, flags: i32, reply: ReplyOpen) {
+        eprintln!("lazyfs: open ino={ino} flags={flags:#x}");
         if ino != FILE {
             reply.error(libc::ENOENT);
         } else if flags & (libc::O_WRONLY | libc::O_RDWR) != 0 {
@@ -293,6 +296,8 @@ impl Filesystem for LazyFs {
             reply.error(libc::EIO);
             return;
         }
+        eprintln!("lazyfs: read off={off} len={len}");
+
         reply.data(&buf);
     }
 
@@ -353,5 +358,6 @@ fn main() {
         MountOption::DefaultPermissions,
     ];
     let _ = size;
+    eprintln!("lazyfs: mounting {} url {}", a[1], a[2]);
     fuser::mount2(fs, std::path::Path::new(&a[1]), &opts).expect("lazyfs mount failed");
 }
