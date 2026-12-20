@@ -89,6 +89,7 @@ cleanup() {
 		[ -d "$d" ] || continue
 		timeout 10 umount "$d" > /dev/null 2>&1 || true
 	done
+	chattr -i "$WORK/mnt/rofs" 2>/dev/null || true
 	if [ -d /sys/module/rustfs_probe ]; then
 		timeout 30 rmmod rustfs_probe > /dev/null 2>&1 || true
 	fi
@@ -668,34 +669,32 @@ unload_module
 check_dmesg
 stamp "refs test 5 OK: reloaded module and valid clone works"
 
-# ---------------- test 6: Release cleanup failure (-EROFS) ----------------
-stamp "refs test 6: Release unlink failure on read-only backing directory"
+# ---------------- test 6: Release cleanup failure (immutable parent) ----------------
+stamp "refs test 6: Release unlink failure on immutable backing directory"
 ROFS=$WORK/mnt/rofs
 M_RO=$WORK/mnt/ro
 rm -rf "$ROFS"
 mkdir -p "$ROFS" "$M_RO" || fail "mkdir rofs"
-timeout 30 mount -t tmpfs -o size=64m tmpfs "$ROFS" || fail "mount tmpfs for release failure"
 truncate -s 16M "$ROFS/backing.img" || fail "truncate rofs backing"
 load_module "$CKPT"
 set_delay 0
 timeout 120 mount -t rustfs "$ROFS/backing.img" "$M_RO" || fail "release failure clone mount"
 printf 'release-failure\n' > "$M_RO/left-behind.txt" || fail "release failure write"
 read -r rel_before < "$LP/rustfs_release_total_ns" 2>/dev/null || rel_before=0
-timeout 30 mount -o remount,ro "$ROFS" || fail "remount tmpfs read-only"
-timeout 120 umount "$M_RO" || fail "release failure umount (Clear)"
+chattr +i "$ROFS" || fail "chattr +i rofs"
+timeout 120 umount "$M_RO" || { chattr -i "$ROFS" 2>/dev/null || true; fail "release failure umount (Clear)"; }
 wait_release
 read -r rel_after < "$LP/rustfs_release_total_ns" 2>/dev/null || rel_after=0
-[ "${rel_after:-0}" != "${rel_before:-0}" ] || fail "release failure: Release did not run"
+[ "${rel_after:-0}" != "${rel_before:-0}" ] || { chattr -i "$ROFS" 2>/dev/null || true; fail "release failure: Release did not run"; }
 assert_idle "release failure after Release"
 left=$(compgen -G "$ROFS/backing.img.priv.*" | wc -l | tr -d ' ')
-[ "${left:-0}" -ge 1 ] || fail "release failure injection did not leave a private file"
-stamp "refs test 6: Release completed after unlink -EROFS; pending=0 and $left orphan private file(s) remain"
-timeout 30 mount -o remount,rw "$ROFS" || fail "remount tmpfs read-write"
+[ "${left:-0}" -ge 1 ] || { chattr -i "$ROFS" 2>/dev/null || true; fail "release failure injection did not leave a private file"; }
+stamp "refs test 6: Release completed after unlink failure; pending=0 and $left orphan private file(s) remain"
+chattr -i "$ROFS" || fail "chattr -i rofs"
 rm -f "$ROFS"/backing.img.priv.* || fail "remove orphan private file"
-timeout 30 umount "$ROFS" || fail "umount rofs"
 unload_module
 check_dmesg
-stamp "refs test 6 OK: cleanup failure did not hang Clear/Release or leak ctx/chunks; orphan private removed after rw remount"
+stamp "refs test 6 OK: cleanup failure did not hang Clear/Release or leak ctx/chunks; orphan private removed after unblocking unlink"
 
 check_dmesg
 {
