@@ -145,9 +145,11 @@ jobs:
           cat "$GITHUB_OUTPUT"
           grep -qx 'mounted=true' "$GITHUB_OUTPUT"
           grep -qx 'module-source=prebuilt' "$GITHUB_OUTPUT"
-          grep -q " $RT/ws .* - rustfs " /proc/self/mountinfo
+          echo "mountinfo for test workspace:"
+          grep -F " $RT/ws " /proc/self/mountinfo || true
+          test "$(findmnt -n -o FSTYPE -M "$RT/ws")" = rustfs
           node "$GITHUB_WORKSPACE/.github/rustfs-action/post.js"
-          if grep -q " $RT/ws .* - rustfs " /proc/self/mountinfo; then
+          if findmnt -n -o FSTYPE -M "$RT/ws" 2>/dev/null | grep -qx rustfs; then
             echo "post did not unmount its rustfs mount"; exit 1
           fi
           if lsmod | grep -q '^rustfs_probe '; then
@@ -159,6 +161,6 @@ jobs:
           echo keep > "$RT/other/file"
           printf '{"module":false,"mounted":true,"mountPoint":"%s"}\n' "$RT/other" > "$RT/rustfs-action-state.json"
           node "$GITHUB_WORKSPACE/.github/rustfs-action/post.js"
-          grep -q " $RT/other " /proc/self/mountinfo
+          test "$(findmnt -n -o FSTYPE -M "$RT/other")" = tmpfs
           test "$(cat "$RT/other/file")" = keep
           sudo umount "$RT/other"

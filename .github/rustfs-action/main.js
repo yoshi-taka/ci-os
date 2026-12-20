@@ -160,10 +160,6 @@ function verify_module(p, pin) {
 
 function verify_attestation(p, bundlePath) {
   if (!fs.existsSync(trustedRoot)) return "trusted root is missing";
-  const t = process.hrtime.bigint();
-  const ghOk = capture("gh", ["--version"]).ok;
-  console.log(`rustfs-action: gh_version_ms=${since(t)}`);
-  if (!ghOk) return "gh CLI is unavailable";
   const env = { ...process.env };
   if (githubToken) env.GH_TOKEN = githubToken;
   env.GH_NO_UPDATE_NOTIFIER = "1";
@@ -189,6 +185,7 @@ function verify_attestation(p, bundlePath) {
     maxBuffer: 16 * 1024 * 1024,
   });
   console.log(`rustfs-action: gh_verify_ms=${since(t2)}`);
+  if (r.error) return "gh CLI is unavailable";
   if (r.status !== 0) {
     const detail = `${r.stderr || ""}${r.stdout || ""}`.trim().split("\n").slice(-2).join(" | ");
     return detail || "attestation verification failed";
