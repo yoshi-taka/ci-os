@@ -1,26 +1,27 @@
-date=Sun Dec 20 12:23:51 UTC 2026
+date=Sun Dec 20 13:52:18 UTC 2026
 paranoid=4
 /usr/bin/perf
 perf version 7.0.14
 breakpoint
+cpu
 kprobe
 msr
 software
 tracepoint
 uprobe
-FAIL cycles
-FAIL instructions
-FAIL cache-references
-FAIL cache-misses
-FAIL L1-dcache-loads
-FAIL L1-dcache-load-misses
-FAIL L1-icache-load-misses
+OK cycles
+OK instructions
+OK cache-references
+OK cache-misses
+OK L1-dcache-loads
+OK L1-dcache-load-misses
+OK L1-icache-load-misses
 FAIL LLC-loads
 FAIL LLC-load-misses
-FAIL dTLB-loads
-FAIL dTLB-load-misses
-FAIL branch-instructions
-FAIL branch-misses
+OK dTLB-loads
+OK dTLB-load-misses
+OK branch-instructions
+OK branch-misses
 OK page-faults
 OK minor-faults
 OK major-faults

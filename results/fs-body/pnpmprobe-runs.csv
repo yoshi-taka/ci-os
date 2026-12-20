@@ -1,0 +1,7 @@
+fs,run,runs,success,elapsed_s,user_s,sys_s,maxrss_kb
+ext4,clean,10,10,0.155,0.08,0.305,127138
+ext4,strace,10,10,1.125,0.24,1.81,129762
+tmpfs,clean,10,10,0.11,0.08,0.2,129234
+tmpfs,strace,10,10,1.1,0.265,1.67,129986
+rustfs,clean,10,10,0.15,0.075,0.29,129088
+rustfs,strace,10,10,1.11,0.26,1.69,127894

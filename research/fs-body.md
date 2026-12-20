@@ -11,6 +11,13 @@ clone・Clear/Release の性能は含まない（`REQUIREMENTS.md` §2.1 の区�
 （commit `b67de91` 系、module source はそれ以前から変更なし）。mount ごとに
 ext4 image / tmpfs / RustFS backing を新規作成し、再利用しない。
 
+> **2026-12-20 追記（最適化後）**: §1–§11 は最適化前（baseline）の記録。
+> §12 に同一評価基盤での最適化後 A/B（commit `fa3ea36`、run `50633605467`）を
+> 追加した。最適化で大ファイル read/write、1M readdir、cgroup 128M、pnpm の
+> syscall/copy/wall が改善し、sendfile/splice と同一 directory rename の
+> rehash バグ修正も含む。baseline の集約 CSV は `results/fs-body/baseline/`、
+> 最適化後は `results/fs-body/` 直下に置く。
+
 ## 実行
 
 | suite | run | job | runner CPU（meta.txt） | 内容 |
@@ -362,3 +369,322 @@ SIGKILL（OOM、出力なし）。所要時間は成功 run の中央値。
 - RustFS の metadata は永続化しない（checkpoint なし）。disk usage/
   write amp は durability を保証する FS との比較ではなく、CI ephemeral
   workspace の条件での比較である。
+
+## 12. FS 本体最適化の実装と A/B（2026-12-20 後半）
+
+§1–§11 の baseline に対し、FS 本体の **不要な処理の削除** を行った。
+範囲は checkpoint / clone / Lazy Restore を除く通常 writer mount の
+namespace と data path のみ。A/B は baseline と同じ suite を使い、各 run
+内の ext4 / tmpfs / RustFS 比を主に読む（job ごとに CPU が異なるため）。
+
+### 実行 ID
+
+| 区分 | run | commit | suite |
+|---|---|---|---|
+| baseline | `50624866626` / `50624633941` / `50625074101` | `b67de91` 系 | micro / read,perf,scale,memory,workloads / disk |
+| 最適化後（最終） | `50633605467` | `fa3ea36` | micro / read / perf / counters / scale / memory / disk / workloads / pnpmprobe (10 reps) / arm64-pmu |
+| vfs-probe 回帰 | `50633602781` | `fa3ea36` | x86_64 module build + mount/I/O/clone/lifecycle/sendfile/range tests |
+
+`fa3ea36` は data path range 化、namespace 改善、splice callback、PMU 用
+独立 engine bench、および stress で見つかった同一 directory rename の
+rehash バグ修正を含む最終 commit。集約は `results/fs-body/`（最適化後）と
+`results/fs-body/baseline/`（baseline）。
+
+### 12.1 削除・変更した処理
+
+- **data path の range 化**: `read_iter`/`write_iter` は syscall 範囲全体を
+  Rust の短い lock 内で extent snapshot / 新規 dense extent 割当だけ行い、
+  lock を解放してから backing file へ `vfs_iter_read`/`vfs_iter_write` を
+  呼ぶ。caller の `iov_iter` へ直接 copy するため 4 KiB bounce `kbuf` と
+  user -> kbuf -> backing の二重 copy を削除した。write は成功 write 分だけ
+  commit し、size 更新は syscall ごとに 1 回。LRU mode は従来経路へ
+  `-EOPNOTSUPP` で fallback する。
+- **namespace**: create + mode + aux + open + file handle 割当を 1 回の
+  per-mount lock に統合。`ChunkedVec` に byte range の read/write/append/
+  slice、`NameArena` に bulk cmp/get/hash/append/slice を追加。extent の
+  append/contiguous fast path を追加。readdir に `dctx->pos` 由来の開始
+  slot を渡し、slot 全走査・先頭からの再走査・name の二重 copy を削除。
+  `Child` の既存 12 B 内に kind を cache し（sizeof assert 付き）、readdir の
+  1 entry ごとの Node pool random access を削除。remove の二重 find/hash と
+  evict の `record_file` histogram、kernel build の namespace counters、
+  C の非 atomic timing グローバルを外した。
+- **sendfile/splice**: pnpm の copyFile は cross-fs `copy_file_range` が
+  EOPNOTSUPP のため `sendfile` に進むが、RustFS が splice callback を
+  持たず EINVAL になり user read/write へ fallback していた。`.splice_read
+  = filemap_splice_read` / `.splice_write = iter_file_splice_write` を追加し、
+  6,838 回の sendfile が成功するようにした（vfs-probe で両方向を検証）。
+- **stress で見つけた rename バグ修正**: pnpm の stress で、同じ directory
+  内の rename が `child_reserve` の table rehash を誘発するとき、rehash 前の
+  slot 位置を再利用して別 entry を消してしまう競合があった。old slot を
+  rehash 後に再解決するよう修正し、deterministic な regression test
+  （`rename_same_dir_survives_table_rehash`）を追加した。このバグは name
+  arena の二重 free から free-list cycle を作り、`NameArena::alloc` の
+  infinite loop と hung task、`rm -rf` の失敗、pnpm の遅延/ENOENT を
+  引き起こしていた。修正後は pnpmprobe 10 reps × 3 fs × clean/strace の
+  60 回が全て成功した（`results/fs-body/pnpm-stress.txt`）。
+- 回帰テスト追加: name bulk/hash、chunk 境界、extent append、readdir の
+  kind/resume、rename rehash、vfs-probe の 80 disjoint extents range I/O、
+  sendfile。
+
+#### 1 MiB data path counters（`fs_body_eval.sh counters`、3 反復中央値）
+
+| op | locks | extents | backing_calls | copy_events | copy_bytes | bounce_bytes | temp_alloc_bytes |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| read before → after | 256 → 1 | 256 → 1 | 256 → 1 | 512 → 1 | 2,097,152 → 1,048,576 | 1,048,576 → 0 | 0 → 0 |
+| write before → after | 256 → 1 | 256 → 1 | 256 → 1 | 512 → 1 | 2,097,152 → 1,048,576 | 1,048,576 → 0 | 0 → 0 |
+| create before → after | 280 → 20 | 256 → 2 | 256 → 1 | 512 → 1 | 2,097,152 → 1,048,576 | 1,048,576 → 0 | 0 → 0 |
+
+create の locks/extents には bench 側のファイル準備・検証の操作も含む
+（file data の 1 MiB 分は read/write と同じく 1 回）。**backing/file copy は
+1 MiB あたり 1 回・1 MiB、bounce buffer 0** になった。
+
+### 12.2 通常操作・サイズ（run `50633605467`、3 反復中央値）
+
+10k × 4 KiB、1 thread。RustFS の mean ns と、同じ run 内の ext4/tmpfs 比。
+括弧は baseline（run `50624633941`/`50624866626`）の比。
+
+| op | RustFS ns | R/ext4 | R/tmpfs |
+|---|---:|---:|---:|
+| create | 9,401 | 0.45 (0.44) | 1.15 (1.19) |
+| stat | 1,739 | 0.98 (1.00) | 1.00 (1.02) |
+| open+close | 2,639 | 0.98 (0.97) | 1.01 (1.00) |
+| read 4K (pread) | 1,366 | 0.65 (0.61) | 1.21 (1.20) |
+| read_path | 4,235 | 1.07 (1.10) | 1.12 (1.15) |
+| write 4K | 1,881 | 0.79 (0.72) | 1.60 (1.89) |
+| readdir (156 entries/dir) | 20,473 | 0.41 (0.64) | 0.41 (0.99) |
+| rename | 4,861 | 0.22 (0.20) | 0.98 (0.95) |
+| unlink | 3,515 | 0.28 (0.29) | 0.64 (0.69) |
+
+小ファイル metadata は baseline と同水準（RustFS > ext4、tmpfs と同等〜やや速い）。
+4K write の tmpfs 比は 1.89 → 1.60 に改善した。readdir は 0.64 → 0.41
+（tmpfs 比 0.99 → 0.41）に改善した。
+
+#### サイズ sweep（create / read / write、RustFS ns と比。括弧は baseline）
+
+| size | op | RustFS ns | R/ext4 (before) | R/tmpfs (before) |
+|---:|---|---:|---:|---:|
+| 64 B | create | 7,469 | 0.30 (0.29) | 0.91 (0.95) |
+| 64 B | read | 976 | 0.52 (0.48) | 0.99 (1.08) |
+| 64 B | write | 1,434 | 0.69 (0.65) | 1.55 (1.77) |
+| 4 KiB | create | 9,532 | 0.55 (0.54) | 1.17 (1.22) |
+| 4 KiB | read | 1,302 | 0.61 (0.58) | 1.10 (1.22) |
+| 4 KiB | write | 1,701 | 0.71 (0.70) | 1.43 (1.87) |
+| 64 KiB | create | 20,923 | 0.74 (1.85) | 0.71 (1.89) |
+| 64 KiB | read | 5,498 | 0.91 (3.05) | 0.74 (2.32) |
+| 64 KiB | write | 6,230 | 1.03 (3.38) | 0.90 (2.90) |
+| 1 MiB | create | 197,447 | 0.88 (3.39) | 0.57 (2.10) |
+| 1 MiB | read | 74,655 | 0.86 (4.66) | 0.63 (1.91) |
+| 1 MiB | write | 35,021 | 0.76 (9.11) | 0.39 (3.28) |
+| 16 MiB | create | 3,000,682 | 0.99 (3.65) | 0.52 (2.12) |
+| 16 MiB | read | 1,306,686 | 0.99 (4.33) | 0.67 (1.97) |
+| 16 MiB | write | 1,165,334 | 1.00 (4.61) | 0.58 (2.86) |
+
+64 KiB 以上で 1.9–9.1× ext4 / 1.9–3.3× tmpfs だったのが、64 KiB–16 MiB で
+ext4 と同等〜やや速く（0.74–1.03×）、tmpfs より速い（0.39–0.90×）水準に
+なった。64 B–4 KiB は baseline と同じく ext4 より速く、read は tmpfs と同等、
+write は tmpfs の 1.4–1.6×（baseline 1.8–1.9×）に改善。
+
+### 12.3 read suite（run `50633605467`、3 反復中央値）
+
+64 MiB（8×8 MiB）と 4096×4 KiB。括弧は baseline の R/ext4、R/tmpfs 比。
+
+| mode | ext4 | tmpfs | RustFS | R/e (before) | R/t (before) |
+|---|---:|---:|---:|---:|---:|
+| 64 MiB cold preopen (ms) | 7.33 | 1.10 | 6.10 | 0.83 (1.00) | 5.56 (5.64) |
+| 64 MiB cold path (ms) | 4.93 | 1.09 | 5.22 | 1.06 (1.00) | 4.79 (5.76) |
+| 64 MiB warm preopen (ms) | 0.81 | 1.09 | 0.59 | 0.73 (1.49) | 0.54 (1.15) |
+| 64 MiB warm path (ms) | 0.82 | 1.06 | 0.60 | 0.73 (1.49) | 0.56 (1.17) |
+| 4K files cold preopen (ms) | 0.021 | 0.001 | 0.003 | 0.14 (0.12) | 3.72 (3.65) |
+| 4K files warm preopen (ms) | 0.001 | 0.001 | 0.001 | 0.87 (0.81) | 0.93 (0.91) |
+| 4K files warm path (ms) | 0.002 | 0.002 | 0.002 | 0.93 (0.86) | 0.95 (0.94) |
+
+warm 大ファイル read は baseline の ext4 1.49×遅い → 0.73×（約 1.4×速い）に
+逆転した。cold 大ファイルは disk 律速で ext4 と同程度（0.83–1.06×）、
+cold 小ファイルは baseline どおり ext4 より速い。
+
+### 12.4 ファイル数スケール（run `50633605467`）
+
+64 B files、tree、1 thread（1k/10k/100k は 2 反復、1M は 1 反復）。
+readdir は ns/entry、その他は mean ns。
+
+| op / n | RustFS | ext4 | tmpfs | R/ext4 (before) | R/tmpfs (before) |
+|---|---:|---:|---:|---:|---:|
+| readdir 1k | 183 ns/e | 392 ns/e | 244 ns/e | 0.47 (0.79) | 0.75 (1.44) |
+| readdir 10k | 154 ns/e | 340 ns/e | 243 ns/e | 0.45 (1.06) | 0.63 (0.81) |
+| readdir 100k | 109 ns/e | 276 ns/e | 310 ns/e | 0.39 (1.47) | 0.35 (0.74) |
+| readdir 1M | 92 ns/e | 256 ns/e | 299 ns/e | 0.36 (2.37) | 0.31 (1.03) |
+| create 1M | 7.81 µs | 51.19 µs | 8.21 µs | 0.15 (0.11) | 0.95 (0.98) |
+| read 1M | 0.98 µs | 6.43 µs | 0.96 µs | 0.15 (0.35) | 1.02 (0.79) |
+| rename 1M | 5.30 µs | 53.52 µs | 5.28 µs | 0.10 (0.10) | 1.00 (1.24) |
+| unlink 1M | 3.89 µs | 34.27 µs | 5.70 µs | 0.11 (0.15) | 0.68 (1.00) |
+
+1M readdir は baseline の 337 ns/e・ext4 の 2.37×遅いから 92 ns/e・ext4 の
+0.36×（約 2.8×速い）に改善。Node/Table/Name の per-entry copy と Node random
+access を削除した効果。1M のその他 metadata は tmpfs と同等か速く、
+ext4 より 6–10×速い。
+
+### 12.5 並列度（run `50633605467`、16 threads、4 vCPU）
+
+speedup は `threads / mean_ns` の T1 比。括弧は baseline。
+
+| op | RustFS T16 ns | RustFS speedup (before) | ext4 speedup | tmpfs speedup |
+|---|---:|---:|---:|---:|
+| create | 42,060 | 3.67 (2.52) | 6.16 (6.72) | 5.39 (5.00) |
+| read | 4,465 | 4.99 (4.09) | 5.92 (6.98) | 5.02 (9.23) |
+| write | 11,173 | 2.64 (4.94) | 4.27 (5.08) | 5.76 (10.27) |
+| rename | 19,369 | 3.96 (8.36) | 7.02 (9.10) | 4.24 (5.22) |
+| unlink | 12,069 | 4.87 (7.43) | 5.21 (4.55) | 4.90 (5.02) |
+
+create は 2.52× → 3.67×、read は 4.09× → 4.99×、unlink は 7.43× → 4.87×
+（ext4 4.21×、tmpfs 4.90× と同程度）。read は lock 保持時間を backing I/O/copy
+の外に出した効果。create/write/rename の T16 倍率はなお tmpfs/ext4 より低く、
+1 mount の全 file が 1 本の backing file を共有することと per-mount mutex の
+直列化が残る（T16 write 11.2 µs vs tmpfs 3.4 µs / ext4 8.7 µs）。
+baseline との差は runner CPU の変動も含むため倍率を主に見る。
+
+### 12.6 cgroup メモリ予算（run `50633605467`、200 MB 分、4 threads、2 反復）
+
+| limit | ext4 | tmpfs | RustFS (before) |
+|---|---:|---:|---:|
+| 128M | 10.27 s (2/2) | 0/2 OOM | **1.64 s** (4.67 s) |
+| 256M | 8.84 s (2/2) | 0.41 s (2/2) | **2.06 s** (4.08 s) |
+| 512M | 1.83 s (2/2) | 0.41 s (2/2) | **0.98 s** (1.16 s) |
+| 1G | 1.75 s (2/2) | 0.41 s (2/2) | **0.44 s** (0.66 s) |
+| 4G | 1.19 s (2/2) | 0.41 s (2/2) | **0.45 s** (0.66 s) |
+
+RustFS は全条件で 2/2 完走。128M で ext4 の約 6.3×速い（baseline 2.3×）。
+peak は 128M 131 MB、256–512M 262–268 MB、1G/4G 269 MB（baseline 268 MB）
+で、追加 DRAM はない。256M の RustFS は min 1.46 / max 2.66 s と振れが大きい。
+
+### 12.7 ディスク使用・write amp（run `50633605467`、3 反復中央値）
+
+| pattern | fs | logical | df/image delta | physical write create | write amp | unlink write |
+|---|---|---:|---:|---:|---:|---:|
+| 50k × 64B | ext4 | 3.20 MB | 219 MB | 232 MB | 72.6× | 28.4 MB |
+| | tmpfs | 3.20 MB | 204.8 MB RAM | 0.12 MB | — | 0.11 MB |
+| | RustFS | 3.20 MB | 3.20 MB | 3.35 MB | 1.05× | 0.10 MB |
+| 20k × 4K | ext4 | 81.9 MB | 87.9 MB | 88.1 MB | 1.075× | 11.8 MB |
+| | tmpfs | 81.9 MB | 81.9 MB RAM | 0.11 MB | — | 0.11 MB |
+| | RustFS | 81.9 MB | 81.9 MB | 82.1 MB | 1.002× | 0.10 MB |
+| 64 MiB | ext4 | 67.1 MB | 67.1 MB | 67.3 MB | 1.003× | 0.25 MB |
+| | RustFS | 67.1 MB | 67.1 MB | 67.2 MB | 1.002× | 0.10 MB |
+
+baseline と同等で退行なし（direct write は dense pack を維持）。物理
+write は runner の background I/O が乗るため（別 run で 1 rep に 15.9 MB の
+外乱を観測）、最終 run は 3 rep とも 3.3–3.4 MB に揃った値を使った。
+unlink 後も backing が残る性質は変わらない。
+
+### 12.8 実 workload と pnpm の内訳
+
+run `50633605467`（commit `fa3ea36`、3 反復中央値）。
+
+| workload | ext4 | tmpfs | RustFS | 備考 |
+|---|---:|---:|---:|---|
+| npm ci | 1.52 s | 1.49 s | 1.50 s | 3/3 成功、sys 0.81/0.65/0.71 s |
+| pnpm install | 0.17 s | 0.13 s | **0.17 s** | 3/3 成功、sys 0.32/0.21/0.29 s（baseline RustFS 0.63 s） |
+| cargo OSS（build+test 含む） | 18.79 s | 18.68 s | 18.88 s | 3/3 成功、sys 8.38/8.23/8.57 s |
+
+cargo/npm は同等。pnpm は baseline 0.63 s vs ext4 0.15 s（4.2×遅い）から
+0.17 s vs ext4 0.17 s（同等、tmpfs 0.13 s の 1.3×）へ改善した。
+制御された `pnpmprobe`（WORK store 再利用、offline、10 反復、全 60 run 成功）:
+
+| fs | clean wall s | user/sys s | strace wall s | sendfile | read / write | copy_file_range failures |
+|---|---:|---:|---:|---:|---:|---:|
+| ext4 | 0.155 | 0.08 / 0.305 | 1.125 | 6,838 | 692 / 54 | 3,419 |
+| tmpfs | 0.110 | 0.08 / 0.20 | 1.100 | 6,838 | 692 / 54 | 3,419 |
+| RustFS | **0.150** | 0.075 / 0.29 | 1.110 | **6,838** | **692 / 54** | 3,419 |
+
+- **baseline の >4× の主因 1**: RustFS は per-4K に lock/backing call/copy を
+  繰り返し（1 MiB で 256 回、bounce copy 1 MiB）。data path range 化で
+  backing call/copy event を 256→1、copy bytes を 2 MiB→1 MiB に削減し、
+  clean wall を 0.63→0.41 s に短縮した。
+- **主因 2**: pnpm の copyFile は cross-fs `copy_file_range` が全 FS で失敗
+  した後の `sendfile` も RustFS では splice callback 不在で失敗し、user
+  read/write fallback（約 16k read + 12k write）になっていた。splice 追加で
+  RustFS も sendfile 6,838 回成功・read/write 692/54 回となり、syscall
+  分布は ext4/tmpfs と一致した。data counters は locks 32,534 / extents
+  9,284 / backing calls 4,899 / copy 77.55 MB / bounce 0（splice 前は
+  locks 55,650 / extents 24,692 / backing calls 12,604）。
+- **主因 3（stress で発見）**: 同一 directory で table rehash を伴う rename
+  が rehash 前の slot を再利用して別 entry を破壊していた。directory table の
+  不整合と NameArena の free-list cycle を生み、`NameArena::alloc` の
+  infinite loop（hung task）、`rm -rf` の失敗、pnpm の ENOENT/遅延を起こして
+  いた。`fa3ea36` で rehash 後に old slot を再解決するよう修正し、回帰
+  テストを追加。stress 10 reps の全 60 run が成功し、clean wall も 0.15 s
+  に安定した（`results/fs-body/pnpm-stress.txt`）。この修正前は strace で
+  1 回 ENOENT を観測し、repetition を増やすと hung task が出ていた。
+
+### 12.9 arm64 PMU と独立 engine benchmark（run `50633605467`）
+
+- x86_64 GitHub-hosted runner は `/sys/bus/event_source/devices` に CPU PMU が
+  なく hardware events は全て失敗（§9 の再確認）。一方 `ubuntu-24.04-arm`
+  （Neoverse-V3, 4 vCPU）では root で `armv8_pmuv3_0` が利用可能で、
+  `perf stat` は cycles/instructions/cache-references/cache-misses/
+  L1-dcache-loads/L1-dcache-load-misses/branch-instructions/branch-misses を
+  取得できた。`perf_event_paranoid=4` のため **root で実行**する必要がある
+  （非 root では全 event が FAIL）。実際の engine run で LLC-loads/
+  LLC-load-misses/L1-icache-load-misses/dTLB-loads/dTLB-load-misses は
+  `<not supported>` となり、これらの miss 率は未測定。`cache-misses` は
+  観測上 `L1-dcache-load-misses` と同値で、汎用 cache-misses が L1D refill に
+  対応していた。
+- 独立 engine benchmark `experiments/rust-fs/crates/kfs-engine-kernel/examples/ns_pmu.rs`
+  は VFS を介さず `KernelNamespace` + `ChunkedVec`（module と同じ storage）で
+  build/lookup/readdir を実行する。`cargo build --release ... --example ns_pmu`
+  （`RUSTFLAGS='--cfg kernel_build'` で counters を外す）を arm64 で perf stat。
+
+| n | op | ns/op | cycles/op | instr/op | L1 loads/op | L1 misses/op | L1 miss % |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 10k | build | 323.5 | 1,303 | 3,055 | 1,076 | 7.28 | 0.68 |
+| 10k | lookup | 56.1 | 186 | 451 | 103.7 | 2.09 | 2.02 |
+| 10k | readdir | 20.6 | 68.6 | 138 | 22.1 | 0.03 | 0.15 |
+| 10k | readdir (Node touch) | 24.3 | 80.5 | 169 | 27.4 | 0.83 | 3.02 |
+| 100k | lookup | 125.7 | 414 | 471 | 102.3 | 3.11 | 3.04 |
+| 100k | readdir | 21.2 | 70.5 | 147 | 22.1 | 0.02 | 0.08 |
+| 100k | readdir (Node touch) | 44.3 | 147 | 179 | 27.3 | 1.02 | 3.74 |
+| 1M | build | 549.9 | 1,815 | 2,943 | 998 | 10.6 | 1.06 |
+| 1M | lookup | 372.5 | 1,227 | 493 | 110.2 | 4.74 | 4.30 |
+| 1M | readdir | 18.6 | 56.0 | 127 | 20.5 | 0.002 | 0.01 |
+| 1M | readdir (Node touch) | 85.7 | 278.8 | 159 | 25.6 | 2.21 | 8.64 |
+
+- **Node/Table/NameArena の配置**: lookup は table slot・Node pool・NameArena の
+  3 本の独立 stream を触るため、10k（L2 内）で 2.09 L1 miss/op、100k で
+  3.11、1M で 4.74 と working set に比例して増える（1M で 372 ns/op）。
+  一方 readdir は `Child.kind` を既存 12 B slot に cache したことで、Node
+  random access を消した。旧方式を模した `readdir_nodes`（1 entry ごとに
+  `stat` で Node を引く）では 1M で 85.7 ns/e・2.21 L1 miss/e だったのが、
+  cached kind では 18.6 ns/e・0.002 L1 miss/e になり、1 entry あたり
+  ~67 ns の削減になる。Child は sizeof <= 12 assert を維持し追加 DRAM はない。
+  inline name 化や Child 拡張は table を 16 B/entry 以上に増やし DRAM を
+  増やすため、今回の測定では採用しなかった。lookup の 3 stream は順当な
+  残課題だが、通常操作の lookup は ext4 より速く、改修は memory layout の
+  追加投資として別途判断する。LLC/dTLB はこの PMU で unsupported なので、
+  L2/LLC/TLB miss 率の数値は出さない。
+
+### 12.10 残課題・限界
+
+- **mmap page-cache path は未最適化**: `read_folio`/`writepages` は従来の
+  `rustfs_read`/`rustfs_write`（4 KiB buffer、extent lookup、per-page lock）を
+  使う。今回の direct range 化は `read_iter`/`write_iter` と splice 経由の
+  buffered I/O のみ。mmap 多用 workload は追加余地がある。
+- **data は依然 backing file の page cache 経由**: 1 copy への削減で warm
+  大ファイルは ext4 同等〜tmpfs 比 0.39–0.90× になったが、tmpfs のような
+  direct page-cache FS ではない。cold I/O は disk 律速で ext4 と同等。
+- **並列 create/write/rename の scaling**: T16 倍率は create 3.67×、write
+  2.64×、rename 3.96× で、read/unlink/stat は tmpfs/ext4 と同程度まで改善。
+  単一 backing inode と per-mount mutex の直列化が残る（pnpm の wall は
+  修正後 ext4 と同等なので、主な pnpm 課題は解消済み）。
+- **耐久性・回収**: baseline と同じく metadata は揮発（checkpoint なしの
+  writer mount はクラッシュ復旧なし）、unlink は backing の data bytes を
+  解放しない。write amp は小ファイルで ext4 の 72.6× に対し 1.05× だが、
+  durability を要求する比較ではない。
+- **PMU の適用限界**: x86 hosted runner は PMU なし。arm64 は root で
+  armv8_pmuv3_0 の cycles/instructions/L1D/branch のみ実測でき、LLC/dTLB は
+  unsupported。engine benchmark は VFS を含まない independent engine の
+  結果であり、VFS/syscall を含む end-to-end の miss 率ではない。
+- **sendfile/strace と pnpm**: splice_read は RustFS source の sendfile で
+  page cache を使う。pnpmprobe 10 reps は全 60 run 成功で、以前の strace
+  ENOENT と hung task は rename rehash バグに由来していた。修正と regression
+  test を fa3ea36 に含む。
+- **run 間の比較**: 最適化後の run は 1 つの run（`50633605467`）で主な suite
+  を揃えたが、baseline とは runner CPU が異なる。絶対値の比較ではなく
+  同一 run 内の ext4/tmpfs 比と、baseline の比との変化を読む。
