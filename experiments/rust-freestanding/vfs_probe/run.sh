@@ -582,6 +582,82 @@ echo 0 > "$LP/rustfs_defer_release"
 rmmod rustfs_probe || fail "checkpoint rmmod"
 rm -f "$CIMG" "$CKBACK"
 
+stamp "== mmap_direct: write/truncate/COW clone consistency =="
+DCK=/tmp/rustfs-direct-ckpt.img
+DBACK=/tmp/rustfs-direct-backing.img
+DCL=/tmp/rustfs-direct-clone2
+rm -rf "$DCL"; mkdir -p "$DCL"
+rm -f "$DCK" "$DBACK" "$DBACK".priv.*
+truncate -s 128M "$DBACK"
+insmod "$HERE/rustfs_probe.ko" rustfs_mem_blocks=0 rustfs_checkpoint="$DCK" || fail "direct ckpt insmod"
+mount -t rustfs -o backend=single,mmap_direct=1 "$DBACK" "$MNT" || fail "direct base mount"
+python3 - "$MNT/data" <<'PY' || fail "direct base io"
+import mmap, os, sys
+p = sys.argv[1]
+data = bytes((i * 13 + 7) & 255 for i in range(65536))
+with open(p, "wb") as f:
+    f.write(data)
+with open(p, "r+b") as f:
+    fd = f.fileno()
+    with mmap.mmap(fd, 0, prot=mmap.PROT_READ | mmap.PROT_WRITE) as m:
+        assert bytes(m[:4096]) == data[:4096]
+        m[8192:8196] = b"WRT1"
+        m.flush()
+        os.pwrite(fd, b"ENGN", 8192)
+        os.fsync(fd)
+        assert m[8192:8196] == b"ENGN", bytes(m[8192:8196])
+        os.ftruncate(fd, 32768)
+        assert os.fstat(fd).st_size == 32768
+    os.ftruncate(fd, 65536)
+got = open(p, "rb").read()
+assert got[8192:8196] == b"ENGN"
+assert got[32768:] == b"\0" * (65536 - 32768)
+PY
+umount "$MNT" || fail "direct base umount"
+DBACKSUM=$(sha256sum "$DBACK" | cut -d' ' -f1)
+mount -t rustfs -o backend=single,mmap_direct=1 "$DBACK" "$MNT" || fail "direct clone1 mount"
+mount -t rustfs -o backend=single,mmap_direct=1 "$DBACK" "$DCL" || fail "direct clone2 mount"
+python3 - "$MNT/data" "$DCL/data" <<'PY' || fail "direct clone cow"
+import mmap, os, sys
+p1, p2 = sys.argv[1:]
+base = open(p1, "rb").read()
+assert len(base) == 65536
+# Read-only direct mmap on clone maps the shared base page.
+with open(p2, "rb") as f:
+    with mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ) as m:
+        assert bytes(m[:4096]) == base[:4096]
+# Writable shared mmap on clone must COW (fallback), never touch base.
+with open(p1, "r+b") as f:
+    fd = f.fileno()
+    with mmap.mmap(fd, 0, prot=mmap.PROT_READ | mmap.PROT_WRITE) as m:
+        m[0:4] = b"COW!"
+        m.flush()
+        os.pwrite(fd, b"TRUN", 100)
+        os.fsync(fd)
+        assert m[100:104] == b"TRUN"
+with open(p1, "rb") as f:
+    assert f.read(4) == b"COW!"
+# Sibling clone stays on the original base data.
+with open(p2, "rb") as f:
+    other = f.read()
+    assert other[:4] == base[:4]
+    assert other[100:104] == base[100:104]
+# Sibling write/truncate stays private too.
+with open(p2, "r+b") as f:
+    f.seek(0)
+    f.write(b"NEW2")
+    f.truncate(4096)
+with open(p1, "rb") as f:
+    assert f.read(4) == b"COW!"
+    assert os.fstat(f.fileno()).st_size == 65536
+PY
+[ "$(sha256sum "$DBACK" | cut -d' ' -f1)" = "$DBACKSUM" ] || fail "direct clone modified base backing"
+umount "$DCL" || fail "direct clone2 umount"
+umount "$MNT" || fail "direct clone1 umount"
+rmmod rustfs_probe || fail "direct ckpt rmmod"
+rm -f "$DCK" "$DBACK" "$DBACK".priv.*
+rm -rf "$DCL"
+
 # COW allocation failure: with the private backing full, one overwrite must
 # fail and the old base data must still read back unchanged.
 stamp "== COW failure: private backing full =="
@@ -641,12 +717,19 @@ with open(a, "rb") as f:
     with mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ) as m:
         assert bytes(m[:4096]) == data[:4096]
 with open(a, "r+b") as f:
-    with mmap.mmap(f.fileno(), 0,
+    fd = f.fileno()
+    with mmap.mmap(fd, 0,
                    prot=mmap.PROT_READ | mmap.PROT_WRITE) as m:
         m[4096:4100] = b"WXYZ"
         m.flush()
+        # Engine write while writable mapping is open must be visible.
+        os.pwrite(fd, b"ENGN", 4096)
+        os.fsync(fd)
+        assert m[4096:4100] == b"ENGN", bytes(m[4096:4100])
+        m[4096:4100] = b"BACK"
+        m.flush()
 with open(a, "rb") as f:
-    assert f.read()[4096:4100] == b"WXYZ"
+    assert f.read()[4096:4100] == b"BACK"
 # same-file fsync plus a second dirty file: both stay coherent.
 b2 = os.path.join(root, "other.bin")
 with open(b2, "wb") as f:
@@ -673,6 +756,13 @@ with open(a, "r+b") as f:
         assert m[0:4] == b"COH1", bytes(m[0:4])
         os.pwrite(fd, b"ABCD" * 4096, 65536 - 16384)
         assert m[65536 - 16384:65536 - 16380] == b"ABCD"
+# Truncate while a mapping is still open, then grow again.
+with open(a, "r+b") as f:
+    fd = f.fileno()
+    m = mmap.mmap(fd, 0, prot=mmap.PROT_READ | mmap.PROT_WRITE)
+    os.ftruncate(fd, 70000)
+    os.ftruncate(fd, 100000)
+    m.close()
 with open(a, "r+b") as f:
     f.truncate(100000)
 assert os.path.getsize(a) == 100000

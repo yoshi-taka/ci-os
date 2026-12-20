@@ -36,6 +36,12 @@ on:
       backend_mmap_read_mem:
         description: "run read-only mmap cgroup peak cell in backend suite (1/0)"
         default: "0"
+      memory_limits:
+        description: "space separated cgroup limits for memory suite"
+        default: "128M 256M 512M 1G 4G"
+      memory_reps:
+        description: "repetitions per limit/fs for memory suite"
+        default: "2"
       scale_n:
         description: "file counts for the scale suite"
         default: "1000 10000 100000 1000000"
@@ -547,8 +553,9 @@ jobs:
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
             "RUSTFS_KO_OLD=$RUNNER_TEMP/rustfs_old.ko" \
             "FS_LIST=rustfs_old rustfs ext4 tmpfs" \
-            SEED="${{ inputs.seed || '1' }}" MEM_REPS=1 \
-            timeout 600 bash experiments/bench/fs_body_eval.sh memory fs-body-final
+            "MEM_LIMITS=${{ inputs.memory_limits || '128M 256M 512M 1G 4G' }}" \
+            SEED="${{ inputs.seed || '1' }}" MEM_REPS="${{ inputs.memory_reps || '2' }}" \
+            timeout 1200 bash experiments/bench/fs_body_eval.sh memory fs-body-final
       - name: final disk
         continue-on-error: true
         run: |
