@@ -235,20 +235,30 @@ jobs:
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-unknown-none
       - name: build module and benchmark
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq build-essential python3 time util-linux
+          sudo apt-get install -y -qq build-essential python3 time git util-linux
           sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
           make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
           cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
+          OLD="$RUNNER_TEMP/rustfs-old"
+          git worktree add --detach "$OLD" "${{ inputs.old_ref || 'f24fded' }}"
+          make -j"$(nproc)" -C "$OLD/experiments/rust-freestanding/vfs_probe"
+          cp "$OLD/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" "$RUNNER_TEMP/rustfs_old.ko"
       - name: run memory budget matrix
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" \
-            SEED="${{ inputs.seed || '1' }}" MEM_REPS=2 \
+            "RUSTFS_KO_OLD=$RUNNER_TEMP/rustfs_old.ko" \
+            "FS_LIST=rustfs_old rustfs ext4 tmpfs" \
+            "MEM_LIMITS=${{ inputs.memory_limits || '128M 256M 512M' }}" \
+            SEED="${{ inputs.seed || '1' }}" \
+            MEM_REPS="${{ inputs.memory_reps || '2' }}" \
             bash experiments/bench/fs_body_eval.sh memory fs-body-memory
           sudo chown -R "$(id -u):$(id -g)" fs-body-memory || true
       - name: kernel log
@@ -269,19 +279,27 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-unknown-none
       - name: build module and benchmark
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq build-essential python3 time util-linux
+          sudo apt-get install -y -qq build-essential python3 time git util-linux
           sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
           make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
           cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
+          OLD="$RUNNER_TEMP/rustfs-old"
+          git worktree add --detach "$OLD" "${{ inputs.old_ref || 'f24fded' }}"
+          make -j"$(nproc)" -C "$OLD/experiments/rust-freestanding/vfs_probe"
+          cp "$OLD/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" "$RUNNER_TEMP/rustfs_old.ko"
       - name: run disk footprint/IO
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" \
+            "RUSTFS_KO_OLD=$RUNNER_TEMP/rustfs_old.ko" \
+            "FS_LIST=rustfs_old rustfs ext4 tmpfs" \
             SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '3' }}" \
             bash experiments/bench/fs_body_eval.sh disk fs-body-disk
           sudo chown -R "$(id -u):$(id -g)" fs-body-disk || true
@@ -308,6 +326,8 @@ jobs:
       WORKLOAD_MMAP_STATS: "${{ inputs.workload_mmap_stats || '0' }}"
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-unknown-none
@@ -325,10 +345,16 @@ jobs:
           pnpm --version
           make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
           cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
+          OLD="$RUNNER_TEMP/rustfs-old"
+          git worktree add --detach "$OLD" "${{ inputs.old_ref || 'f24fded' }}"
+          make -j"$(nproc)" -C "$OLD/experiments/rust-freestanding/vfs_probe"
+          cp "$OLD/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" "$RUNNER_TEMP/rustfs_old.ko"
+
       - name: run npm/pnpm/cargo workloads
         if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend pnpm-ab', 'workloads')
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            "RUSTFS_KO_OLD=$RUNNER_TEMP/rustfs_old.ko" \
             "WORKLOAD_MMAP_STATS=${{ inputs.workload_mmap_stats || '0' }}" \
             "FS_LIST=${{ inputs.workload_fs || 'ext4 tmpfs rustfs' }}" \
             SEED="${{ inputs.seed || '1' }}" \
@@ -363,18 +389,25 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-unknown-none
       - name: build module and benchmarks
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq build-essential python3 time util-linux
+          sudo apt-get install -y -qq build-essential python3 time git util-linux
           sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
           make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
           cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
           cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_par experiments/bench/fs_body_par.c
           cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_mmap experiments/bench/fs_body_mmap.c
+          OLD="$RUNNER_TEMP/rustfs-old"
+          git worktree add --detach "$OLD" "${{ inputs.old_ref || 'f24fded' }}"
+          make -j"$(nproc)" -C "$OLD/experiments/rust-freestanding/vfs_probe"
+          cp "$OLD/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" "$RUNNER_TEMP/rustfs_old.ko"
+
       - name: run parallel isolation suite
         if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend pnpm-ab', 'par')
         run: |
@@ -387,6 +420,8 @@ jobs:
         if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend pnpm-ab', 'mmap')
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" \
+            "RUSTFS_KO_OLD=$RUNNER_TEMP/rustfs_old.ko" \
+            "FS_LIST=rustfs_old rustfs ext4 tmpfs" \
             SEED="${{ inputs.seed || '1' }}" \
             MMAP_REPS="${{ inputs.reps || '3' }}" \
             bash experiments/bench/fs_body_eval.sh mmap fs-body-isolation
@@ -555,7 +590,7 @@ jobs:
             "FS_LIST=rustfs_old rustfs ext4 tmpfs" \
             "MEM_LIMITS=${{ inputs.memory_limits || '128M 256M 512M 1G 4G' }}" \
             SEED="${{ inputs.seed || '1' }}" MEM_REPS="${{ inputs.memory_reps || '2' }}" \
-            timeout 1200 bash experiments/bench/fs_body_eval.sh memory fs-body-final
+            timeout 3000 bash experiments/bench/fs_body_eval.sh memory fs-body-final
       - name: final disk
         continue-on-error: true
         run: |
@@ -563,7 +598,7 @@ jobs:
             "RUSTFS_KO_OLD=$RUNNER_TEMP/rustfs_old.ko" \
             "FS_LIST=rustfs_old rustfs ext4 tmpfs" \
             SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '2' }}" \
-            timeout 600 bash experiments/bench/fs_body_eval.sh disk fs-body-final
+            timeout 1200 bash experiments/bench/fs_body_eval.sh disk fs-body-final
       - name: final workloads
         continue-on-error: true
         run: |
@@ -572,7 +607,7 @@ jobs:
             "FS_LIST=rustfs_old rustfs ext4 tmpfs" \
             SEED="${{ inputs.seed || '1' }}" WORKLOAD_REPS="${{ inputs.workload_reps || '2' }}" \
             WORKLOAD_MMAP_STATS=1 \
-            timeout 1200 bash experiments/bench/fs_body_eval.sh workloads fs-body-final
+            timeout 1800 bash experiments/bench/fs_body_eval.sh workloads fs-body-final
       - name: final mmap
         continue-on-error: true
         run: |
@@ -580,7 +615,7 @@ jobs:
             "RUSTFS_KO_OLD=$RUNNER_TEMP/rustfs_old.ko" \
             "FS_LIST=rustfs_old rustfs ext4 tmpfs" \
             SEED="${{ inputs.seed || '1' }}" MMAP_REPS=2 \
-            timeout 600 bash experiments/bench/fs_body_eval.sh mmap fs-body-final
+            timeout 900 bash experiments/bench/fs_body_eval.sh mmap fs-body-final
       - name: final backend
         continue-on-error: true
         run: |
@@ -589,7 +624,7 @@ jobs:
             "BACKEND_CFGS=single multi4 mmapdirect memvfs direct ext4 tmpfs" \
             "BACKEND_MMAP_READ_MEM=1" \
             SEED="${{ inputs.seed || '1' }}" BACKEND_REPS=1 \
-            timeout 900 bash experiments/bench/fs_body_eval.sh backend fs-body-final
+            timeout 1800 bash experiments/bench/fs_body_eval.sh backend fs-body-final
       - name: final chown
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" fs-body-final || true
