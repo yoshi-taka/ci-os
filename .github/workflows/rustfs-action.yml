@@ -1,0 +1,61 @@
+name: rustfs-action
+
+# Self-test for the workspace action: a real mount, a refused non-empty
+# mount point, and post-step cleanup.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mount:
+    name: mount and use
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+      - name: mount workspace
+        id: ws
+        uses: ./
+        with:
+          mount-point: ${{ runner.temp }}/ws
+      - name: use workspace
+        if: steps.ws.outputs.mounted == 'true'
+        run: |
+          set -e
+          echo hello > "${{ runner.temp }}/ws/file"
+          test "$(cat "${{ runner.temp }}/ws/file")" = hello
+          mkdir -p "${{ runner.temp }}/ws/dir"
+          echo nested > "${{ runner.temp }}/ws/dir/n"
+          test "$(cat "${{ runner.temp }}/ws/dir/n")" = nested
+          ls "${{ runner.temp }}/ws"
+      - name: report
+        run: |
+          echo "mounted=${{ steps.ws.outputs.mounted }} fallback=${{ steps.ws.outputs.fallback }}"
+          test "${{ steps.ws.outputs.mounted }}" = true
+
+  fallback:
+    name: non-empty mount point
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+      - name: keep a file in the directory
+        run: echo keep > "${{ runner.temp }}/busy/file"
+      - name: mount on a non-empty directory
+        id: ws
+        uses: ./
+        with:
+          mount-point: ${{ runner.temp }}/busy
+      - name: the existing file is untouched
+        run: |
+          test "${{ steps.ws.outputs.mounted }}" = false
+          test "${{ steps.ws.outputs.fallback }}" = true
+          test "$(cat "${{ runner.temp }}/busy/file")" = keep
