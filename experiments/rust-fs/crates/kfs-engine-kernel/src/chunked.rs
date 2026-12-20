@@ -269,7 +269,7 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
             Some(e) => e,
             None => return false,
         };
-        if end > self.len || self.slots == 0 {
+        if end > self.len {
             return false;
         }
         let slots = CHUNK_BYTES / core::mem::size_of::<T>();
@@ -300,7 +300,7 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
             Some(e) => e,
             None => return false,
         };
-        if end > self.len || self.slots == 0 {
+        if end > self.len {
             return false;
         }
         let slots = CHUNK_BYTES / core::mem::size_of::<T>();
@@ -356,7 +356,7 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
     #[inline]
     pub fn slice_bytes(&self, off: usize, len: usize) -> Option<&[u8]> {
         let end = off.checked_add(len)?;
-        if end > self.len || self.slots == 0 {
+        if end > self.len {
             return None;
         }
         if len == 0 {

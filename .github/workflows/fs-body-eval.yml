@@ -608,6 +608,27 @@ jobs:
               done
             done
           done
+      - name: run old Core Engine standalone bench (x86_64, same runner)
+        run: |
+          OLD="$RUNNER_TEMP/kfs-engine-old"
+          git worktree add --detach "$OLD" 4875b2e
+          RUSTFLAGS='--cfg kernel_build' cargo build --release \
+            --manifest-path "$OLD/experiments/rust-fs/Cargo.toml" \
+            -p kfs-engine-kernel --example ns_engine \
+            --target-dir "$RUNNER_TEMP/kfs-old-target"
+          mkdir -p fs-body-final/engine-old
+          BIN="$RUNNER_TEMP/kfs-old-target/release/examples/ns_engine"
+          for wk in npm pnpm cargo; do
+            for lay in fixed16 packed; do
+              for mode in build lookup readdir rename unlink churn; do
+                ops=2000000
+                [ "$mode" = churn ] && ops=100000
+                timeout 120 "$BIN" "$lay" "$mode" "$wk" 200000 "$ops" \
+                  results/fs-body/workloads-names.csv \
+                  > "fs-body-final/engine-old/out-${wk}-${lay}-${mode}.txt" 2>&1 || true
+              done
+            done
+          done
       - name: kernel log
         if: always()
         run: sudo sh -c 'mkdir -p fs-body-final && dmesg > fs-body-final/dmesg-runner.txt' || true
@@ -660,9 +681,11 @@ jobs:
     if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend pnpm-ab', 'arm64-pmu')
     name: fs-body-arm64-pmu
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
       - name: probe arm64 PMU availability
         run: |
@@ -767,6 +790,30 @@ jobs:
             done
           done
           cat arm64-pmu/engine-layouts/out-*.txt
+      - name: build and run old Core Engine layout bench (same runner)
+        run: |
+          OLD="$RUNNER_TEMP/kfs-engine-old"
+          git worktree add --detach "$OLD" 4875b2e
+          RUSTFLAGS='--cfg kernel_build' cargo build --release \
+            --manifest-path "$OLD/experiments/rust-fs/Cargo.toml" \
+            -p kfs-engine-kernel --example ns_engine \
+            --target-dir "$RUNNER_TEMP/kfs-old-target"
+          mkdir -p arm64-pmu/engine-layouts-old
+          BIN="$RUNNER_TEMP/kfs-old-target/release/examples/ns_engine"
+          EVENTS="cycles,instructions,cache-references,cache-misses,L1-dcache-loads,L1-dcache-load-misses,L1-icache-load-misses,LLC-loads,LLC-load-misses,dTLB-loads,dTLB-load-misses,branch-instructions,branch-misses"
+          for wk in npm pnpm cargo; do
+            for lay in fixed16 packed; do
+              for mode in build lookup readdir rename unlink churn; do
+                ops=1000000
+                [ "$mode" = churn ] && ops=100000
+                sudo perf stat -x, -e "$EVENTS" \
+                  -o "arm64-pmu/engine-layouts-old/perf-${wk}-${lay}-${mode}.csv" -- \
+                  "$BIN" "$lay" "$mode" "$wk" 100000 "$ops" results/fs-body/workloads-names.csv \
+                  > "arm64-pmu/engine-layouts-old/out-${wk}-${lay}-${mode}.txt" 2>&1
+              done
+            done
+          done
+          cat arm64-pmu/engine-layouts-old/out-*.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
