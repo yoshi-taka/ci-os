@@ -604,9 +604,9 @@ JSON
 		rm -rf "$warm"
 		mkdir -p "$warm"
 		cp "$TMPL/package.json" "$warm/package.json"
-		( cd "$warm" && CI=false pnpm install --ignore-scripts --store-dir "$PNPM_STORE" --reporter=append-only >/dev/null )
+		( cd "$warm" && CI=false timeout 300 pnpm install --ignore-scripts --store-dir "$PNPM_STORE" --reporter=append-only >/dev/null )
 		cp "$warm/pnpm-lock.yaml" "$TMPL/pnpm-lock.yaml"
-		( cd "$warm" && rm -rf node_modules && CI=false pnpm install --offline --ignore-scripts --store-dir "$PNPM_STORE" --frozen-lockfile --reporter=append-only >/dev/null )
+		( cd "$warm" && rm -rf node_modules && CI=false timeout 300 pnpm install --offline --ignore-scripts --store-dir "$PNPM_STORE" --frozen-lockfile --reporter=append-only >/dev/null )
 		rm -rf "$warm"
 	fi
 	if [[ " $workloads " == *" cargo "* ]]; then
@@ -776,11 +776,17 @@ PY
 suite_pnpmprobe() {
 	mkdir -p "$OUT/pnpmprobe"
 	local reps=${PNPMPROBE_REPS:-3}
-	WORKLOADS=pnpm prepare_workloads || {
-		echo "pnpmprobe prep failed" >> "$OUT/errors.log"
-		return 1
-	}
-	export PNPM_STORE
+	if [ ! -f "$WORK/template/package.json" ] || [ ! -f "$WORK/template/pnpm-lock.yaml" ] || [ ! -d "$WORK/pnpm-store" ]; then
+		log "pnpmprobe prepare store/template"
+		WORKLOADS=pnpm prepare_workloads || {
+			echo "pnpmprobe prep failed" >> "$OUT/errors.log"
+			return 1
+		}
+	else
+		TMPL="$WORK/template"
+		PNPM_STORE="$WORK/pnpm-store"
+	fi
+	export PNPM_STORE TMPL
 	local LP=/sys/module/rustfs_probe/parameters
 	printf 'fs,rep,run,rc,elapsed_s,user_s,sys_s,maxrss_kb\n' > "$OUT/pnpmprobe/runs.csv"
 	printf 'fs,rep,run,locks,extents,backing_calls,copy_events,copy_bytes,bounce_bytes,temp_alloc_bytes\n' > "$OUT/pnpmprobe/data-counters.csv"
@@ -801,15 +807,16 @@ suite_pnpmprobe() {
 				if [ "$fs" = rustfs ] && [ -w "$LP/rustfs_data_stats_reset" ]; then
 					echo 1 > "$LP/rustfs_data_stats_reset"
 				fi
+				log "pnpmprobe $fs r$rep $run"
 				if [ "$run" = clean ]; then
 					( cd "$MNT/ws" && /usr/bin/time -f '%e,%U,%S,%M' -o "$tf" \
-						env CI=false pnpm install --offline --ignore-scripts \
+						timeout 120 env CI=false pnpm install --offline --ignore-scripts \
 						--store-dir "$PNPM_STORE" --frozen-lockfile \
 						--reporter=append-only ) > "$log" 2>&1
 					rc=$?
 				else
 					( cd "$MNT/ws" && /usr/bin/time -f '%e,%U,%S,%M' -o "$tf" \
-						strace -f -c -o "$sf" \
+						timeout 180 strace -f -c -o "$sf" \
 						env CI=false pnpm install --offline --ignore-scripts \
 						--store-dir "$PNPM_STORE" --frozen-lockfile \
 						--reporter=append-only ) > "$log" 2>&1

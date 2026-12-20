@@ -276,6 +276,8 @@ jobs:
     name: fs-body-workloads
     runs-on: ubuntu-24.04
     timeout-minutes: 180
+    env:
+      WORK: /tmp/fs-body-work-actions
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -298,7 +300,7 @@ jobs:
       - name: run npm/pnpm/cargo workloads
         if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu', 'workloads')
         run: |
-          sudo env "PATH=$PATH" "HOME=$HOME" \
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
             SEED="${{ inputs.seed || '1' }}" \
             WORKLOAD_REPS="${{ inputs.workload_reps || '3' }}" \
             bash experiments/bench/fs_body_eval.sh workloads fs-body-workloads
@@ -306,7 +308,7 @@ jobs:
       - name: run pnpm syscall/counter attribution
         if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu', 'pnpmprobe')
         run: |
-          sudo env "PATH=$PATH" "HOME=$HOME" \
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
             SEED="${{ inputs.seed || '1' }}" \
             bash experiments/bench/fs_body_eval.sh pnpmprobe fs-body-workloads
           sudo chown -R "$(id -u):$(id -g)" fs-body-workloads || true
