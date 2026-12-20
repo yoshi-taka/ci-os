@@ -64,7 +64,8 @@ prepare_ckpt() {
 	[ -s "$CKPT" ] && return
 	truncate -s 8G "$BACK"
 	insmod "$RUSTFS_KO" rustfs_mem_blocks=0 rustfs_checkpoint="$CKPT" || exit 1
-	mount -t rustfs -o build_dir="$SRC" "$BACK" "$MNT" || exit 1
+	tar -cf "$WORK/src.tar" -C "$SRC" . || exit 1
+	mount -t rustfs -o build="$WORK/src.tar" "$BACK" "$MNT" || exit 1
 	umount "$MNT" || exit 1
 	rmmod rustfs_probe || exit 1
 }
