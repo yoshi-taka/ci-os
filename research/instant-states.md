@@ -340,6 +340,10 @@ warm では directory 直読が EROFS より速い（107 ms vs 150 ms）。cold 
 I/O に埋もれる。以前の「RustFS 5.8 s / EROFS 0.22 s」は cold と warm を
 混ぜた比較だった。ingest 自体は tar 経路で 35–40 ms。
 
+100k files（427 MB source、warm、tar 経路）では tar 503 ms、ingest 314 ms、
+save 6532 ms（backing への書き戻しを含む）、EROFS 7159 ms。100k では
+image 生成そのものより payload の書き戻しが支配的になる。
+
 なお、`rustfs_handle()` を一括置換が自分自身への再帰に書き換えてしまい、
 clone 上の read が D state で止まる問題があった。helper を修正し、
 vfs-probe は 64 同時 mount で tar-ingest image の内容一致まで通している。
