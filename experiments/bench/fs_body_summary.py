@@ -549,6 +549,18 @@ def summarize_workloads(root, out):
                     res.append({"workload": wk, "extents": i, "files": c})
         write_csv(os.path.join(out, "workloads-extents.csv"), res,
                   ["workload", "extents", "files"])
+    mrows = parse_csv(os.path.join(root, "workloads", "mmap-stats.csv"))
+    if mrows:
+        res = []
+        for wk in sorted({r.get("workload", "") for r in mrows}):
+            g = [r for r in mrows if r.get("workload") == wk]
+            row = {"workload": wk, "reps": len(g)}
+            for k in ("read_folios", "read_bytes", "wp_folios", "wp_bytes"):
+                row[k] = int(med([num(r.get(k)) for r in g]) or 0)
+            res.append(row)
+        write_csv(os.path.join(out, "workloads-mmap.csv"), res,
+                  ["workload", "reps", "read_folios", "read_bytes",
+                   "wp_folios", "wp_bytes"])
 
 
 def summarize_pnpmprobe(root, out):
@@ -767,6 +779,56 @@ def summarize_arm64_pmu(root, out):
     with open(os.path.join(out, "pmu-arm64-unsupported.txt"), "w") as o:
         for ev in sorted(unsupported_all):
             o.write(ev + "\n")
+    laydir = os.path.join(pmu, "layouts")
+    if os.path.isdir(laydir):
+        lres = []
+        for fname in sorted(os.listdir(laydir)):
+            if not fname.startswith("out-") or not fname.endswith(".txt"):
+                continue
+            stem = fname[len("out-"):-len(".txt")]
+            if "-" not in stem:
+                continue
+            wk, lay = stem.rsplit("-", 1)
+            lines = [l for l in open(os.path.join(laydir, fname),
+                                     errors="replace").read().splitlines()
+                     if l and not l.startswith("workload,")]
+            if not lines:
+                continue
+            f = lines[-1].split(",")
+            if len(f) < 10:
+                continue
+            vals, _uns = read_perf(os.path.join(laydir,
+                                                 f"perf-{wk}-{lay}.csv"))
+            ent = float(f[2] or 0)
+            ops = ent * 10.0
+            row = {
+                "workload": wk, "layout": lay,
+                "entries": int(ent),
+                "dirs": int(float(f[3] or 0)),
+                "table_bytes": int(float(f[5] or 0)),
+                "name_bytes": int(float(f[6] or 0)),
+                "total_bytes": int(float(f[7] or 0)),
+                "lookup_ns": float(f[8] or 0),
+                "probes_per_lookup": float(f[9] or 0),
+            }
+            for ev in ("cycles", "instructions", "L1-dcache-loads",
+                       "L1-dcache-load-misses"):
+                if ev in vals and ops:
+                    row[ev.replace("-", "_") + "_per_lookup"] = round(
+                        vals[ev] / ops, 3)
+            l1 = row.get("L1_dcache_loads_per_lookup")
+            lm = row.get("L1_dcache_load_misses_per_lookup")
+            if l1 and lm is not None:
+                row["l1_miss_pct"] = round(100.0 * lm / l1, 2)
+            lres.append(row)
+        if lres:
+            write_csv(os.path.join(out, "arm64-layouts.csv"), lres,
+                      ["workload", "layout", "entries", "dirs",
+                       "table_bytes", "name_bytes", "total_bytes",
+                       "lookup_ns", "probes_per_lookup",
+                       "cycles_per_lookup", "instructions_per_lookup",
+                       "L1_dcache_loads_per_lookup",
+                       "L1_dcache_load_misses_per_lookup", "l1_miss_pct"])
 
 
 def summarize_par(root, out):
@@ -981,7 +1043,8 @@ def summarize_pnpm_ab(root, out):
     if not rows:
         return
     res = []
-    for cfg in ("old", "new", "ext4"):
+    cfgs = sorted({r.get("cfg") for r in rows if r.get("cfg")})
+    for cfg in cfgs:
         g = [r for r in rows if r.get("cfg") == cfg and r.get("rc") == "0"]
         allg = [r for r in rows if r.get("cfg") == cfg]
         if not allg:
@@ -1003,6 +1066,20 @@ def summarize_pnpm_ab(root, out):
               ["cfg", "runs", "success", "elapsed_s_median", "elapsed_s_min",
                "elapsed_s_max", "user_s_median", "sys_s_median",
                "maxrss_kb_median"])
+    crows = parse_csv(os.path.join(root, "pnpm-ab", "counters.csv"))
+    if crows:
+        fields = ["locks", "extents", "backing_calls", "copy_events",
+                  "copy_bytes", "bounce_bytes", "temp_alloc_bytes",
+                  "lock_contended", "lock_wait_ns"]
+        res = []
+        for cfg in sorted({r.get("cfg") for r in crows if r.get("cfg")}):
+            g = [r for r in crows if r.get("cfg") == cfg]
+            row = {"cfg": cfg, "runs": len(g)}
+            for k in fields:
+                row[k] = int(med([num(r.get(k)) for r in g]) or 0)
+            res.append(row)
+        write_csv(os.path.join(out, "pnpm-ab-counters.csv"), res,
+                  ["cfg", "runs"] + fields)
 
 
 

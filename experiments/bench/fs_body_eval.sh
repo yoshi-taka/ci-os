@@ -758,6 +758,7 @@ PY
 	printf 'fs,workload,rep,locks,extents,backing_calls,copy_events,copy_bytes,bounce_bytes,temp_alloc_bytes\n' > "$OUT/workloads/data-counters.csv"
 	printf 'fs,workload,rep,len,count\n' > "$OUT/workloads/names.csv"
 	printf 'workload,rep,files,e0,e1,e2,e3,e4,e5,e6,e7,e8,e9,e10,e11,e12,e13,e14,e15\n' > "$OUT/workloads/file-hist.csv"
+	printf 'workload,rep,read_folios,read_bytes,wp_folios,wp_bytes\n' > "$OUT/workloads/mmap-stats.csv"
 	local LP=/sys/module/rustfs_probe/parameters
 	while IFS='|' read -r rep wk fs; do
 		[ -n "${fs:-}" ] || continue
@@ -778,7 +779,7 @@ PY
 			cp "$TMPL/package.json" "$TMPL/pnpm-lock.yaml" "$MNT/ws/" || true ;;
 		esac
 		local want_stats=${WORKLOAD_DATA_COUNTERS:-0}
-		if [ "$want_stats" = 1 ] && [ "$fs" = rustfs ] && [ -w "$LP/rustfs_data_stats_reset" ]; then
+		if [ "$fs" = rustfs ] && { [ "$want_stats" = 1 ] || [ "${WORKLOAD_MMAP_STATS:-0}" = 1 ]; } && [ -w "$LP/rustfs_stats_enable" ]; then
 			echo 1 > "$LP/rustfs_stats_enable"
 			echo 1 > "$LP/rustfs_data_stats_reset"
 		fi
@@ -790,6 +791,9 @@ PY
 			[ -f "$rd/names.csv" ] && cat "$rd/names.csv" >> "$OUT/workloads/names.csv"
 			if [ -r "$LP/rustfs_file_hist" ]; then
 				printf '%s,%s,%s\n' "$wk" "$rep" "$(cat "$LP/rustfs_file_hist")" >> "$OUT/workloads/file-hist.csv"
+			fi
+			if [ "${WORKLOAD_MMAP_STATS:-0}" = 1 ] && [ -r "$LP/rustfs_mmap_stats" ]; then
+				printf '%s,%s,%s\n' "$wk" "$rep" "$(cat "$LP/rustfs_mmap_stats")" >> "$OUT/workloads/mmap-stats.csv"
 			fi
 		fi
 		if [ "$want_stats" = 1 ] && [ "$fs" = rustfs ]; then
@@ -1008,11 +1012,12 @@ suite_pnpm_ab() {
 	fi
 	export PNPM_STORE TMPL
 	local reps=${PNPM_AB_REPS:-10}
+	local cfgs=${PNPM_AB_CFGS:-"old new ext4 tmpfs multi4 mem"}
 	local list="$WORK/pnpm-ab-order.txt"
 	: > "$list"
 	local rep cfg
 	for rep in $(seq 1 "$reps"); do
-		for cfg in old new ext4; do echo "$rep|$cfg" >> "$list"; done
+		for cfg in $cfgs; do echo "$rep|$cfg" >> "$list"; done
 	done
 	python3 - "$SEED" "$list" > "$list.shuf" <<'PYW'
 import random, sys
@@ -1021,17 +1026,43 @@ lines = [l.strip() for l in open(p) if l.strip()]
 random.Random(seed).shuffle(lines)
 print("\n".join(lines))
 PYW
+	local LP=/sys/module/rustfs_probe/parameters
 	printf 'cfg,rep,rc,elapsed_s,user_s,sys_s,maxrss_kb\n' > "$OUT/pnpm-ab/runs.csv"
-	local saved_ko tf e u sy rss rc
+	printf 'cfg,rep,locks,extents,backing_calls,copy_events,copy_bytes,bounce_bytes,temp_alloc_bytes,lock_contended,lock_wait_ns\n' > "$OUT/pnpm-ab/counters.csv"
+	local saved_ko tf e u sy rss rc is_rustfs stats=""
 	saved_ko=$KO
 	while IFS='|' read -r rep cfg; do
 		[ -n "${cfg:-}" ] || continue
 		log "pnpm-ab $cfg r$rep"
-		if [ "$cfg" = old ]; then KO="$oldko"; fi
-		if [ "$cfg" = ext4 ]; then
-			mount_fs ext4 "pnpmab-$cfg-r$rep" || { KO=$saved_ko; echo "$cfg,$rep,mount_failed,,,,," >> "$OUT/pnpm-ab/runs.csv"; continue; }
+		is_rustfs=1
+		RUSTFS_MOUNT_OPTS=""
+		case "$cfg" in
+		old)
+			KO="$oldko" ;;
+		new)
+			;;
+		ext4|tmpfs)
+			is_rustfs=0 ;;
+		multi4)
+			RUSTFS_MOUNT_OPTS="backend=multi,shards=4" ;;
+		multi8)
+			RUSTFS_MOUNT_OPTS="backend=multi,shards=8" ;;
+		mem)
+			RUSTFS_MOUNT_OPTS="backend=mem" ;;
+		esac
+		if [ "$is_rustfs" = 1 ]; then
+			if ! mount_fs rustfs "pnpmab-$cfg-r$rep"; then
+				KO=$saved_ko; echo "$cfg,$rep,mount_failed,,,,," >> "$OUT/pnpm-ab/runs.csv"; continue
+			fi
+			if [ -w "$LP/rustfs_stats_enable" ]; then
+				echo 1 > "$LP/rustfs_stats_enable"
+				echo 1 > "$LP/rustfs_data_stats_reset"
+				echo 1 > "$LP/rustfs_lock_stats_reset"
+			fi
 		else
-			mount_fs rustfs "pnpmab-$cfg-r$rep" || { KO=$saved_ko; echo "$cfg,$rep,mount_failed,,,,," >> "$OUT/pnpm-ab/runs.csv"; continue; }
+			if ! mount_fs "$cfg" "pnpmab-$cfg-r$rep"; then
+				KO=$saved_ko; echo "$cfg,$rep,mount_failed,,,,," >> "$OUT/pnpm-ab/runs.csv"; continue
+			fi
 		fi
 		KO=$saved_ko
 		rm -rf "$MNT/ws"
@@ -1045,6 +1076,15 @@ PYW
 		rc=$?
 		IFS=, read -r e u sy rss <<< "$(tail -1 "$tf" 2>/dev/null)"
 		printf '%s,%s,%s,%s,%s,%s,%s\n' "$cfg" "$rep" "$rc" "${e:-}" "${u:-}" "${sy:-}" "${rss:-}" >> "$OUT/pnpm-ab/runs.csv"
+		if [ "$is_rustfs" = 1 ] && [ -r "$LP/rustfs_data_stats" ]; then
+			local ds ls dv lw toks
+			ds=$(cat "$LP/rustfs_data_stats" 2>/dev/null || true)
+			ls=$(cat "$LP/rustfs_lock_stats" 2>/dev/null || true)
+			dv=$(printf '%s' "$ds" | sed -n 's/.*locks=\([0-9]*\).*/\1/p')
+			toks=$(printf '%s' "$ds" | sed -n 's/.*extents=\([0-9]*\) backing_calls=\([0-9]*\) copy_events=\([0-9]*\) copy_bytes=\([0-9]*\) bounce_bytes=\([0-9]*\) temp_alloc_bytes=\([0-9]*\).*/\1,\2,\3,\4,\5,\6/p')
+			lw=$(printf '%s' "$ls" | sed -n 's/.*contended=\([0-9]*\) wait_ns=\([0-9]*\).*/\1,\2/p')
+			printf '%s,%s,%s,%s,%s\n' "$cfg" "$rep" "${dv:-}" "${toks:-}" "${lw:-}" >> "$OUT/pnpm-ab/counters.csv"
+		fi
 		cleanup_fs
 	done < "$list.shuf"
 }
@@ -1062,8 +1102,16 @@ backend_mount() { # cfg label
 		RUSTFS_MOUNT_OPTS="backend=single"
 		mount_fs rustfs "$label"
 		;;
+	multi2)
+		RUSTFS_MOUNT_OPTS="backend=multi,shards=2"
+		mount_fs rustfs "$label"
+		;;
 	multi4)
 		RUSTFS_MOUNT_OPTS="backend=multi,shards=4"
+		mount_fs rustfs "$label"
+		;;
+	multi8)
+		RUSTFS_MOUNT_OPTS="backend=multi,shards=8"
 		mount_fs rustfs "$label"
 		;;
 	multi16)
@@ -1080,6 +1128,10 @@ backend_mount() { # cfg label
 		;;
 	single_evict)
 		RUSTFS_MOUNT_OPTS="backend=single,cache=evict"
+		mount_fs rustfs "$label"
+		;;
+	direct)
+		RUSTFS_MOUNT_OPTS="backend=direct"
 		mount_fs rustfs "$label"
 		;;
 	block)
@@ -1126,7 +1178,7 @@ suite_backend() {
 	[ -x "$PAR" ] || { echo "missing $PAR" >> "$OUT/errors.log"; return 1; }
 	[ -x "$MMAP" ] || { echo "missing $MMAP" >> "$OUT/errors.log"; return 1; }
 	local reps=${BACKEND_REPS:-2}
-	local cfgs=${BACKEND_CFGS:-"single multi4 multi16 cpu4 mem block single_evict ext4 tmpfs"}
+	local cfgs=${BACKEND_CFGS:-"single multi2 multi4 multi8 multi16 mem block direct ext4 tmpfs"}
 	local scale_ns=${BACKEND_SCALE_NS:-"10000 100000"}
 	local modes="same_file_read same_file_write diff_inode_read diff_inode_write same_dir_create diff_dir_create"
 	local LP=/sys/module/rustfs_probe/parameters

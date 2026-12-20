@@ -24,6 +24,9 @@ on:
       old_ref:
         description: "old commit for the same-runner pnpm A/B"
         default: "f24fded"
+      workload_mmap_stats:
+        description: "enable mmap folio stats during workloads (1/0)"
+        default: "0"
       scale_n:
         description: "file counts for the scale suite"
         default: "1000 10000 100000 1000000"
@@ -287,6 +290,7 @@ jobs:
     timeout-minutes: 180
     env:
       WORK: /tmp/fs-body-work-actions
+      WORKLOAD_MMAP_STATS: "${{ inputs.workload_mmap_stats || '0' }}"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -539,6 +543,23 @@ jobs:
               > "arm64-pmu/engine/out-readdir_nodes-n${n}.txt" 2>&1
           done
           cat arm64-pmu/engine/out-*.txt
+      - name: run namespace layout model with arm64 PMU
+        run: |
+          RUSTFLAGS='--cfg kernel_build' cargo build --release \
+            --manifest-path experiments/rust-fs/Cargo.toml \
+            -p kfs-engine-kernel --example ns_layouts
+          mkdir -p arm64-pmu/layouts
+          BIN=experiments/rust-fs/target/release/examples/ns_layouts
+          EVENTS="cycles,instructions,cache-references,cache-misses,L1-dcache-loads,L1-dcache-load-misses"
+          for wk in npm pnpm cargo; do
+            for lay in arena fixed16 packed split; do
+              sudo perf stat -x, -e "$EVENTS" \
+                -o "arm64-pmu/layouts/perf-${wk}-${lay}.csv" -- \
+                "$BIN" "$wk" "$lay" 200000 results/fs-body/workloads-names.csv \
+                > "arm64-pmu/layouts/out-${wk}-${lay}.txt" 2>&1
+            done
+          done
+          cat arm64-pmu/layouts/out-*.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
