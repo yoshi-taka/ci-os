@@ -233,6 +233,9 @@ run_mode() {
 		assert os.pread(fd, len(big), 0) == big
 		assert os.pwrite(fd, b"MIDDLE", 1000) == 6
 		assert os.pread(fd, 6, 1000) == b"MIDDLE"
+		os.fsync(fd)
+		assert os.pread(fd, 6, 1000) == b"MIDDLE"
+		assert os.pread(fd, 4096, 10 * 8192) == blocks[10]
 		os.ftruncate(fd, 100000)
 		os.ftruncate(fd, 200000)
 		assert os.fstat(fd).st_size == 200000
@@ -402,6 +405,16 @@ grow=$((after - before))
 for i in $(seq 1 $((CLONES - 1))); do
 	[ "$(sha256sum "$CMNT/$i/big" | cut -d' ' -f1)" = "$BIGSUM" ] || fail "clone $i saw clone 0 write"
 done
+python3 - "$CMNT/0/big" <<'PY' || fail "clone partial overwrite fsync"
+import os, sys
+fd = os.open(sys.argv[1], os.O_RDWR)
+data = os.pread(fd, 4096, 512 * 1024)
+assert len(data) == 4096, len(data)
+assert data == b"Z" * 4096
+os.fsync(fd)
+assert os.pread(fd, 4096, 512 * 1024) == b"Z" * 4096
+os.close(fd)
+PY
 python3 - "$CMNT/0/big" <<'PY' || fail "clone partial read"
 import sys
 with open(sys.argv[1], "rb") as f:
@@ -634,6 +647,32 @@ with open(a, "r+b") as f:
         m.flush()
 with open(a, "rb") as f:
     assert f.read()[4096:4100] == b"WXYZ"
+# same-file fsync plus a second dirty file: both stay coherent.
+b2 = os.path.join(root, "other.bin")
+with open(b2, "wb") as f:
+    f.write(b"other" * 5000)
+    f.flush()
+    os.fsync(f.fileno())
+with open(a, "r+b") as f:
+    f.seek(8192)
+    f.write(b"F" * 64)
+    f.flush()
+    os.fsync(f.fileno())
+with open(a, "rb") as f:
+    assert f.read()[8192:8256] == b"F" * 64
+with open(b2, "rb") as f:
+    assert f.read() == b"other" * 5000
+os.unlink(b2)
+# A read-only direct mapping must be coherent after an engine write.
+with open(a, "r+b") as f:
+    fd = f.fileno()
+    with mmap.mmap(fd, 0, prot=mmap.PROT_READ) as m:
+        assert m[0:4] == data[0:4]
+        os.pwrite(fd, b"COH1", 0)
+        os.fsync(fd)
+        assert m[0:4] == b"COH1", bytes(m[0:4])
+        os.pwrite(fd, b"ABCD" * 4096, 65536 - 16384)
+        assert m[65536 - 16384:65536 - 16380] == b"ABCD"
 with open(a, "r+b") as f:
     f.truncate(100000)
 assert os.path.getsize(a) == 100000
@@ -646,7 +685,7 @@ os.unlink(os.path.join(root, "b.bin"))
 PY
 	rm -rf "$dir"
 }
-for spec in "backend=multi,shards=4" "backend=cpu,shards=4" "backend=mem" "backend=direct"; do
+for spec in "backend=multi,shards=4" "backend=cpu,shards=4" "backend=mem" "backend=direct" "backend=single,mmap_direct=1" "backend=multi,shards=4,mmap_direct=1" "backend=mem,mem_storage=pagecache"; do
 	rm -f /tmp/rustfs-be.img /tmp/rustfs-be.img.b*
 	insmod "$HERE/rustfs_probe.ko" rustfs_mem_blocks=0 || fail "be insmod $spec"
 	truncate -s 64M /tmp/rustfs-be.img

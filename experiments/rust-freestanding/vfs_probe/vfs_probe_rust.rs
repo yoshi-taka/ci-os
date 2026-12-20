@@ -663,13 +663,17 @@ fn dense_alloc(id: u32, len: u64) -> Option<u64> {
     unsafe {
         let p = ctx_field!(id, data_next)?;
         let mut off = *p;
-        if shards > 1 && align > 8 {
-            off = off.checked_add(align - 1)? & !(align - 1);
-            if let Some(owner) = hint.owner {
-                let rem = (off / align) % shards;
-                let delta = ((owner as u64 + shards - rem) % shards) * align;
+        if align > 8 {
+            if shards > 1 || len >= 4096 {
+                off = off.checked_add(align - 1)? & !(align - 1);
+            }
+            if shards > 1 {
+                if let Some(owner) = hint.owner {
+                    let rem = (off / align) % shards;
+                    let delta = ((owner as u64 + shards - rem) % shards) * align;
 
-                off = off.checked_add(delta)?;
+                    off = off.checked_add(delta)?;
+                }
             }
         }
         let end = off.checked_add(len)?;
@@ -1653,6 +1657,41 @@ fn next_reusable_start(ctx: u32, h: u32, off: u64, end: u64) -> u64 {
         }
     }
     end
+}
+
+/// Resolve a page-aligned file range to a dense backing offset for read-only
+/// direct mmap. Returns -EOPNOTSUPP for the LRU store, -ENOENT when the page
+/// is not covered contiguously or not page-aligned (the caller falls back to
+/// the VFS folio copy path).
+#[no_mangle]
+pub extern "C" fn rustfs_extent_page(
+    ctx: u32,
+    h: u32,
+    pos: u64,
+    len: u64,
+    out: *mut u64,
+) -> i64 {
+    let _g = Guard::new(ctx);
+    if out.is_null() {
+        return -22;
+    }
+    if store_of(ctx).is_some() {
+        return -95;
+    }
+    let Some(files) = files_of(ctx) else { return -5 };
+    let Some(fd) = files.get(h as usize) else { return -5 };
+    if pos & 4095 != 0 || len == 0 {
+        return -2;
+    }
+    if let Some((d, avail)) = fd.map.lookup_ctx(pos, &ctx) {
+        if avail >= len && d & 4095 == 0 {
+            unsafe {
+                *out = d;
+            }
+            return 0;
+        }
+    }
+    -2
 }
 
 #[no_mangle]
