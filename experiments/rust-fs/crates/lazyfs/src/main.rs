@@ -14,11 +14,11 @@ use fuser::{
 use sha2::{Digest, Sha256};
 use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::FileExt;
 use std::process::Command;
 use std::sync::Mutex;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 const TTL: Duration = Duration::from_secs(1);
 const ROOT: u64 = 1;
@@ -71,8 +71,8 @@ fn hex(b: &[u8]) -> String {
 
 impl State {
     fn load(mnt: &str, url: &str, manifest: &str, cache: &str, stats: &str) -> std::io::Result<Self> {
-        let mut size = 0;
-        let mut chunk = 1 << 20;
+        let mut size: u64 = 0;
+        let mut chunk: u64 = 1 << 20;
         let mut hashes = Vec::new();
         for line in BufReader::new(File::open(manifest)?).lines() {
             let line = line?;
