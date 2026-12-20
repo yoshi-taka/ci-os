@@ -111,7 +111,6 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
         INLINE + INDEX * INDEX_SLOTS
     }
 
-    #[inline]
     pub fn get(&self, i: usize) -> Option<&T> {
         if i >= self.len {
             return None;
