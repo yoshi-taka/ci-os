@@ -1,0 +1,30 @@
+name: RustFS workspace
+description: Mount a short-lived RustFS workspace on a GitHub-hosted Linux runner
+inputs:
+  mount-point:
+    description: Empty directory to mount the workspace on
+    required: true
+  source:
+    description: Backing file (created if absent, never truncated)
+    required: false
+  checkpoint:
+    description: Checkpoint image to restore (clone) instead of a fresh workspace
+    required: false
+  mem-blocks:
+    description: Resident LRU blocks (0 = direct path, required for clones)
+    required: false
+    default: "0"
+  fallback:
+    description: Skip mounting with a warning when the environment is unsupported
+    required: false
+    default: "true"
+outputs:
+  mounted:
+    description: "true when a workspace was mounted"
+  fallback:
+    description: "true when the environment check skipped the mount"
+runs:
+  using: node24
+  main: .github/rustfs-action/main.js
+  post: .github/rustfs-action/post.js
+  post-if: always()
