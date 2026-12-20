@@ -101,9 +101,33 @@ curl で取得する（HTTPS の Azure Blob も同じ経路）。欠けた chunk
 workload は遅い（139 ms vs 24 ms）が、ネットワークが遠い実 cache では
 転送削減が効く。prefetch 0、単一 FUSE thread の結果。
 
-この run の range server はローカル HTTP で、Azure Blob の SAS URL はまだ
-配線していない。`signed_download_url` は同じ Range を受けるので、URL を
-渡す部分だけが残る。
+### 実 Azure Blob（2026-12-20）
+
+`.github/actions/lazy-blob` が cache service に framed payload を直接登録し、
+`ACTIONS_RESULTS_URL` の Twirp API から `signed_download_url` を得る。
+実 Azure Blob に対し、8 並列の 4 KiB Range がすべて 206 を返し、SAS の
+有効期限は解決から 10 分だった。lazyfs は ureq の持続接続で取得する
+（最初の chunk 426 ms、以降は約 90–130 ms で接続再利用が見える）。
+
+10k files、payload 43.1 MB、先頭 10% を読む workload の chunk size 比較:
+
+| chunk | 取得 chunk | 転送量 | 転送率 | fetch 合計 | lazy wall | full wall |
+|---|---|---|---|---|---|---|
+| 64 KiB | 93 | 6.09 MB | 14% | 4855 ms | 4936 ms | 14 ms |
+| 256 KiB | 32 | 8.39 MB | 19% | 4429 ms | 4468 ms | 12 ms |
+| 1 MiB | 14 | 14.68 MB | 34% | 1611 ms | 1653 ms | 24 ms |
+| 4 MiB | 8 | 33.55 MB | 78% | 1297 ms | 1330 ms | 12 ms |
+| 16 MiB | 3 | 43.14 MB | 100% | 2235 ms | 2277 ms | 24 ms |
+| 1 MiB + prefetch 2 | 25 | 25.31 MB | 59% | 4189 ms | 4227 ms | 12 ms |
+
+小 chunk は転送を最小化し、大 chunk は request 数を減らして時間を短縮する。
+この workload では 1 MiB が転送と時間のバランス点で、4 MiB が最速だが
+転送削減はほぼない。逐次 prefetch は転送を増やして時間も悪化させた
+（並列 prefetch にするなら別の実装が要る）。
+
+full wall は payload がすでにローカルにある場合。ネットワーク越しの
+全量 restore は 121 MB を 65 MB/s で約 2 s なので、lazy 1 MiB の 1.65 s と
+同程度であり、この小さい tree では CI 時間の優位はまだ示せていない。
 
 ## 5. 残っている測定
 
