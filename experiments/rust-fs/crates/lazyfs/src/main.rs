@@ -292,7 +292,7 @@ fn worker(sh: Arc<Shared>) {
     loop {
         let group = {
             let mut g = sh.inner.lock().unwrap();
-            loop {
+            let c = loop {
                 if g.shutdown {
                     return;
                 }
@@ -300,7 +300,7 @@ fn worker(sh: Arc<Shared>) {
                     break c;
                 }
                 g = sh.cond.wait(g).unwrap();
-            }
+            };
             let mut group = vec![c];
             if sh.merge > 1 {
                 while group.len() < sh.merge {
