@@ -136,11 +136,11 @@ jobs:
           export GITHUB_ACTION_REPOSITORY="yoshi-taka/ci-os"
           export GITHUB_OUTPUT="$RT/out"
           : > "$GITHUB_OUTPUT"
-          env 'INPUT_MOUNT-POINT='"$RT"/ws' \
-              'INPUT_SOURCE='"$RT"/backing.img' \
-              'INPUT_MEM-BLOCKS=0' \
-              'INPUT_FALLBACK=true' \
-              'INPUT_GITHUB-TOKEN=${{ github.token }}' \
+          env "INPUT_MOUNT-POINT=$RT/ws" \
+              "INPUT_SOURCE=$RT/backing.img" \
+              "INPUT_MEM-BLOCKS=0" \
+              "INPUT_FALLBACK=true" \
+              "INPUT_GITHUB-TOKEN=${{ github.token }}" \
               node "$GITHUB_WORKSPACE/.github/rustfs-action/main.js"
           cat "$GITHUB_OUTPUT"
           grep -qx 'mounted=true' "$GITHUB_OUTPUT"
