@@ -109,32 +109,64 @@ if (!fs.existsSync(source)) {
   );
 }
 
-console.log(`Building rustfs for ${release} (${arch})`);
 const makeArgs = ["-j" + os.cpus().length, "-C", path.join(actionPath, "experiments/rust-freestanding/vfs_probe")];
 if (arch === "arm64") makeArgs.push("ARCH=arm64");
-
 let ko = path.join(actionPath, "experiments/rust-freestanding/vfs_probe/rustfs_probe.ko");
 const prebuilt = input("prebuilt-module");
+const expectedRepo = "yoshi-taka/ci-os";
+const fsRev = "1";
+
+// A prebuilt module is accepted only with an explicit hash pin. The automatic
+// path below uses the same checks plus an independently computed digest.
+function verify_module(p, pin) {
+  if (!fs.existsSync(p)) return "missing";
+  const actual = capture("sha256sum", [p]).out.split(/\s+/)[0].toLowerCase();
+  if (pin && actual !== pin.toLowerCase()) return `hash ${actual} != ${pin}`;
+  const vm = capture("modinfo", ["-F", "vermagic", p]);
+  if (!vm.ok || !vm.out.includes(release)) return `vermagic "${vm.out}" is not ${release}`;
+  if (capture("modinfo", ["-F", "name", p]).out !== "rustfs_probe") return "not rustfs_probe";
+  return null;
+}
+
+function fetch_release_module() {
+  // Only auto-fetch when the action itself comes from the trusted repository,
+  // so a fork cannot redirect the module source.
+  if (process.env.GITHUB_ACTION_REPOSITORY !== expectedRepo) return null;
+  const dir = path.join(runnerTemp, "rustfs-module");
+  fs.mkdirSync(dir, { recursive: true });
+  const name = `rustfs_probe-${release}-${arch}-r${fsRev}.ko`;
+  const base = "https://github.com/yoshi-taka/ci-os/releases/download/modules";
+  const p = path.join(dir, name);
+  const get = (u, o) => spawnSync("curl", ["-fsSL", u, "-o", o]).status === 0;
+  if (!get(`${base}/${name}`, p)) return null;
+  if (!get(`${base}/${name}.sha256`, `${p}.sha256`)) return null;
+  const pin = fs.readFileSync(`${p}.sha256`, "utf8").trim().split(/\s+/)[0];
+  const why = verify_module(p, pin);
+  if (why) {
+    console.log(`::warning::release module rejected: ${why}`);
+    return null;
+  }
+  console.log(`Using release module ${name} (${pin})`);
+  return p;
+}
+
 if (prebuilt) {
   // A prebuilt module is accepted only when it is pinned by hash, reports the
   // running kernel's vermagic and is the expected module. Nothing is loaded
   // from an unpinned or shared-cache path.
-  const pin = input("prebuilt-sha256").toLowerCase();
+  const pin = input("prebuilt-sha256");
   if (!pin) unsupported("prebuilt-sha256 is required with prebuilt-module", fallback);
-  if (!fs.existsSync(prebuilt)) unsupported(`${prebuilt} does not exist`, fallback);
-  const actual = capture("sha256sum", [prebuilt]).out.split(/\s+/)[0].toLowerCase();
-  if (actual !== pin) unsupported(`prebuilt module hash ${actual} != ${pin}`, fallback);
-  const vermagic = capture("modinfo", ["-F", "vermagic", prebuilt]);
-  if (!vermagic.ok || !vermagic.out.includes(release)) {
-    unsupported(`prebuilt module vermagic "${vermagic.out}" is not ${release}`, fallback);
-  }
-  if (capture("modinfo", ["-F", "name", prebuilt]).out !== "rustfs_probe") {
-    unsupported("prebuilt module is not rustfs_probe", fallback);
-  }
+  const why = verify_module(prebuilt, pin);
+  if (why) unsupported(`prebuilt module rejected: ${why}`, fallback);
   ko = prebuilt;
-  console.log(`Using prebuilt ${prebuilt} (${actual})`);
-} else if (!run("make", makeArgs)) {
-  unsupported("module build failed", fallback);
+  console.log(`Using prebuilt ${prebuilt}`);
+} else {
+  const fromRelease = fetch_release_module();
+  if (fromRelease) {
+    ko = fromRelease;
+  } else if (!run("make", makeArgs)) {
+    unsupported("module build failed", fallback);
+  }
 }
 
 const modArgs = ["insmod", ko, `rustfs_mem_blocks=${memBlocks}`];
