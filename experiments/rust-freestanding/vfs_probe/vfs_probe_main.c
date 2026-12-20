@@ -262,6 +262,35 @@ static void rustfs_report_lock(void)
 		(long long)atomic64_read(&rustfs_lock_wait_ns));
 }
 
+static int rustfs_lock_stats_get(char *buf, const struct kernel_param *kp)
+{
+	(void)kp;
+	return scnprintf(buf, PAGE_SIZE, "contended=%d wait_ns=%lld\n",
+			 atomic_read(&rustfs_lock_contended),
+			 (long long)atomic64_read(&rustfs_lock_wait_ns));
+}
+
+static const struct kernel_param_ops rustfs_lock_stats_ops = {
+	.get = rustfs_lock_stats_get,
+};
+module_param_cb(rustfs_lock_stats, &rustfs_lock_stats_ops, NULL, 0444);
+
+static int rustfs_lock_stats_reset_set(const char *val,
+				       const struct kernel_param *kp)
+{
+	(void)val;
+	(void)kp;
+	atomic_set(&rustfs_lock_contended, 0);
+	atomic64_set(&rustfs_lock_wait_ns, 0);
+	return 0;
+}
+
+static const struct kernel_param_ops rustfs_lock_stats_reset_ops = {
+	.set = rustfs_lock_stats_reset_set,
+};
+module_param_cb(rustfs_lock_stats_reset, &rustfs_lock_stats_reset_ops, NULL,
+		0200);
+
 
 static int rustfs_mem_blocks = 64;
 module_param(rustfs_mem_blocks, int, 0444);

@@ -627,6 +627,62 @@ def summarize_arm64_pmu(root, out):
             o.write(ev + "\n")
 
 
+def summarize_par(root, out):
+    rows = parse_csv(os.path.join(root, "par", "results.csv"))
+    if not rows:
+        return
+    res = []
+    num_fields = ["mean_ns", "mb_per_s", "locks", "extents",
+                  "backing_calls", "copy_events", "copy_bytes",
+                  "bounce_bytes", "temp_alloc_bytes", "lock_contended",
+                  "lock_wait_ns", "errors"]
+    keys = sorted({(r["fs"], r["mode"], int(float(r["threads"])))
+                   for r in rows})
+    for fs, mode, threads in keys:
+        g = [r for r in rows if r["fs"] == fs and r["mode"] == mode
+             and int(float(r["threads"])) == threads]
+        row = {"fs": fs, "mode": mode, "threads": threads,
+               "reps": len(g)}
+        for k in num_fields:
+            if k == "mean_ns" or k == "mb_per_s":
+                row[k] = round(med([num(r.get(k)) for r in g]), 3)
+            elif k == "errors":
+                row[k] = int(sum(int(float(r.get(k) or 0)) for r in g))
+            else:
+                vals = [num(r.get(k)) for r in g]
+                vals = [v for v in vals if v is not None]
+                row[k] = round(med(vals), 3) if vals else ""
+        res.append(row)
+    write_csv(os.path.join(out, "par.csv"), res,
+              ["fs", "mode", "threads", "reps"] + num_fields)
+
+
+def summarize_mmap(root, out):
+    rows = parse_csv(os.path.join(root, "mmap", "results.csv"))
+    if not rows:
+        return
+    res = []
+    keys = sorted({(r["fs"], r["label"], r["op"]) for r in rows})
+    for fs, label, op in keys:
+        g = [r for r in rows if r["fs"] == fs and r["label"] == label
+             and r["op"] == op]
+        errs = sum(int(float(r.get("errors") or 0)) for r in g)
+        res.append({
+            "fs": fs, "label": label, "op": op, "reps": len(g),
+            "files": int(float(g[0].get("files") or 0)),
+            "size": int(float(g[0].get("size") or 0)),
+            "pages": int(float(g[0].get("pages") or 0)),
+            "bytes": int(float(g[0].get("bytes") or 0)),
+            "ns": round(med([num(r.get("ns")) for r in g]), 1),
+            "ns_per_page": round(med([num(r.get("ns_per_page")) for r in g]), 2),
+            "errors": errs,
+        })
+    write_csv(os.path.join(out, "mmap.csv"), res,
+              ["fs", "label", "op", "reps", "files", "size", "pages",
+               "bytes", "ns", "ns_per_page", "errors"])
+
+
+
 def main():
     if len(sys.argv) != 3:
         sys.exit("usage: fs_body_summary.py <artifact-root> <outdir>")
@@ -652,6 +708,10 @@ def main():
         summarize_pnpmprobe(root, out)
     if os.path.isdir(os.path.join(root, "arm64-pmu")):
         summarize_arm64_pmu(root, out)
+    if os.path.isdir(os.path.join(root, "par")):
+        summarize_par(root, out)
+    if os.path.isdir(os.path.join(root, "mmap")):
+        summarize_mmap(root, out)
     print(f"wrote summaries to {out}")
 
 

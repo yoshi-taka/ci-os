@@ -12,6 +12,8 @@ SUITE=${1:-}
 OUT_ARG=${2:-}
 KO=${RUSTFS_KO:-$ROOT/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko}
 BENCH=${BENCH:-$HERE/fs_body_bench}
+PAR=${PAR:-$HERE/fs_body_par}
+MMAP=${MMAP:-$HERE/fs_body_mmap}
 MEMRUN=${MEMRUN:-$ROOT/experiments/kfs/memrun.sh}
 IMG_MB=${IMG_MB:-8192}
 TMPFS_SIZE=${TMPFS_SIZE:-10G}
@@ -772,6 +774,117 @@ PY
 	done < "$list.shuf"
 }
 
+# ---------------------------------------------------------------- isolation
+suite_par() {
+	mkdir -p "$OUT/par"
+	[ -x "$PAR" ] || { echo "missing $PAR" >> "$OUT/errors.log"; return 1; }
+	local reps=${PAR_REPS:-2}
+	local iters=${PAR_ITERS:-100}
+	local size=${PAR_SIZE:-65536}
+	local threads_list=${PAR_THREADS:-"1 2 4 8 16"}
+	printf 'fs,rep,mode,threads,ops,bytes,mean_ns,mb_per_s,errors,locks,extents,backing_calls,copy_events,copy_bytes,bounce_bytes,temp_alloc_bytes,lock_contended,lock_wait_ns\n' > "$OUT/par/results.csv"
+	local LP=/sys/module/rustfs_probe/parameters
+	local rep fs T fs_order mode tmp
+	for rep in $(seq 1 "$reps"); do
+		fs_order=$(shuffle_words $((SEED + 400 + rep)) $FS_LIST)
+		for fs in $fs_order; do
+			if ! mount_fs "$fs" "par-$fs-r$rep"; then
+				echo "mount failed par $fs r$rep" >> "$OUT/errors.log"
+				continue
+			fi
+			for T in $threads_list; do
+				for mode in same_file_read same_file_write same_file_write_off \
+					same_dir_inode_read same_dir_inode_write \
+					diff_inode_read diff_inode_write \
+					same_dir_create diff_dir_create \
+					same_dir_rename diff_dir_rename \
+					same_dir_unlink diff_dir_unlink; do
+					log "par $fs r$rep t$T $mode"
+					if [ "$fs" = rustfs ] && [ -w "$LP/rustfs_data_stats_reset" ]; then
+						echo 1 > "$LP/rustfs_data_stats_reset"
+						[ -w "$LP/rustfs_lock_stats_reset" ] && echo 1 > "$LP/rustfs_lock_stats_reset"
+					fi
+					tmp="$OUT/par/.run.csv"
+					if ! timeout 120 "$PAR" -d "$MNT/par" --mode "$mode" \
+						-t "$T" -n "$iters" -s "$size" > "$tmp" 2>> "$OUT/errors.log"; then
+						echo "par failed $fs r$rep t$T $mode" >> "$OUT/errors.log"
+					fi
+					local row mode2 threads ops bytes mean mbps errs
+					row=$(tail -1 "$tmp" 2>/dev/null)
+					IFS=, read -r mode2 threads ops bytes mean mbps errs <<< "$row"
+					local dstat lstat
+					dstat=""
+					lstat=""
+					if [ "$fs" = rustfs ]; then
+						local ds ls
+						ds=$(cat "$LP/rustfs_data_stats" 2>/dev/null || true)
+						ls=$(cat "$LP/rustfs_lock_stats" 2>/dev/null || true)
+						[ -n "$ds" ] && dstat=$(stats_values "$ds")
+						lstat=$(printf '%s\n' "$ls" | awk '{
+							for (i=1;i<=NF;i++){split($i,kv,"="); v[kv[1]]=kv[2]}
+							printf "%s,%s", v["contended"], v["wait_ns"]
+						}')
+					fi
+					local d_locks="" d_ext="" d_back="" d_ce="" d_cb="" d_bb="" d_ta=""
+					local l_cont="" l_wait=""
+					if [ -n "$dstat" ]; then
+						IFS=, read -r d_locks d_ext d_back d_ce d_cb d_bb d_ta <<< "$dstat"
+					fi
+					if [ -n "$lstat" ]; then
+						IFS=, read -r l_cont l_wait <<< "$lstat"
+					fi
+					printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
+						"$fs" "$rep" "${mode2:-$mode}" "${threads:-$T}" \
+						"${ops:-0}" "${bytes:-0}" "${mean:-0}" "${mbps:-0}" \
+						"${errs:-0}" "$d_locks" "$d_ext" "$d_back" "$d_ce" \
+						"$d_cb" "$d_bb" "$d_ta" "$l_cont" "$l_wait" \
+						>> "$OUT/par/results.csv"
+				done
+			done
+			rm -f "$OUT/par/.run.csv"
+			cleanup_fs
+		done
+	done
+}
+
+# ---------------------------------------------------------------- mmap
+suite_mmap() {
+	mkdir -p "$OUT/mmap/raw"
+	[ -x "$MMAP" ] || { echo "missing $MMAP" >> "$OUT/errors.log"; return 1; }
+	local reps=${MMAP_REPS:-3}
+	local files=${MMAP_FILES:-128}
+	local size=${MMAP_SIZE:-65536}
+	local label_cfg="files${files}-size${size}"
+	printf 'fs,rep,label,op,files,size,pages,bytes,ns,ns_per_page,errors\n' > "$OUT/mmap/results.csv"
+	local rep fs fs_order
+	for rep in $(seq 1 "$reps"); do
+		fs_order=$(shuffle_words $((SEED + 500 + rep)) $FS_LIST)
+		for fs in $fs_order; do
+			log "mmap $fs r$rep"
+			if ! mount_fs "$fs" "mmap-$fs-r$rep"; then
+				echo "mount failed mmap $fs r$rep" >> "$OUT/errors.log"
+				continue
+			fi
+			timeout 120 "$MMAP" -d "$MNT/mm" --op prepare -n "$files" -s "$size" \
+				> "$OUT/mmap/raw/${fs}-r${rep}-prepare.csv" 2>> "$OUT/errors.log" || \
+				echo "mmap prepare failed $fs r$rep" >> "$OUT/errors.log"
+			for step in cold warm; do
+				timeout 120 "$MMAP" -d "$MNT/mm" --op read -n "$files" -s "$size" \
+					> "$OUT/mmap/raw/${fs}-r${rep}-read-${step}.csv" 2>> "$OUT/errors.log" || \
+					echo "mmap read $step failed $fs r$rep" >> "$OUT/errors.log"
+				tail -n +2 "$OUT/mmap/raw/${fs}-r${rep}-read-${step}.csv" 2>/dev/null | \
+					sed "s/^/$fs,$rep,$step,/" >> "$OUT/mmap/results.csv"
+			done
+			timeout 120 "$MMAP" -d "$MNT/mm" --op write -n "$files" -s "$size" \
+				> "$OUT/mmap/raw/${fs}-r${rep}-write.csv" 2>> "$OUT/errors.log" || \
+				echo "mmap write failed $fs r$rep" >> "$OUT/errors.log"
+			tail -n +2 "$OUT/mmap/raw/${fs}-r${rep}-write.csv" 2>/dev/null | \
+				sed "s/^/$fs,$rep,write,/" >> "$OUT/mmap/results.csv"
+			cleanup_fs
+		done
+	done
+}
+
 # ---------------------------------------------------------------- pnpm probe
 suite_pnpmprobe() {
 	mkdir -p "$OUT/pnpmprobe"
@@ -850,7 +963,7 @@ fi
 ulimit -n 65536 2>/dev/null || true
 
 if [ -z "$SUITE" ]; then
-	echo "usage: $0 <micro|read|perf|counters|scale|memory|disk|workloads|pnpmprobe> [outdir]" >&2
+	echo "usage: $0 <micro|read|perf|counters|scale|memory|disk|workloads|pnpmprobe|par|mmap> [outdir]" >&2
 	exit 2
 fi
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
@@ -892,6 +1005,8 @@ memory) suite_memory ;;
 disk) suite_disk ;;
 workloads) suite_workloads ;;
 pnpmprobe) suite_pnpmprobe ;;
+par) suite_par ;;
+mmap) suite_mmap ;;
 *) echo "unknown suite: $SUITE" >&2; exit 2 ;;
 esac
 
