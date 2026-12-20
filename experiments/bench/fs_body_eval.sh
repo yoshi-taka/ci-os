@@ -461,6 +461,8 @@ suite_disk() {
 					continue
 				fi
 				local used0 used1 used2 img0 img1 img2 snap0 snap1 snap2
+				# Flush setup (mkfs/image creation) outside the measured window.
+				sync
 				used0=$(fs_used_bytes)
 				img0=$(image_alloc_bytes)
 				snap0="$OUT/disk/raw/${label}-before.diskstats"
