@@ -21,23 +21,33 @@ Final core (`1e5d2ec`), one full run:
 - extra arm64 PMU attempt: `50645356635` (landed on the same Neoverse-N2
   runner with LLC/dTLB unsupported)
 
-Follow-up extension (final code `f46afcc`; default single path unchanged,
-C backend adds opt-in `cache=evict`, extent histogram getter, backend
-scale/1G loop, and pnpm A/B):
+Follow-up extension 1 (f46afcc; default single path unchanged; backend
+scale/1G loop and earlier pnpm A/B):
 
 - backend (3 reps, includes `multi16`, `single_evict`, 10k/100k scale):
   `50647102275`
 - workloads filename/extent distributions (2 reps): `50646538959`
 - pnpm same-runner interleaved old/new/ext4 (10 reps each): `50646868889`
-- vfs-probe with `cache=evict` + writable mmap/truncate smoke tests:
-  `50646536512`
+- vfs-probe with writable mmap/truncate/evict smoke tests: `50646536512`
+
+Follow-up extension 2 (code `ccadbcc`; `cache=evict` removed after rejection,
+direct O_DIRECT backend, multi2/4/8/16 shard sweep, file-range fsync,
+layout model, workload mmap counters):
+
+- backend (2 reps, shard sweep + `direct`) and workloads mmap stats and
+  post-fsync-fix pnpm A/B (10 reps each): `50650710083`
+- namespace layout model arm64 L1D/memory: `50650294287`
+- vfs-probe including `backend=direct` and default clone/COW tests:
+  `50651374237`
 
 ## Files
 
 - `backend-ops.csv`, `backend-par.csv`, `backend-mmap.csv`, `backend-io.csv`,
   `backend-memory.csv`, `backend-scale.csv`: storage backend comparison
-  (`single`, `multi4`, `multi16`, `cpu4`, `mem`, `block`, `single_evict`,
-  plus ext4/tmpfs references). `single` is the normal one-file mount;
+  (`single`, `multi2/4/8/16`, `mem`, `block`, `direct`, plus ext4/tmpfs).
+  `direct` is O_DIRECT backing with aligned bounce and no backing page cache;
+  it reaches 70 MB mmap peak but is 100-1000x slower. `single_evict` /
+  `cpu4` were removed from the default suite after rejection/hold. `single` is the normal one-file mount;
   `multi4`/`multi16` stripe 64 KiB regions across 4/16 files (inode sharding
   control); `cpu4` owns one 64 KiB shard per CPU (pinned setup/worker
   threads); `mem` stores pages in kernel memory; `block` is a dedicated
@@ -45,8 +55,15 @@ scale/1G loop, and pnpm A/B):
   (NOT a physical block device measurement); `single_evict` is the
   single-owner experiment that flushes+evicts backing pages after mmap
   read_folio/writepages so the VFS folio cache is the only retained copy.
-- `pnpm-ab.csv`: same-runner random-order interleaved 10 reps each of old
-  module (`f24fded`), new module, and ext4 for clean `pnpm install`.
+- `pnpm-ab.csv`, `pnpm-ab-counters.csv`: same-runner random-order interleaved
+  10 reps of old/new modules, ext4, tmpfs, `multi4`, and `mem` for clean
+  `pnpm install`; post-fsync-range fix (`50650710083`). Data counters and
+  ctx-lock wait are recorded for RustFS configs.
+- `workloads-mmap.csv`: mmap read_folio/writepages folio+byte counts per real
+  workload; npm/pnpm use no mmap, cargo reads ~645 MB / writes ~97 MB via mmap
+  per run.
+- `arm64-layouts.csv`: layout model (`arena`, `fixed16`, `packed`, `split`)
+  using actual CI name-length distribution with arm64 PMU L1D/instructions.
 - `workloads-names.csv`, `workloads-extents.csv`: actual CI workload name
   length and per-file extent-count distributions (non-empty files).
 - `micro-*.csv`, `read.csv`, `perf-*.csv`, `perf-probe.txt`, `counters.csv`,

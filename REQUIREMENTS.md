@@ -332,3 +332,22 @@ pnpm 同一 runner A/B `50646868889`（10 reps）、vfs-probe `50646536512`。
 - **残る限界**: cache=evict の mixed I/O 性能、物理 block device の未評価、
   adaptive inline slot、CI 全 repository の分布、arm64 L2/LLC/dTLB。詳細は
   `research/fs-body.md` §15.5。
+
+### 追加ラウンド 4: 二重保持を避ける候補・shard 最小化・packed 比較・pnpm fsync 原因（`ccadbcc`）
+
+backend/Workloads/pnpm run `50650710083`、layout model `50650294287`。
+詳細は `research/fs-body.md` §16。
+
+| 領域 | 結果 | 状態 |
+|---|---|---|
+| 単一 owner 候補（R3/R4/M4） | `cache=evict` は性能で棄却しコード削除。`backend=direct`（O_DIRECT、backing page cache なし）は mmap peak 70.4 MB（single 137.3、tmpfs 73.1）、dense 8.39 MB 維持だが regular read/write 0.9/0.6 ms/64 KiB・mmap cold 49.9 µs/page・100k create 75 µs/file で棄却。VFS cache 単一 owner/直接 backing page mapping は未実装候補 | **直接 I/O は棄却**。次は page-aligned mmap 一括 direct または直接 fault mapping |
+| 実 workload mmap（R4） | npm/pnpm は read_folio/writepages 0。cargo は 645 MB mmap read + 97 MB writepages（157,508/23,763 folios）。non-mmap（npm/pnpm）と mmap（cargo）を分離 | 測定完了 |
+| shard 最小化（R4/M4） | T16 diff_inode_write: single 10.3 µs、multi2 5.68、multi4 4.16、multi8 3.77、multi16 3.36 µs。msync/memory/disk は multi2–8 で同等、100k create は multi4 4.36 vs single 3.61 µs。CPU 専有は既定から外し、**multi4 が最小実用点**。loop block は物理 block device ではない | 採用候補: multi4、新規管理機構なし |
+| metadata 4 layout（R3/R4） | 実 CI 分布 200k model: npm fixed16 14.46 MB/128.3 ns vs packed 6.81 MB/135.0 ns vs arena 12.01 MB/137.2 ns vs split 7.03 MB/137.4 ns。pnpm fixed16 117.8 ns/packed 6.81 MB/129.3、cargo packed 8.76 MB/160.5/fixed16 16.96 MB/159.7。L1D miss fixed16 6.5–6.7% vs packed 6.9–7.6%。packed は memory 約半分・lookup 5–9% 低下。split は利得なし | adaptive 前に **packed 単体**を次候補。arena は両軸で劣後 |
+| pnpm 3× 原因（R4/R6/M4） | 同一 runner で old/new/ext4 の CPU 同等・wall 3×。原因は `rustfs_fsync` が対象 file でなく backing image 全体を sync し、7.7 MB dirty を一括 flush していたこと。対象 extent range の `vfs_fsync_range` に修正。修正後 A/B: old 0.14 s、new 0.12 s、multi4 0.31→0.12 s、ext4 0.15、tmpfs 0.11、mem 0.10 s（10/10 成功）。slow host の 0.45 s は whole-image flush の増幅 | **原因特定・修正**。range fsync で解消、vfs-probe 成功 |
+
+- **削除**: 棄却した `cache=evict` 実装と smoke test を削除。既定 backend は
+  single のまま。CPU 専有 mode は既定 suite から除外（比較用のみ）。
+- **残課題**: direct の batching または backing page 直接 mapping、packed
+  record の engine 実装と検証、物理 block device 評価、slow host での
+  range fsync 再測定、arm64 L2/LLC/dTLB。

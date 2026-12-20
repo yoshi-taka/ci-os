@@ -1354,3 +1354,177 @@ clean pnpm install、同じ store/template）:
   評価は安全な実験環境での別測定が必要。
 - 名前長/extent 分布は npm/pnpm/cargo の代表 2 reps。全 CI repository の
   分布ではない。arm64 の L2/LLC/dTLB は最終 runner で unsupported。
+
+## 16. 二重保持を最初から持たない候補・shard 最小化・packed 比較・pnpm fsync 原因（2026-12-21 後半 2）
+
+最終コード `ccadbcc`。`cache=evict` は性能面で棄却し、実装と既定 suite から
+削除した。run は backend（2 reps, shard sweep + direct）・workload mmap 計測・
+pnpm A/B `50650710083`、layout model arm64 PMU `50650294287`、vfs-probe
+最終回 `50651374237`（direct smoke 含む）。既定 single のデータ経路は
+変えていない。
+
+### 16.1 二重保持を最初から避ける候補
+
+- **page cache を経由しない backing I/O（`backend=direct`）**: backing file を
+  `O_DIRECT` で開き、dense offset の任意位置は 4 KiB aligned bounce で
+  read-modify-write する。backing page cache を作らないので mmap 64 MiB の
+  cgroup peak は **70.4 MB**（single 137.3 MB、tmpfs 73.1 MB）、VFS folio
+  cache 65.6 MB のみ。small-file の論理 dense 配置も保つ（fs_alloc 8.39 MB）。
+  しかし同期 direct I/O の per-4KiB latency が大きく、non-mmap の 64 KiB
+  read/write は 0.90/0.63 ms（single 3.3/27.7 µs）、mmap cold read
+  49,942 ns/page（single 1,529）、msync 34,361 ns/page（11,708）、100k
+  scale create 75,023 ns/file（3,610）。**メモリは単一 owner になるが速度で
+  棄却**。per-folio 同期 direct I/O ではなく、page-aligned mmap extent の
+  一括 direct I/O か、backing page の直接 fault mapping が必要。
+- **VFS page cache を唯一の memory storage**: `backend=direct` は mmap に
+  VFS folio cache だけ、non-mmap は cache なしを実現した。non-mmap と mmap
+  を分けると、non-mmap は O_DIRECT の RMW が律速、mmap は folio ごとの
+  O_DIRECT が律速で、どちらも page cache の async writeback / readahead を
+  失うコストが支配的。`mem` は backend pages + VFS folio cache の 2 層
+  （135.8 MB）のままで、VFS page cache 自体を memory storage にする案は
+  未実装。
+- **backing page を直接利用 / mmap 限定 page-aligned 配置**: dense offset は
+  8-byte 単位で page と一致しない。small-file を 4 KiB に揃えると backing の
+  物理配置が 64×に膨らむため全体には適用しない。mmap された file だけを
+  page-aligned に再配置し backing page を直接 fault する案は、read-only の
+  copy と folio cache を消せるが、page_mkwrite/dirty、rewrite/truncate/COW の
+  unmap、参照寿命の検証が未実装。次の実装候補。
+- したがって現時点の既定は「VFS folio cache + backing page cache」の
+  二重保持ではあるが、`cache=evict` の事後 flush は削除し、二重保持を
+  最初から持たない direct 経路のコストを実測して棄却理由を分離した。
+
+### 16.2 実 workload における mmap の寄与
+
+run `50650710083` の workload 内で `rustfs_stats_enable=1`、rustfs mount の
+`read_folio` / `writepages` を計測（2 reps 中央値、毎 run fresh mount）:
+
+| workload | read_folios | read_bytes | wp_folios | wp_bytes |
+|---|---:|---:|---:|---:|
+| npm | 0 | 0 | 0 | 0 |
+| pnpm | 0 | 0 | 0 | 0 |
+| cargo (ripgrep clone/build/test) | 157,508 | 645,152,768 | 23,763 | 97,288,472 |
+
+- **npm/pnpm は mmap をまったく使わない**。pnpm の速度・メモリは non-mmap
+  path と fsync で決まる。**cargo は 645 MB を mmap read、97 MB を mmap
+  writeback** しており、cargo のメモリ差（RustFS peak 1.285 GB vs tmpfs
+  0.911 GB）と二重 cache は主に cargo で効く。評価は non-mmap（npm/pnpm）と
+  mmap（cargo、mmap suite）を分ける必要がある。
+
+### 16.3 shard 数と管理機構（CPU 専有は保留、単純 inode 分散を採用候補）
+
+run `50650710083`（2 reps、T16 par、mean ns / ns_per_page）:
+
+| cfg | diff_inode_write T16 | same_file_write T16 | diff_inode_read T16 | msync | mmap peak | disk write (8 MiB) |
+|---|---:|---:|---:|---:|---:|---:|
+| single | 10,313 | 27,718 | 3,308 | 11,708 | 137.3 MB | 12.3 MB |
+| multi2 | 5,676 | 32,515 | 3,979 | 11,035 | 137.6 MB | 11.4 MB |
+| multi4 | 4,158 | 15,402 | 3,462 | 10,026 | 137.5 MB | 11.4 MB |
+| multi8 | 3,770 | 19,088 | 3,282 | 11,421 | 137.7 MB | 11.3 MB |
+| multi16 | 3,359 | 26,031 | 3,485 | 8,943 | 137.7 MB | 11.1 MB |
+| mem | 4,311 | 10,559 | 3,679 | 1,115 | 135.8 MB | 6 KiB |
+| block (loop) | 3,647 | 64,446 | 3,731 | 14,855 | 154.0 MB | 11.1 MB |
+| ext4 | 3,051 | 23,793 | 3,296 | 29,213 | 144.2 MB | 17.2 MB |
+| tmpfs | 4,340 | 36,483 | 3,949 | 11.6 | 73.1 MB | 8 KiB |
+
+- **multi4 が最小実用点**: diff_inode_write は single の 2.5×改善、
+  multi2 からさらに 1.36×、multi8/16 は追加 10/24% に留まる。msync・memory・
+  disk write は multi2/4/8 でほぼ同等（shard を増やしても fsync/ディスクの
+  ペナルティはない。前回の multi4 msync 悪化は whole-image fsync の
+  複数 file 呼び出しで、§16.5 の range fsync 後に解消）。管理機構は既存の
+  stripe `(doff >> 16) % shards` だけで、新規 lock/allocator は不要。
+  CPU 専有方式は前回の対照（cpu4 4.14 vs multi16 4.17 µs）で追加効果が
+  実証されず既定 suite から外した（コードは比較用に残す）。
+- **loop block 注意**: block は host file 上の loop device で、物理 block
+  device の性能ではない。same_file_write 64 µs は loop 経路の直列化。
+- **ファイル数**: 100k files で multi4 の create 4.36 µs・read 871 ns・
+  write 1.11 µs 対 single 3.61/816/1.06 µs。read/write は同等、create は
+  shard file 分 +20%。100→100k で backend 固有の劣化なし。direct は
+  create 75 µs / read 73 µs で不適。
+
+### 16.4 metadata layout 比較（実 CI 名前長分布、adaptive 実装前）
+
+run `50650294287` の `ns_layouts`（200k entries、実 workload 名前長分布、
+リポジトリの小 dir 32 entries モデル、table は buddy 高水位 2×cap、arm64
+Cobalt 100 PMU。L1D/instructions のみ取得可、L2/LLC は unsupported）:
+
+| workload | layout | table+name bytes | lookup ns | probes | L1D loads | L1D miss % |
+|---|---|---:|---:|---:|---:|---:|
+| npm | arena (Child12+arena) | 12.01 MB | 137.2 | 1.45 | 117.6 | 7.80 |
+| npm | fixed16 (<=10 inline) | 14.46 MB | **128.3** | 1.45 | 119.9 | 6.61 |
+| npm | packed (4B slot→record) | **6.81 MB** | 135.0 | 1.45 | 123.2 | 7.57 |
+| npm | split (4B slot→short16/longpack) | 7.03 MB | 137.4 | 1.45 | 133.1 | 7.11 |
+| pnpm | arena | 12.01 MB | 136.1 | 1.45 | 117.5 | 7.82 |
+| pnpm | fixed16 | 14.51 MB | **117.8** | 1.45 | 119.7 | 6.67 |
+| pnpm | packed | **6.81 MB** | 129.3 | 1.45 | 122.7 | 7.59 |
+| pnpm | split | 7.03 MB | 138.7 | 1.45 | 133.0 | 7.13 |
+| cargo | arena | 13.96 MB | 163.9 | 1.44 | 136.6 | 7.01 |
+| cargo | fixed16 | 16.96 MB | 159.7 | 1.44 | 140.5 | 6.49 |
+| cargo | packed | **8.76 MB** | 160.5 | 1.44 | 140.9 | 6.90 |
+| cargo | split | 8.88 MB | **157.8** | 1.44 | 150.0 | 6.58 |
+
+- **packed record は固定 inline の約半分のメモリ**（npm/pnpm 6.8 vs 14.5 MB、
+  cargo 8.8 vs 17.0 MB）。lookup は固定 inline より npm +5%、pnpm +9%、
+  cargo 同等で、table が 4 B slot になり参照する record が 1 回増えるため
+  L1D loads/misses はやや増える。固定 inline は短名 workload で最速・L1 miss
+  最小、arena は固定 inline よりメモリが少ないが cargo では固定 inline と
+  同程度まで近づく。split は packed に対する利得がなく（cargo のみ -1.7%）、
+  branch と pool 選択で複雑なので不採用候補。
+- **結論**: 次に実装検討するのは「4 B slot + packed record」または
+  「短名は inline / 長名は packed」の adaptive ではなく、まず packed record
+  単体を Pareto 最適候補として実装・検証するのが妥当。fixed inline は
+  速度優先、packed はメモリ優先の 2 点。arena は両軸で固定 inline/packed に
+  劣後する。VFS 固有の ino/kind 情報は engine のままにし、VFS inode へは
+  持ち込まない方針を維持。
+
+### 16.5 pnpm 3× の原因特定と fsync range 修正
+
+同一 runner の before 結果（§15.4）: old `f24fded` 0.445 s / new `d268bf8`
+0.465 s / ext4 0.145 s。CPU 時間は old/new/ext4 とも user ~0.06、
+sys ~0.23–0.28 でほぼ同一、wall だけが 3×であり、sleep/blocking が原因。
+strace では syscall 回数・時間がほぼ一致し、唯一 `fsync` が rustfs
+10.1 ms vs ext4 0.8 ms（slow host, strace で書込みが分散された状態）だった。
+
+- **原因**: `rustfs_fsync` は対象 file ではなく **mount の backing image
+  全体**に `vfs_fsync` を呼んでいた。pnpm install は最後に 1 回 fsync を
+  呼ぶが、rustfs ではその時点で全 file 分の dirty backing pages 7.7 MB を
+  一括 flush する。host の writeback/fsync が遅い runner ではここで
+  ~300 ms 待つ（strace で書込みが paced だと dirty が先に flush され 10 ms、
+  非 strace の burst 書込みでは一括 7.7 MB flush になる）。ext4 は対象
+  file のみを flush するため影響が小さい。`mem` は fsync が不要で
+  pnpm 0.10 s（fast host）と速い。これは「host 差」ではなく、
+  **fsync の scope が backing image 全体である実装由来の増幅**。
+- **修正**: `rustfs_file_fsync_range` が対象 file の extent map から
+  backing data 範囲 [min,max) を返し、C の `rustfs_be_fsync_range` がその
+  範囲だけを `vfs_fsync_range` する（multi shard は各 shard の該当範囲、
+  clone は priv 範囲、LRU は従来全体）。extent のない file は no-op。
+  vfs-probe x86_64 成功。
+- **修正後 same-runner A/B**（run `50650710083`, 10 reps 中央値、成功 10/10）:
+
+| cfg | elapsed s | user s | sys s |
+|---|---:|---:|---:|
+| old (`f24fded`, whole-image fsync) | 0.14 | 0.075 | 0.27 |
+| new (`df6884c`, range fsync) | **0.12** | 0.075 | 0.27 |
+| multi4 (range fsync) | **0.12** | 0.07 | 0.23 |
+| ext4 | 0.15 | 0.08 | 0.30 |
+| tmpfs | 0.11 | 0.07 | 0.20 |
+| mem | **0.10** | 0.07 | 0.175 |
+
+  multi4 は修正前の fast-host 0.31 s から 0.12 s に改善し、fsync が
+  shard 数だけ呼ばれていたコストも消えた。slow host の 0.45 s は修正前
+  コードでの現象であり、原因は whole-image fsync の 7.7 MB flush。
+  高速 host では old/new 差が 0.02 s でも、slow host では 7.7 MB flush が
+  そのまま +0.3 s になる構造だった。counters は locks 32,549–32,551、
+  extents 9,288、backing 4,901、copy bytes 77.6 MB で全 cfg 同一。
+
+### 16.6 残る限界
+
+- direct backend は単一 owner を実現したが同期 direct I/O の latency で
+  不採用。mmap 限定 page-aligned + direct batching、または backing page の
+  直接 fault mapping の実装・検証が次の候補。`mem` の VFS page cache 単一
+  owner 化は未実装。
+- packed record はモデル比較のみで engine 未実装。directory ごとの
+  adaptive より先に packed 単体の実装・検証を優先する。
+- loop block は物理 block device ではない。fsync 修正後も slow host での
+  再測定は未実施（原因と修正の same-runner fast-host/multi4 差分で確認）。
+- arm64 の L1D は layout model で取得したが L2/LLC/dTLB は runner unsupported。
+  分布は npm/pnpm/cargo の代表 workload で、全 CI repository ではない。
