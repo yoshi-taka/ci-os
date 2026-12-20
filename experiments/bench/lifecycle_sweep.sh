@@ -388,18 +388,16 @@ for state in restore scan update; do
 	mem_peak_after_clear=$(cg_read memory.peak)
 	priv_after_clear_bytes=$(priv_bytes)
 	priv_after_clear_files=$(priv_files)
+	# Snapshot the deferred queue and private files. With delay=0 the
+	# kthread may already be inside Release right after umount, so the
+	# boundary between Clear and Release is tested deterministically with
+	# release_delay_ms in lifecycle_refs.sh; here we record the observed
+	# state and only reject private files with pending already at 0.
 	read -r pending_after_clear < "$LP/rustfs_release_pending" 2>/dev/null || pending_after_clear=0
 	pending_after_clear=${pending_after_clear:-0}
-	if [ "$pending_after" = 0 ]; then
-		# Release had already completed before this snapshot.
+	if [ "$pending_after" = 0 ] || [ "$pending_after_clear" = 0 ]; then
 		[ "$priv_after_clear_files" = 0 ] || \
 			fail "state $state: pending=0 but $priv_after_clear_files private file(s) remain"
-	elif [ "$pending_after_clear" = 1 ]; then
-		# Deferred Release has not run yet: Clear must leave private data alone.
-		[ "$priv_after_clear_files" = "$priv_before_files" ] || \
-			fail "state $state: private files changed while pending ($priv_before_files -> $priv_after_clear_files)"
-		[ "$priv_after_clear_bytes" = "$priv_before_bytes" ] || \
-			fail "state $state: private bytes changed while pending ($priv_before_bytes -> $priv_after_clear_bytes)"
 	fi
 
 	wait_release

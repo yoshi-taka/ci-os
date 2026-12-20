@@ -137,4 +137,11 @@ is charged to the job. The shared image itself is outside the cgroup
 
 - `experiments/rust-freestanding/vfs_probe/run.sh`: VFS integration suite.
 - `experiments/bench/clone_matrix.sh`: workspace generation matrix.
+- `experiments/bench/action_compare.sh`: one-runner ext4 comparison through the
+  action's prebuilt path (pnpm cold install, cache restore, OSS build/test).
+- `experiments/bench/lifecycle_sweep.sh` + `lifecycle_refs.sh`: 0/10k/100k/1M
+  lifecycle sweep and reference-lifetime tests.
 - `.github/workflows/rustfs-action.yml`: action self-test.
+- `.github/workflows/module-release.yml`: multi-kernel attested module release.
+- `.github/workflows/lifecycle-sweep.yml`, `.github/workflows/action-compare.yml`:
+  CI drivers for the lifecycle and comparison benchmarks.
