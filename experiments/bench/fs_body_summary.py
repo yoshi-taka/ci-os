@@ -1091,7 +1091,9 @@ def summarize_engine_layouts(root, out):
     """Real Core Engine layout benchmark output (ns_engine), x86 and arm64."""
     dirs = [
         ("x86_64", os.path.join(root, "engine")),
+        ("x86_64-old", os.path.join(root, "engine-old")),
         ("arm64", os.path.join(root, "arm64-pmu", "engine-layouts")),
+        ("arm64-old", os.path.join(root, "arm64-pmu", "engine-layouts-old")),
     ]
     rows = []
     pmu_fields = [
@@ -1170,7 +1172,7 @@ def summarize_engine_layouts(root, out):
                 "probes_per_op": round(
                     float(info.get("probes", 0) or 0) / ops, 3),
             }
-            if runner == "arm64":
+            if runner.startswith("arm64"):
                 pf = os.path.join(d, f"perf-{stem}.csv")
                 if os.path.exists(pf):
                     vals = read_perf(pf)

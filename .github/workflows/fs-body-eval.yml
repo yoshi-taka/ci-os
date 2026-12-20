@@ -727,7 +727,7 @@ jobs:
         run: |
           mkdir -p arm64-pmu/engine
           BIN=experiments/rust-fs/target/release/examples/ns_pmu
-          EVENTS="cycles,instructions,cache-references,cache-misses,L1-dcache-loads,L1-dcache-load-misses,L1-icache-load-misses,LLC-loads,LLC-load-misses,dTLB-loads,dTLB-load-misses,branch-instructions,branch-misses"
+          EVENTS="cycles,instructions,L1-dcache-loads,L1-dcache-load-misses"
           for n in 10000 100000 1000000; do
             dirs=$(( n / 100 ))
             [ "$dirs" -gt 128 ] && dirs=128
@@ -776,7 +776,7 @@ jobs:
             -p kfs-engine-kernel --example ns_engine
           mkdir -p arm64-pmu/engine-layouts
           BIN=experiments/rust-fs/target/release/examples/ns_engine
-          EVENTS="cycles,instructions,cache-references,cache-misses,L1-dcache-loads,L1-dcache-load-misses,L1-icache-load-misses,LLC-loads,LLC-load-misses,dTLB-loads,dTLB-load-misses,branch-instructions,branch-misses"
+          EVENTS="cycles,instructions,L1-dcache-loads,L1-dcache-load-misses"
           for wk in npm pnpm cargo; do
             for lay in fixed16 packed; do
               for mode in build lookup readdir rename unlink churn; do
@@ -800,7 +800,7 @@ jobs:
             --target-dir "$RUNNER_TEMP/kfs-old-target"
           mkdir -p arm64-pmu/engine-layouts-old
           BIN="$RUNNER_TEMP/kfs-old-target/release/examples/ns_engine"
-          EVENTS="cycles,instructions,cache-references,cache-misses,L1-dcache-loads,L1-dcache-load-misses,L1-icache-load-misses,LLC-loads,LLC-load-misses,dTLB-loads,dTLB-load-misses,branch-instructions,branch-misses"
+          EVENTS="cycles,instructions,L1-dcache-loads,L1-dcache-load-misses"
           for wk in npm pnpm cargo; do
             for lay in fixed16 packed; do
               for mode in build lookup readdir rename unlink churn; do
