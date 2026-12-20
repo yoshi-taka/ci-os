@@ -1,11 +1,13 @@
-//! Lazy backing file over a range-capable HTTP source.
+//! Lazy backing file over an Azure Blob signed URL (GitHub cache service).
 //!
-//! Serves one read-only file via FUSE. Reads are satisfied from a local sparse
-//! cache; missing chunks are fetched with an HTTP Range request, verified
-//! against a SHA-256 manifest, and only then served. A fetch failure is an
-//! error to the reader (never zeros or a short read).
+//! Serves one read-only file via FUSE from a local sparse cache. The remote
+//! blob is a concatenation of independent zstd frames; the index gives each
+//! chunk's compressed offset/length and SHA-256. A missing chunk is fetched
+//! with one HTTP Range request over a persistent connection, decompressed on
+//! its own, verified, and only then served. Failures become EIO, never zeros.
 //!
-//! Usage: lazyfs <mnt> <url> <manifest> <cache> <stats>
+//! Usage: lazyfs <mnt> <url> <index> <cache> <stats>
+//! Env: LAZY_PREFETCH (bounded chunks after a miss)
 
 use fuser::{
     FileAttr, FileType, Filesystem, MountOption, ReplyAttr, ReplyData, ReplyDirectory, ReplyEmpty,
@@ -16,7 +18,6 @@ use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::FileExt;
-use std::process::Command;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -24,20 +25,27 @@ const TTL: Duration = Duration::from_secs(1);
 const ROOT: u64 = 1;
 const FILE: u64 = 2;
 
+struct Chunk {
+    u_len: u64,
+    c_off: u64,
+    c_len: u64,
+    hash: String,
+}
+
 struct State {
     size: u64,
     chunk: u64,
-    hashes: Vec<String>,
+    chunks: Vec<Chunk>,
     present: Vec<bool>,
     failed: Vec<bool>,
     cache: File,
     present_file: File,
     stats: File,
+    agent: ureq::Agent,
     url: String,
     prefetch: usize,
-    fetched_bytes: u64,
-    fetched_chunks: u64,
-    requests: u64,
+    fetched_u: u64,
+    fetched_c: u64,
 }
 
 struct LazyFs {
@@ -70,33 +78,34 @@ fn hex(b: &[u8]) -> String {
 }
 
 impl State {
-    fn load(mnt: &str, url: &str, manifest: &str, cache: &str, stats: &str) -> std::io::Result<Self> {
+    fn load(url: &str, index: &str, cache: &str, stats: &str) -> std::io::Result<Self> {
         let mut size: u64 = 0;
-        let mut chunk: u64 = 1 << 20;
-        let mut hashes = Vec::new();
-        for line in BufReader::new(File::open(manifest)?).lines() {
+        let mut chunk: u64 = 0;
+        let mut count: usize = 0;
+        let mut chunks = Vec::new();
+        for line in BufReader::new(File::open(index)?).lines() {
             let line = line?;
-            let mut it = line.split_whitespace();
-            match it.next() {
-                Some("size") => size = it.next().unwrap_or("0").parse().unwrap_or(0),
-                Some("chunk") => chunk = it.next().unwrap_or("0").parse().unwrap_or(0),
-                Some(h) if !h.starts_with('#') => hashes.push(h.to_string()),
+            let f: Vec<&str> = line.split_whitespace().collect();
+            match f.first() {
+                Some(&"size") => size = f.get(1).unwrap_or(&"0").parse().unwrap_or(0),
+                Some(&"chunk") => chunk = f.get(1).unwrap_or(&"0").parse().unwrap_or(0),
+                Some(&"count") => count = f.get(1).unwrap_or(&"0").parse().unwrap_or(0),
+                Some(_) if f.len() == 4 => chunks.push(Chunk {
+                    u_len: f[0].parse().unwrap_or(0),
+                    c_off: f[1].parse().unwrap_or(0),
+                    c_len: f[2].parse().unwrap_or(0),
+                    hash: f[3].to_string(),
+                }),
                 _ => {}
             }
         }
-        if chunk == 0 || size == 0 {
+        if chunk == 0 || size == 0 || chunks.len() != count {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
-                "bad manifest",
+                format!("bad index: {} chunks, count {count}", chunks.len()),
             ));
         }
-        let n = size.div_ceil(chunk) as usize;
-        if hashes.len() != n {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("manifest has {} hashes for {} chunks", hashes.len(), n),
-            ));
-        }
+        let n = chunks.len();
         let cache_file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -121,95 +130,100 @@ impl State {
         for (i, b) in pb.iter().enumerate() {
             present[i] = *b == b'1';
         }
-        let stats_file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(stats)?;
-        let _ = mnt;
+        let stats_file = OpenOptions::new().create(true).append(true).open(stats)?;
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(10))
+            .timeout_read(Duration::from_secs(60))
+            .build();
         Ok(Self {
             size,
             chunk,
-            hashes,
+            chunks,
             present,
             failed: vec![false; n],
             cache: cache_file,
             present_file: pfile,
             stats: stats_file,
+            agent,
             url: url.to_string(),
             prefetch: std::env::var("LAZY_PREFETCH")
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(0),
-            fetched_bytes: 0,
-            fetched_chunks: 0,
-            requests: 0,
+            fetched_u: 0,
+            fetched_c: 0,
         })
     }
 
     fn fetch(&mut self, c: usize) -> Result<(), ()> {
-        let off = c as u64 * self.chunk;
-        let len = (self.size - off).min(self.chunk);
+        let (u_len, c_off, c_len, hash) = {
+            let ch = &self.chunks[c];
+            (ch.u_len, ch.c_off, ch.c_len, ch.hash.clone())
+        };
         let t0 = Instant::now();
-        eprintln!("lazyfs: fetch chunk={c} off={off} len={len}");
-        let tmp = format!("/tmp/lazyfs-chunk-{}", std::process::id());
-        let range = format!("{}-{}", off, off + len - 1);
-        let status = Command::new("curl")
-            .args([
-                "-fsSL",
-                "--max-time",
-                "120",
-                "-r",
-                range.as_str(),
-                "-o",
-                tmp.as_str(),
-                self.url.as_str(),
-            ])
-            .status();
-        let ms = t0.elapsed().as_millis();
-        self.fetched_chunks += 1;
-        let ok = status.map(|s| s.success()).unwrap_or(false);
-        if !ok {
-            self.failed[c] = true;
-            let _ = writeln!(self.stats, "fetch-fail {c} {ms}");
+        let range = format!("bytes={}-{}", c_off, c_off + c_len - 1);
+        let resp = self.agent.get(&self.url).set("Range", &range).call();
+        let mut comp = Vec::new();
+        match resp {
+            Ok(r) => {
+                if r.status() != 206 && c_off != 0 {
+                    self.fail(c, "status", t0);
+                    return Err(());
+                }
+                if r.into_reader().take(c_len + 1).read_to_end(&mut comp).is_err()
+                    || comp.len() as u64 != c_len
+                {
+                    self.fail(c, "short", t0);
+                    return Err(());
+                }
+            }
+            Err(_) => {
+                self.fail(c, "http", t0);
+                return Err(());
+            }
+        }
+        let mut dec = match ruzstd::StreamingDecoder::new(comp.as_slice()) {
+            Ok(d) => d,
+            Err(_) => {
+                self.fail(c, "zstd", t0);
+                return Err(());
+            }
+        };
+        let mut data = Vec::with_capacity(u_len as usize);
+        if dec.read_to_end(&mut data).is_err() || data.len() as u64 != u_len {
+            self.fail(c, "decode", t0);
             return Err(());
         }
-        let mut data = Vec::new();
-        if File::open(&tmp)
-            .and_then(|mut f| f.read_to_end(&mut data))
-            .is_err()
-            || data.len() as u64 != len
-        {
-            self.failed[c] = true;
-            let _ = writeln!(self.stats, "fetch-short {c} {ms}");
-            return Err(());
-        }
-        let _ = std::fs::remove_file(&tmp);
         let d = Sha256::digest(&data);
-        let digest = hex(d.as_slice());
-        if digest != self.hashes[c] {
-            self.failed[c] = true;
-            let _ = writeln!(self.stats, "fetch-bad-hash {c} {ms}");
+        if hex(d.as_slice()) != hash {
+            self.fail(c, "hash", t0);
             return Err(());
         }
-        if self.cache.write_all_at(&data, off).is_err() {
-            self.failed[c] = true;
+        if self.cache.write_all_at(&data, c as u64 * self.chunk).is_err() {
+            self.fail(c, "cache", t0);
             return Err(());
         }
         self.present[c] = true;
-        self.fetched_bytes += len;
+        self.fetched_u += u_len;
+        self.fetched_c += c_len;
         let _ = self.present_file.write_all_at(b"1", c as u64);
         let _ = writeln!(
             self.stats,
-            "fetch {c} {} {} {}",
-            len,
-            ms,
-            self.fetched_bytes
+            "fetch {c} {u_len} {c_len} {} {} {}",
+            t0.elapsed().as_millis(),
+            self.fetched_u,
+            self.fetched_c
         );
         Ok(())
     }
 
+    fn fail(&mut self, c: usize, why: &str, t0: Instant) {
+        self.failed[c] = true;
+        let _ = writeln!(self.stats, "fetch-fail {c} {why} {}", t0.elapsed().as_millis());
+    }
+
     fn ensure(&mut self, c: usize) -> Result<(), ()> {
-        if c >= self.present.len() {
+        if c >= self.chunks.len() {
             return Err(());
         }
         if self.present[c] {
@@ -218,11 +232,12 @@ impl State {
         if self.failed[c] {
             return Err(());
         }
-        self.requests += 1;
+        // The state mutex serializes callers: a concurrent request for the
+        // same chunk waits here and then sees present/failed.
         self.fetch(c)?;
         for k in 1..=self.prefetch {
             let p = c + k;
-            if p < self.present.len() && !self.present[p] && !self.failed[p] {
+            if p < self.chunks.len() && !self.present[p] && !self.failed[p] {
                 let _ = self.fetch(p);
             }
         }
@@ -232,7 +247,6 @@ impl State {
 
 impl Filesystem for LazyFs {
     fn lookup(&mut self, _req: &Request, parent: u64, name: &OsStr, reply: ReplyEntry) {
-        eprintln!("lazyfs: lookup parent={parent} name={name:?}");
         if parent == ROOT && name == OsStr::new("backing") {
             let st = self.st.lock().unwrap();
             reply.entry(&TTL, &attr(FILE, FileType::RegularFile, st.size), 0);
@@ -251,7 +265,6 @@ impl Filesystem for LazyFs {
     }
 
     fn open(&mut self, _req: &Request, ino: u64, flags: i32, reply: ReplyOpen) {
-        eprintln!("lazyfs: open ino={ino} flags={flags:#x}");
         if ino != FILE {
             reply.error(libc::ENOENT);
         } else if flags & (libc::O_WRONLY | libc::O_RDWR) != 0 {
@@ -296,8 +309,6 @@ impl Filesystem for LazyFs {
             reply.error(libc::EIO);
             return;
         }
-        eprintln!("lazyfs: read off={off} len={len}");
-
         reply.data(&buf);
     }
 
@@ -327,9 +338,7 @@ impl Filesystem for LazyFs {
     }
 
     fn statfs(&mut self, _req: &Request, _ino: u64, reply: ReplyStatfs) {
-        let st = self.st.lock().unwrap();
         reply.statfs(0, 0, 0, 0, 0, 4096, 255, 4096);
-        let _ = st.size;
     }
 
     fn access(&mut self, _req: &Request, ino: u64, mask: i32, reply: ReplyEmpty) {
@@ -344,20 +353,17 @@ impl Filesystem for LazyFs {
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     if a.len() != 6 {
-        eprintln!("usage: lazyfs <mnt> <url> <manifest> <cache> <stats>");
+        eprintln!("usage: lazyfs <mnt> <url> <index> <cache> <stats>");
         std::process::exit(2);
     }
-    let st = State::load(&a[1], &a[2], &a[3], &a[4], &a[5]).unwrap_or_else(|e| {
+    let st = State::load(&a[2], &a[3], &a[4], &a[5]).unwrap_or_else(|e| {
         eprintln!("lazyfs: {e}");
         std::process::exit(1);
     });
-    let size = st.size;
     let fs = LazyFs { st: Mutex::new(st) };
     let opts = [
         MountOption::FSName("lazyfs".into()),
         MountOption::DefaultPermissions,
     ];
-    let _ = size;
-    eprintln!("lazyfs: mounting {} url {}", a[1], a[2]);
     fuser::mount2(fs, std::path::Path::new(&a[1]), &opts).expect("lazyfs mount failed");
 }

@@ -14,6 +14,9 @@ on:
       prefetch:
         description: "bounded prefetch chunks after a miss"
         default: "0"
+      chunk_bytes:
+        description: "lazy chunk size (64K..16M)"
+        default: "1048576"
 
 permissions:
   contents: read
@@ -46,12 +49,28 @@ jobs:
             LAZYFS="$PWD/experiments/rust-fs/target/release/lazyfs" \
             bash experiments/bench/lazy_restore.sh full lazy-full
           sudo chown -R "$(id -u):$(id -g)" lazy-full
+          sudo chown -R "$(id -u):$(id -g)" /tmp/lazy-restore
+      - name: frame payload and store it in the cache service
+        run: |
+          set -euo pipefail
+          CHUNK="${{ github.event.inputs.chunk_bytes || '1048576' }}"
+          python3 experiments/bench/make_framed_payload.py \
+            /tmp/lazy-restore/payload.img /tmp/lazy-restore/blob.zst \
+            /tmp/lazy-restore/index.txt "$CHUNK"
+          echo "chunk_bytes=$CHUNK" > /tmp/lazy-restore/framed.csv
+          echo "blob_bytes=$(stat -c %s /tmp/lazy-restore/blob.zst)" >> /tmp/lazy-restore/framed.csv
+          bun experiments/bench/cache_blob.js put "lazy-${{ github.run_id }}"
+          bun experiments/bench/cache_blob.js url "lazy-${{ github.run_id }}" \
+            /tmp/lazy-restore/url.txt
       - name: lazy restore
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" \
             N_FILES="${{ github.event.inputs.n_files || '10000' }}" \
             PATTERN="${{ github.event.inputs.pattern || 'seq' }}" \
             PREFETCH="${{ github.event.inputs.prefetch || '0' }}" \
+            CHUNK_BYTES="${{ github.event.inputs.chunk_bytes || '1048576' }}" \
+            LAZY_URL_FILE=/tmp/lazy-restore/url.txt \
+            INDEX_FILE=/tmp/lazy-restore/index.txt \
             RUSTFS_KO="$PWD/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" \
             LAZYFS="$PWD/experiments/rust-fs/target/release/lazyfs" \
             bash experiments/bench/lazy_restore.sh lazy lazy-lazy
@@ -63,7 +82,11 @@ jobs:
             cat "$d/meta.csv" "$d/workload.csv" 2>/dev/null
           done
           echo "== fetch latency (first 10, ms)"
-          awk '{print $4}' lazy-lazy/stats.txt 2>/dev/null | head -10
+          awk '{print $5}' lazy-lazy/stats.txt 2>/dev/null | head -10
+          echo "== framed payload"
+          cat /tmp/lazy-restore/framed.csv 2>/dev/null
+          echo "== fetch totals"
+          awk '{u += $3; c += $4} END {print "uncompressed", u, "transferred", c, "amplification", (u ? c / u : 0)}' lazy-lazy/stats.txt 2>/dev/null
       - name: kernel log
         if: always()
         run: sudo sh -c 'dmesg > lazy-dmesg.txt' || true
@@ -75,3 +98,5 @@ jobs:
             lazy-full/
             lazy-lazy/
             lazy-dmesg.txt
+            /tmp/lazy-restore/index.txt
+            /tmp/lazy-restore/framed.csv

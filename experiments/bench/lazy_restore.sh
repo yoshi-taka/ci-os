@@ -135,23 +135,21 @@ full)
 	;;
 lazy)
 	command -v "$LAZYFS" > /dev/null || { echo "lazyfs binary missing" >&2; exit 2; }
-	python3 - "$PAY" "$OUT/manifest.txt" <<'PY' || exit 1
-import hashlib, sys
-path, out = sys.argv[1:3]
-size = __import__("os").path.getsize(path)
-chunk = 1 << 20
-with open(path, "rb") as f, open(out, "w") as o:
-    o.write(f"size {size}\nchunk {chunk}\n")
-    while True:
-        b = f.read(chunk)
-        if not b:
-            break
-        o.write(hashlib.sha256(b).hexdigest() + "\n")
-PY
-	bun "$HERE/range_server.js" "$PAY" "$PORT" "$OUT/served.log" &
-	SRV=$!
+	CHUNK=${CHUNK_BYTES:-1048576}
+	if [ -n "${LAZY_URL_FILE:-}" ]; then
+		URL=$(cat "$LAZY_URL_FILE")
+		INDEX=${INDEX_FILE:?INDEX_FILE required with LAZY_URL_FILE}
+		SRV=
+	else
+		python3 "$HERE/make_framed_payload.py" "$PAY" "$WORK/blob.zst" \
+			"$WORK/index.txt" "$CHUNK" || exit 1
+		bun "$HERE/range_server.js" "$WORK/blob.zst" "$PORT" "$OUT/served.log" &
+		SRV=$!
+		URL="http://127.0.0.1:$PORT/backing"
+		INDEX=$WORK/index.txt
+	fi
 	LAZY_PREFETCH="$PREFETCH" "$LAZYFS" "$LAZY" \
-		"http://127.0.0.1:$PORT/backing" "$OUT/manifest.txt" \
+		"$URL" "$INDEX" \
 		"$WORK/chunk-cache.img" "$OUT/stats.txt" &
 	LPID=$!
 	for _ in $(seq 1 50); do
@@ -167,9 +165,11 @@ PY
 	umount "$MNT" || exit 1
 	rmmod rustfs_probe || exit 1
 	fusermount3 -u "$LAZY" 2> /dev/null || umount "$LAZY" 2> /dev/null || kill "$LPID" 2> /dev/null
-	kill "$SRV" 2> /dev/null
-	wait "$SRV" 2> /dev/null
-	served=$(read_served "$OUT/served.log")
+	if [ -n "$SRV" ]; then
+		kill "$SRV" 2> /dev/null
+		wait "$SRV" 2> /dev/null
+	fi
+	served=$(awk '{ s += $3 } END { print s + 0 }' "$OUT/stats.txt" 2> /dev/null)
 	echo "served_bytes,$served" >> "$OUT/meta.csv"
 	echo "fetch_chunks,$(wc -l < "$OUT/stats.txt" 2> /dev/null || echo 0)" >> "$OUT/meta.csv"
 	;;
