@@ -83,7 +83,29 @@ chunk がどの file に必要かを逆引きできる。chunk の並びは back
   まず採用候補とし、CAS は cross-job の再利用が支配的だと再測定できた場合に
   再検討する。「両方」は今は採らない。
 
-## 4. 残っている測定
+## 4. FUSE backing の試作結果（2026-12-20）
+
+`experiments/rust-fs/crates/lazyfs` は 1 ファイルの read-only backing を FUSE で
+提供する。1 MiB chunk、SHA-256 manifest、ローカル chunk cache、HTTP Range は
+curl で取得する（HTTPS の Azure Blob も同じ経路）。欠けた chunk は取得・検証が
+終わるまで read を返さず、失敗は EIO になる。
+
+10k files、payload 41.1 MiB、先頭 10% のファイルを読む workload:
+
+| mode | 転送 | request | fetch 合計 | workload | 検証 |
+|---|---|---|---|---|---|
+| full | payload は既にローカル | - | - | 24 ms | 1000 files 一致 |
+| lazy | 14.0 MiB（34%） | 14 | 79 ms | 139 ms | 1000 files 一致 |
+
+転送は 66% 減った。lazy は FUSE の 1 request ずつ処理と curl 起動のため
+workload は遅い（139 ms vs 24 ms）が、ネットワークが遠い実 cache では
+転送削減が効く。prefetch 0、単一 FUSE thread の結果。
+
+この run の range server はローカル HTTP で、Azure Blob の SAS URL はまだ
+配線していない。`signed_download_url` は同じ Range を受けるので、URL を
+渡す部分だけが残る。
+
+## 5. 残っている測定
 
 - FUSE backing の試作で、転送量・request 数・初回アクセス遅延・CI 時間・
   メモリを full restore と比較する。
