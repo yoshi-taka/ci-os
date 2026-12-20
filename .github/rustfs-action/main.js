@@ -49,6 +49,7 @@ function state(s) {
 const mountPoint = input("mount-point");
 const fallback = input("fallback", "true") === "true";
 const memBlocks = input("mem-blocks", "0");
+const reuseBacking = input("reuse-backing", "false") === "true";
 const checkpoint = input("checkpoint");
 const source =
   input("source") || path.join(runnerTemp, "rustfs", "backing.img");
@@ -94,6 +95,18 @@ if (checkpoint && !fs.existsSync(checkpoint)) {
 fs.mkdirSync(path.dirname(source), { recursive: true });
 if (!fs.existsSync(source)) {
   run("truncate", ["-s", "4G", source]);
+} else if (
+  fs.statSync(source).size > 0 &&
+  !checkpoint &&
+  !reuseBacking
+) {
+  // Writing into an existing backing without a checkpoint would overwrite
+  // whatever is there. Only an explicit reuse-backing (or an explicit
+  // checkpoint that describes it) may do that.
+  unsupported(
+    `${source} is non-empty; pass reuse-backing: true to append to it`,
+    fallback,
+  );
 }
 
 console.log(`Building rustfs for ${release} (${arch})`);

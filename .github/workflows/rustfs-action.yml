@@ -59,3 +59,30 @@ jobs:
           test "${{ steps.ws.outputs.mounted }}" = false
           test "${{ steps.ws.outputs.fallback }}" = true
           test "$(cat "${{ runner.temp }}/busy/file")" = keep
+
+  backing:
+    name: existing backing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+      - name: prepare a backing with data
+        run: |
+          mkdir -p "${{ runner.temp }}/bk"
+          printf 'precious' > "${{ runner.temp }}/bk/backing.img"
+          sha256sum "${{ runner.temp }}/bk/backing.img" > "${{ runner.temp }}/bk/hash"
+      - name: mount with an existing backing
+        id: ws
+        uses: ./
+        with:
+          mount-point: ${{ runner.temp }}/bk-ws
+          source: ${{ runner.temp }}/bk/backing.img
+      - name: backing is unchanged
+        run: |
+          test "${{ steps.ws.outputs.mounted }}" = false
+          test "${{ steps.ws.outputs.fallback }}" = true
+          sha256sum -c "${{ runner.temp }}/bk/hash"
+          test "$(cat "${{ runner.temp }}/bk/backing.img")" = precious

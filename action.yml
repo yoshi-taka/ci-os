@@ -14,6 +14,10 @@ inputs:
     description: Resident LRU blocks (0 = direct path, required for clones)
     required: false
     default: "0"
+  reuse-backing:
+    description: Explicitly allow appending to an existing non-empty backing file
+    required: false
+    default: "false"
   fallback:
     description: Skip mounting with a warning when the environment is unsupported
     required: false
