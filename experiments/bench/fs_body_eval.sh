@@ -713,12 +713,14 @@ if [ "${1:-}" = "--workload-cell" ]; then
 	workload_cell_exec "$@"
 	exit $?
 fi
+ulimit -n 65536 2>/dev/null || true
 
 if [ -z "$SUITE" ]; then
 	echo "usage: $0 <micro|read|perf|scale|memory|disk|workloads> [outdir]" >&2
 	exit 2
 fi
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
+ulimit -n 65536 2>/dev/null || true
 [ -x "$BENCH" ] || { echo "missing benchmark: $BENCH" >&2; exit 2; }
 OUT="${OUT_ARG:-$HERE/fs-body-${SUITE}-results}"
 mkdir -p "$OUT" || exit 2
