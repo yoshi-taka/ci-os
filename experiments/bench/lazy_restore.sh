@@ -21,6 +21,9 @@ PREFETCH=${PREFETCH:-0}
 LAZYFS=${LAZYFS:-$ROOT/experiments/rust-fs/target/release/lazyfs}
 RUSTFS_KO=${RUSTFS_KO:-$ROOT/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko}
 PORT=${PORT:-18080}
+SRC_DIR=${SRC_DIR:-}
+WORKLOAD=${WORKLOAD:-read}
+CARGO_PROJECT=${CARGO_PROJECT:-}
 
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
 mkdir -p "$OUT" "$WORK"
@@ -37,6 +40,10 @@ now() { date +%s%N; }
 elapsed_ms() { echo $(( ($2 - $1) / 1000000 )); }
 
 prepare_src() {
+	if [ -n "$SRC_DIR" ]; then
+		SRC=$SRC_DIR
+		return 0
+	fi
 	[ -f "$WORK/src.done" ] && return
 	rm -rf "$SRC"
 	mkdir -p "$SRC"
@@ -86,6 +93,20 @@ prepare_payload() {
 }
 
 workload() {
+	if [ "$WORKLOAD" = cargo ]; then
+		local t0 t1
+
+		[ -n "$CARGO_PROJECT" ] || return 1
+		t0=$(now)
+		( cd "$CARGO_PROJECT" && CARGO_HOME="$MNT" CARGO_NET_OFFLINE=true \
+			cargo build --quiet ) || return 1
+		t1=$(now)
+		printf 'files,1\nwall_ms,%s\n' "$(( (t1 - t0) / 1000000 ))" > "$OUT/workload.csv"
+		( cd "$CARGO_PROJECT/target/debug" &&
+		  find . -maxdepth 1 -type f -executable -print0 | sort -z |
+		  xargs -0 -r sha256sum ) > "$OUT/bin.sha" 2> /dev/null
+		return 0
+	fi
 	python3 - "$MNT" "$SRC" "$OUT" <<'PY' || return 1
 import hashlib, os, sys, time
 mnt, src, out = sys.argv[1:4]

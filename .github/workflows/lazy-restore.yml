@@ -17,6 +17,9 @@ on:
       chunk_bytes:
         description: "lazy chunk size (64K..16M)"
         default: "1048576"
+      workload:
+        description: "read the base tree, or build a cargo project with the cache as CARGO_HOME"
+        default: "read"
       concurrency:
         description: "parallel chunk fetches"
         default: "4"
@@ -49,11 +52,20 @@ jobs:
         run: |
           make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
           ( cd experiments/rust-fs && cargo build --release -p lazyfs )
+      - name: prepare cargo cache
+        if: ${{ github.event.inputs.workload == 'cargo' }}
+        run: |
+          git clone -q --depth 1 https://github.com/BurntSushi/ripgrep /tmp/lr-proj
+          export CARGO_HOME=/tmp/lr-cargo
+          ( cd /tmp/lr-proj && cargo fetch -q )
       - name: full restore
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" \
             N_FILES="${{ github.event.inputs.n_files || '10000' }}" \
             PATTERN="${{ github.event.inputs.pattern || 'seq' }}" \
+            WORKLOAD="${{ github.event.inputs.workload || 'read' }}" \
+            SRC_DIR="${{ github.event.inputs.workload == 'cargo' && '/tmp/lr-cargo' || '' }}" \
+            CARGO_PROJECT="${{ github.event.inputs.workload == 'cargo' && '/tmp/lr-proj' || '' }}" \
             RUSTFS_KO="$PWD/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" \
             LAZYFS="$PWD/experiments/rust-fs/target/release/lazyfs" \
             bash experiments/bench/lazy_restore.sh full lazy-full
@@ -95,6 +107,8 @@ jobs:
             N_FILES="${{ github.event.inputs.n_files || '10000' }}" \
             PATTERN="${{ github.event.inputs.pattern || 'seq' }}" \
             PREFETCH="${{ github.event.inputs.prefetch || '0' }}" \
+            WORKLOAD="${{ github.event.inputs.workload || 'read' }}" \
+            CARGO_PROJECT="${{ github.event.inputs.workload == 'cargo' && '/tmp/lr-proj' || '' }}" \
             CHUNK_BYTES="${{ github.event.inputs.chunk_bytes || '1048576' }}" \
             LAZY_CONCURRENCY="${{ github.event.inputs.concurrency || 4 }}" \
             LAZY_MERGE="${{ github.event.inputs.merge || 0 }}" \
@@ -117,6 +131,11 @@ jobs:
           cat /tmp/lazy-restore/framed.csv 2>/dev/null
           echo "== fetch totals"
           awk '{u += $3; c += $4} END {print "uncompressed", u, "transferred", c, "amplification", (u ? c / u : 0)}' lazy-lazy/stats.txt 2>/dev/null
+          if [ -s lazy-full/bin.sha ] || [ -s lazy-lazy/bin.sha ]; then
+            echo "== built binaries"
+            cat lazy-full/bin.sha lazy-lazy/bin.sha 2>/dev/null
+            diff lazy-full/bin.sha lazy-lazy/bin.sha && echo "IDENTICAL"
+          fi
       - name: kernel log
         if: always()
         run: sudo sh -c 'dmesg > lazy-dmesg.txt' || true
