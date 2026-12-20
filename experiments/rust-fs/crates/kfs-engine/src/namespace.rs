@@ -50,10 +50,19 @@ pub struct Stat {
 /// One open-addressing slot. `name_len == 0` is empty, `u16::MAX` is a
 /// tombstone. `ino` is the node handle; the public inode number is
 /// `ino + 1`.
+fn child_kind_tag(kind: Kind) -> u8 {
+    match kind {
+        Kind::File => 0,
+        Kind::Dir => 1,
+        Kind::Symlink => 2,
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Child {
     pub name_off: u32,
     pub name_len: u16,
+    pub kind: u8,
     pub ino: u32,
 }
 
@@ -61,18 +70,32 @@ impl Child {
     pub const EMPTY: Child = Child {
         name_off: 0,
         name_len: 0,
+        kind: 0,
         ino: 0,
     };
     pub const TOMB: Child = Child {
         name_off: 0,
         name_len: u16::MAX,
+        kind: 0,
         ino: 0,
     };
 
     pub fn is_live(&self) -> bool {
         self.name_len != 0 && self.name_len != u16::MAX
     }
+
+    /// Entry kind cached in the hash slot, so readdir does not touch the
+    /// node pool for every entry.
+    pub fn kind(&self) -> Kind {
+        match self.kind {
+            1 => Kind::Dir,
+            2 => Kind::Symlink,
+            _ => Kind::File,
+        }
+    }
 }
+
+const _: () = assert!(core::mem::size_of::<Child>() <= 12);
 
 pub struct Node {
     parent: Ino,
@@ -357,7 +380,7 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
             if !c.is_live() {
                 continue;
             }
-            let kind = self.nodes.get(c.ino).map(|c| c.kind).unwrap_or(Kind::File);
+            let kind = c.kind();
             let r = NameRange {
                 off: c.name_off,
                 len: c.name_len as u32,
@@ -445,7 +468,7 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
         if n.kind == Kind::Dir {
             return Err(Error::IsDir);
         }
-        self.insert_entry(dir, name, ino)?;
+        self.insert_entry(dir, name, ino, n.kind)?;
         if let Some(n) = self.nodes.get_mut(Self::handle(ino)?) {
             n.nlink += 1;
         }
@@ -544,6 +567,7 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
         let child = Child {
             name_off: name.off,
             name_len: name.len as u16,
+            kind: child_kind_tag(kind),
             ino: Self::handle(ino)?,
         };
         self.child_insert(new_dir, child, new_hash);
@@ -750,6 +774,7 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
         let child = Child {
             name_off: nr.off,
             name_len: nr.len as u16,
+            kind: child_kind_tag(kind),
             ino: h,
         };
         self.child_insert(dir, child, hash);
@@ -761,7 +786,7 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
         Ok(h as Ino + 1)
     }
 
-    fn insert_entry(&mut self, dir: Ino, name: &[u8], ino: Ino) -> Result<()> {
+    fn insert_entry(&mut self, dir: Ino, name: &[u8], ino: Ino, kind: Kind) -> Result<()> {
         let hash = self.hash_name(name);
         {
             let n = self.dir(dir)?;
@@ -774,6 +799,7 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
         let child = Child {
             name_off: nr.off,
             name_len: nr.len as u16,
+            kind: child_kind_tag(kind),
             ino: Self::handle(ino)?,
         };
         self.child_insert(dir, child, hash);

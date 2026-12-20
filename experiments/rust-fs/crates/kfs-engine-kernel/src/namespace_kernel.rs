@@ -202,6 +202,7 @@ impl Buddy {
             *s = Child {
                 name_off: 0,
                 name_len: free_tag(order),
+                kind: 0,
                 ino: head as u32,
             };
         } else {

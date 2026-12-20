@@ -109,6 +109,38 @@ fn rename_dir_over_empty_dir_and_errors() {
 }
 
 #[test]
+fn readdir_ranges_reports_kinds_without_node_lookup() {
+    let mut n = ns();
+    let f = n.create(ROOT, b"file", Kind::File).unwrap();
+    let l = n.create(ROOT, b"link", Kind::Symlink).unwrap();
+    let d = n.mkdir(ROOT, b"dir").unwrap();
+    let mut seen = Vec::new();
+    n.readdir_ranges(ROOT, |_slot, ino, kind, r| {
+        let mut name = [0u8; 16];
+        assert!(n.name(r, &mut name[..r.len as usize]));
+        seen.push((name[..r.len as usize].to_vec(), ino, kind));
+        true
+    })
+    .unwrap();
+    seen.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(seen.len(), 3);
+    assert_eq!(seen[0], (b"dir".to_vec(), d, Kind::Dir));
+    assert_eq!(seen[1], (b"file".to_vec(), f, Kind::File));
+    assert_eq!(seen[2], (b"link".to_vec(), l, Kind::Symlink));
+    n.rename(ROOT, b"dir", ROOT, b"dir2").unwrap();
+    n.link(f, ROOT, b"hard").unwrap();
+    let mut kinds = Vec::new();
+    n.readdir_ranges(ROOT, |_slot, ino, kind, _| {
+        kinds.push((ino, kind));
+        true
+    })
+    .unwrap();
+    assert!(kinds.contains(&(d, Kind::Dir)));
+    assert!(kinds.contains(&(f, Kind::File)));
+    assert!(kinds.contains(&(l, Kind::Symlink)));
+}
+
+#[test]
 fn readdir_ranges_can_resume_from_a_saved_slot() {
     let mut n = ns();
     for i in 0..120 {
