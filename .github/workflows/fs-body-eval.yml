@@ -18,12 +18,18 @@ on:
       pnpm_reps:
         description: "repetitions for the pnpm syscall/counter probe"
         default: "3"
+      pnpm_ab_reps:
+        description: "repetitions per config for the same-runner pnpm A/B"
+        default: "10"
+      old_ref:
+        description: "old commit for the same-runner pnpm A/B"
+        default: "f24fded"
       scale_n:
         description: "file counts for the scale suite"
         default: "1000 10000 100000 1000000"
       suites:
         description: "space separated suites to run"
-        default: "micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend"
+        default: "micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend pnpm-ab"
 
 permissions:
   contents: read
@@ -274,8 +280,8 @@ jobs:
 
   workloads:
     if: >-
-      contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend', 'workloads') ||
-      contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend', 'pnpmprobe')
+      contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend pnpm-ab', 'workloads') ||
+      contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend pnpm-ab', 'pnpmprobe')
     name: fs-body-workloads
     runs-on: ubuntu-24.04
     timeout-minutes: 180
@@ -301,7 +307,7 @@ jobs:
           make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
           cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
       - name: run npm/pnpm/cargo workloads
-        if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend', 'workloads')
+        if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend pnpm-ab', 'workloads')
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
             SEED="${{ inputs.seed || '1' }}" \
@@ -309,7 +315,7 @@ jobs:
             bash experiments/bench/fs_body_eval.sh workloads fs-body-workloads
           sudo chown -R "$(id -u):$(id -g)" fs-body-workloads || true
       - name: run pnpm syscall/counter attribution
-        if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend', 'pnpmprobe')
+        if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend pnpm-ab', 'pnpmprobe')
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
             SEED="${{ inputs.seed || '1' }}" \
@@ -329,8 +335,8 @@ jobs:
 
   isolation:
     if: >-
-      contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend', 'par') ||
-      contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend', 'mmap')
+      contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend pnpm-ab', 'par') ||
+      contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend pnpm-ab', 'mmap')
     name: fs-body-isolation
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -349,7 +355,7 @@ jobs:
           cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_par experiments/bench/fs_body_par.c
           cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_mmap experiments/bench/fs_body_mmap.c
       - name: run parallel isolation suite
-        if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend', 'par')
+        if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend pnpm-ab', 'par')
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" \
             SEED="${{ inputs.seed || '1' }}" \
@@ -357,7 +363,7 @@ jobs:
             bash experiments/bench/fs_body_eval.sh par fs-body-isolation
           sudo chown -R "$(id -u):$(id -g)" fs-body-isolation || true
       - name: run mmap suite
-        if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend', 'mmap')
+        if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend pnpm-ab', 'mmap')
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" \
             SEED="${{ inputs.seed || '1' }}" \
@@ -376,7 +382,7 @@ jobs:
           if-no-files-found: warn
 
   backend:
-    if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend', 'backend')
+    if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend pnpm-ab', 'backend')
     name: fs-body-backend
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -412,8 +418,55 @@ jobs:
           retention-days: 30
           if-no-files-found: warn
 
+  pnpm-ab:
+    if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend pnpm-ab', 'pnpm-ab')
+    name: fs-body-pnpm-ab
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      WORK: /tmp/fs-body-work-actions
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: build current and old modules
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential python3 time git util-linux zstd
+          sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
+          sudo env "PATH=$PATH" npm install -g pnpm
+          make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
+          OLD="$RUNNER_TEMP/rustfs-old"
+          git worktree add --detach "$OLD" "${{ inputs.old_ref || 'f24fded' }}"
+          make -j"$(nproc)" -C "$OLD/experiments/rust-freestanding/vfs_probe"
+          cp "$OLD/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" "$RUNNER_TEMP/rustfs_old.ko"
+      - name: run interleaved pnpm A/B
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            "RUSTFS_KO_OLD=$RUNNER_TEMP/rustfs_old.ko" \
+            SEED="${{ inputs.seed || '1' }}" \
+            PNPM_AB_REPS="${{ inputs.pnpm_ab_reps || '10' }}" \
+            bash experiments/bench/fs_body_eval.sh pnpm-ab fs-body-pnpm-ab || true
+          sudo chown -R "$(id -u):$(id -g)" fs-body-pnpm-ab || true
+      - name: kernel log
+        if: always()
+        run: sudo sh -c 'mkdir -p fs-body-pnpm-ab && dmesg > fs-body-pnpm-ab/dmesg-runner.txt' || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fs-body-pnpm-ab
+          path: fs-body-pnpm-ab/
+          retention-days: 30
+          if-no-files-found: warn
+
   arm64-pmu:
-    if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend', 'arm64-pmu')
+    if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend pnpm-ab', 'arm64-pmu')
     name: fs-body-arm64-pmu
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30

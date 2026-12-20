@@ -627,13 +627,26 @@ assert got[70000:75000] == b"Z" * 5000 and len(got) == len(data)
 with open(a, "rb") as f:
     with mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ) as m:
         assert bytes(m[:4096]) == data[:4096]
+with open(a, "r+b") as f:
+    with mmap.mmap(f.fileno(), 0,
+                   prot=mmap.PROT_READ | mmap.PROT_WRITE) as m:
+        m[4096:4100] = b"WXYZ"
+        m.flush()
+with open(a, "rb") as f:
+    assert f.read()[4096:4100] == b"WXYZ"
+with open(a, "r+b") as f:
+    f.truncate(100000)
+assert os.path.getsize(a) == 100000
+with open(a, "ab") as f:
+    f.write(b"tail")
+assert os.path.getsize(a) == 100004
 os.rename(a, os.path.join(root, "b.bin"))
 assert sorted(os.listdir(root)) == ["b.bin"]
 os.unlink(os.path.join(root, "b.bin"))
 PY
 	rm -rf "$dir"
 }
-for spec in "backend=multi,shards=4" "backend=cpu,shards=4" "backend=mem"; do
+for spec in "backend=multi,shards=4" "backend=cpu,shards=4" "backend=mem" "backend=single,cache=evict"; do
 	rm -f /tmp/rustfs-be.img /tmp/rustfs-be.img.b*
 	insmod "$HERE/rustfs_probe.ko" rustfs_mem_blocks=0 || fail "be insmod $spec"
 	truncate -s 64M /tmp/rustfs-be.img

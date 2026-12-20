@@ -91,6 +91,7 @@ extern s64 rustfs_ns_open(u32 ctx, u64 ino);
 extern s64 rustfs_ns_close(u32 ctx, u64 ino);
 extern s64 rustfs_ns_set_aux(u32 ctx, u64 ino, u64 aux);
 extern u64 rustfs_ns_aux(u32 ctx, u64 ino);
+extern s64 rustfs_file_hist(u32 ctx, u64 *counts, u32 n);
 
 typedef bool (*rustfs_emit_fn)(void *ctx, u64 slot, u64 ino, u32 kind,
 			       const u8 *name, size_t len);
@@ -121,6 +122,7 @@ struct rustfs_backend {
 	char *priv_paths[RUSTFS_BACKEND_MAX];
 	u32 nbase;
 	u32 npriv;
+	bool evict_cache;
 	u64 mem_len;
 	struct xarray pages;
 };
@@ -138,6 +140,7 @@ struct rustfs_fs_context {
 	char *build_dir;
 	char *priv_dir;
 	char *backend;
+	char *cache;
 	int shards;
 };
 
@@ -358,6 +361,37 @@ static const struct kernel_param_ops rustfs_lock_stats_reset_ops = {
 module_param_cb(rustfs_lock_stats_reset, &rustfs_lock_stats_reset_ops, NULL,
 		0200);
 
+
+#define RUSTFS_FILE_HIST_N 16
+static int rustfs_file_hist_get(char *buf, const struct kernel_param *kp)
+{
+	u64 counts[RUSTFS_FILE_HIST_N] = {0};
+	unsigned long long files = 0;
+	int len, i;
+
+	(void)kp;
+	for (i = 0; i < RUSTFS_MAX_CTX; i++) {
+		s64 f;
+
+		if (!READ_ONCE(rustfs_mounts[i]))
+			continue;
+		f = rustfs_file_hist((u32)i, counts, RUSTFS_FILE_HIST_N);
+		if (f > 0)
+			files += (unsigned long long)f;
+	}
+	len = scnprintf(buf, PAGE_SIZE, "%llu", files);
+	for (i = 0; i < RUSTFS_FILE_HIST_N; i++)
+		len += scnprintf(buf + len, PAGE_SIZE - len, ",%llu",
+				 (unsigned long long)counts[i]);
+	return len;
+}
+
+static const struct kernel_param_ops rustfs_file_hist_ops = {
+	.get = rustfs_file_hist_get,
+};
+module_param_cb(rustfs_file_hist, &rustfs_file_hist_ops, NULL, 0444);
+MODULE_PARM_DESC(rustfs_file_hist,
+		 "non-empty file extent-count histogram (evaluation)");
 
 static int rustfs_mem_blocks = 64;
 module_param(rustfs_mem_blocks, int, 0444);
@@ -1078,6 +1112,15 @@ static int rustfs_be_open(struct rustfs_mount *m, struct fs_context *fc,
 		return -ENOMEM;
 	be->kind = kind;
 	be->shards = shards;
+	if (fctx && fctx->cache) {
+		if (!strcmp(fctx->cache, "evict"))
+			be->evict_cache = true;
+		else {
+			m->be = NULL;
+			kfree(be);
+			return -EINVAL;
+		}
+	}
 	if (kind == RUSTFS_BE_MEM)
 		xa_init(&be->pages);
 	m->be = be;
@@ -1144,6 +1187,36 @@ fail:
 	kfree(privbase);
 	rustfs_be_destroy(m);
 	return err;
+}
+
+/* Single-owner cache experiment: after mmap copies data between a backing
+ * file and the VFS folio cache, flush dirty backing pages to storage and
+ * evict the backing page cache so only the VFS page cache retains data. */
+static void rustfs_be_evict_range(struct rustfs_mount *m, u64 doff, size_t len)
+{
+	struct rustfs_backend *be = m ? m->be : NULL;
+	bool priv;
+
+	if (!be || !be->evict_cache || be->kind == RUSTFS_BE_MEM)
+		return;
+	priv = doff >= RUSTFS_BASE_LIMIT;
+	if (priv)
+		doff -= RUSTFS_BASE_LIMIT;
+	while (len) {
+		struct rustfs_be_dest d;
+		size_t l;
+
+		if (rustfs_be_resolve(m, priv, doff, &d))
+			break;
+		l = min_t(size_t, len, d.contig);
+		filemap_write_and_wait_range(d.f->f_mapping, d.off,
+					     d.off + (loff_t)l - 1);
+		invalidate_inode_pages2_range(d.f->f_mapping,
+					      d.off >> PAGE_SHIFT,
+					      (d.off + (loff_t)l - 1) >> PAGE_SHIFT);
+		doff += l;
+		len -= l;
+	}
 }
 
 static int rustfs_be_fsync(struct rustfs_mount *m)
@@ -1404,6 +1477,9 @@ static ssize_t rustfs_read_kbuf_direct(struct rustfs_mount *m, u32 ctx,
 
 				if (n < 0)
 					return n;
+				if (n > 0)
+					rustfs_be_evict_range(m, doffs[i],
+							 (size_t)n);
 				if ((size_t)n < l)
 					memset(dst + n, 0, l - (size_t)n);
 			}
@@ -1451,6 +1527,7 @@ static ssize_t rustfs_write_kbuf_direct(struct rustfs_mount *m, u32 ctx,
 				return done ? (ssize_t)done : n;
 			if (!n)
 				return done ? (ssize_t)done : -EIO;
+			rustfs_be_evict_range(m, doffs[i], (size_t)n);
 			if (is_new[i]) {
 				cr = rustfs_write_commit(ctx, h, pos + done,
 							 doffs[i], (u64)n);
@@ -3149,6 +3226,15 @@ static int rustfs_parse_monolithic(struct fs_context *fc, void *data)
 			}
 			kfree(fctx->backend);
 			fctx->backend = v;
+		} else if (!strcmp(p, "cache")) {
+			char *v = kstrdup(eq, GFP_KERNEL);
+
+			if (!v) {
+				kfree(opts);
+				return -ENOMEM;
+			}
+			kfree(fctx->cache);
+			fctx->cache = v;
 		} else if (!strcmp(p, "shards")) {
 			int n = 0, r = kstrtoint(eq, 0, &n);
 
@@ -3173,6 +3259,7 @@ static void rustfs_free_fs_context(struct fs_context *fc)
 	kfree(fctx->build_dir);
 	kfree(fctx->priv_dir);
 	kfree(fctx->backend);
+	kfree(fctx->cache);
 	kfree(fctx);
 	fc->fs_private = NULL;
 }

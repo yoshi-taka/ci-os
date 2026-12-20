@@ -523,6 +523,34 @@ def summarize_workloads(root, out):
                   ["workload", "fs", "reps"] + fields)
 
 
+    # Actual workload filename-length and extent-count distributions.
+    nrows = parse_csv(os.path.join(root, "workloads", "names.csv"))
+    if nrows:
+        agg = {}
+        for r in nrows:
+            key = (r.get("workload", ""), int(float(r.get("len") or 0)))
+            agg[key] = agg.get(key, 0) + int(float(r.get("count") or 0))
+        res = [{"workload": wk, "length": n, "files": c}
+               for (wk, n), c in sorted(agg.items())]
+        write_csv(os.path.join(out, "workloads-names.csv"), res,
+                  ["workload", "length", "files"])
+    hrows = parse_csv(os.path.join(root, "workloads", "file-hist.csv"))
+    if hrows:
+        agg = {}
+        for r in hrows:
+            wk = r.get("workload", "")
+            d = agg.setdefault(wk, [0] * 16)
+            for i in range(16):
+                d[i] += int(float(r.get(f"e{i}") or 0))
+        res = []
+        for wk in sorted(agg):
+            for i, c in enumerate(agg[wk]):
+                if c:
+                    res.append({"workload": wk, "extents": i, "files": c})
+        write_csv(os.path.join(out, "workloads-extents.csv"), res,
+                  ["workload", "extents", "files"])
+
+
 def summarize_pnpmprobe(root, out):
     runs = parse_csv(os.path.join(root, "pnpmprobe", "runs.csv"))
     if runs:
@@ -819,6 +847,24 @@ def summarize_backend(root, out):
                   ["cfg", "label", "op", "reps", "mean_ns", "p50_ns",
                    "p95_ns", "p99_ns"])
 
+    rows = parse_series(os.path.join(bdir, "scale.csv"))
+    if rows:
+        res = []
+        keys = sorted({(r["fs"], r.get("label", ""), r["op"]) for r in rows})
+        for cfg, label, op in keys:
+            g = [r for r in rows if r["fs"] == cfg
+                 and r.get("label", "") == label and r["op"] == op]
+            res.append({
+                "cfg": cfg, "label": label, "op": op, "reps": len(g),
+                "mean_ns": round(med([r.get("mean_ns") for r in g]), 1),
+                "p50_ns": round(med([r.get("p50_ns") for r in g]), 1),
+                "p95_ns": round(med([r.get("p95_ns") for r in g]), 1),
+                "p99_ns": round(med([r.get("p99_ns") for r in g]), 1),
+            })
+        write_csv(os.path.join(out, "backend-scale.csv"), res,
+                  ["cfg", "label", "op", "reps", "mean_ns", "p50_ns",
+                   "p95_ns", "p99_ns"])
+
     rows = parse_csv(os.path.join(bdir, "par.csv"))
     if rows:
         fields = ["mean_ns", "mb_per_s", "locks", "extents",
@@ -930,6 +976,36 @@ def summarize_backend(root, out):
                    "dirty_kb", "cg_before_kb"])
 
 
+def summarize_pnpm_ab(root, out):
+    rows = parse_csv(os.path.join(root, "pnpm-ab", "runs.csv"))
+    if not rows:
+        return
+    res = []
+    for cfg in ("old", "new", "ext4"):
+        g = [r for r in rows if r.get("cfg") == cfg and r.get("rc") == "0"]
+        allg = [r for r in rows if r.get("cfg") == cfg]
+        if not allg:
+            continue
+        el = [num(r.get("elapsed_s")) for r in g if num(r.get("elapsed_s")) is not None]
+        us = [num(r.get("user_s")) for r in g if num(r.get("user_s")) is not None]
+        sy = [num(r.get("sys_s")) for r in g if num(r.get("sys_s")) is not None]
+        rss = [num(r.get("maxrss_kb")) for r in g if num(r.get("maxrss_kb")) is not None]
+        res.append({
+            "cfg": cfg, "runs": len(allg), "success": len(g),
+            "elapsed_s_median": round(med(el), 3) if el else "",
+            "elapsed_s_min": round(min(el), 3) if el else "",
+            "elapsed_s_max": round(max(el), 3) if el else "",
+            "user_s_median": round(med(us), 3) if us else "",
+            "sys_s_median": round(med(sy), 3) if sy else "",
+            "maxrss_kb_median": round(med(rss), 0) if rss else "",
+        })
+    write_csv(os.path.join(out, "pnpm-ab.csv"), res,
+              ["cfg", "runs", "success", "elapsed_s_median", "elapsed_s_min",
+               "elapsed_s_max", "user_s_median", "sys_s_median",
+               "maxrss_kb_median"])
+
+
+
 
 def main():
     if len(sys.argv) != 3:
@@ -963,6 +1039,8 @@ def main():
         summarize_mmap(root, out)
     if os.path.isdir(os.path.join(root, "backend")):
         summarize_backend(root, out)
+    if os.path.isdir(os.path.join(root, "pnpm-ab")):
+        summarize_pnpm_ab(root, out)
     print(f"wrote summaries to {out}")
 
 

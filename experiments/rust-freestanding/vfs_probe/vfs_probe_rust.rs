@@ -1206,6 +1206,34 @@ pub extern "C" fn rustfs_ctx_destroy(id: u32) {
     }
 }
 
+/// Evaluation-only extent-count histogram (queried through the
+/// rustfs_file_hist module parameter while the mount is idle). Counts
+/// non-empty files by number of extents; no hot-path cost.
+#[no_mangle]
+pub extern "C" fn rustfs_file_hist(ctx: u32, counts: *mut u64, n: u32) -> i64 {
+    let _g = Guard::new(ctx);
+    if counts.is_null() || n == 0 {
+        return -22;
+    }
+    let Some(files) = files_of(ctx) else { return -5 };
+    let nb = n as usize;
+    let mut total = 0i64;
+    for i in 0..files.len() {
+        let Some(fd) = files.get(i) else { continue };
+        let e = fd.map.len();
+        if e == 0 {
+            continue;
+        }
+        let b = core::cmp::min(e, nb - 1);
+        unsafe {
+            let p = counts.add(b);
+            *p = *p + 1;
+        }
+        total += 1;
+    }
+    total
+}
+
 // ---------------- checkpoint image ----------------
 
 const CK_MAGIC: u64 = 0x3147_4d49_5346_5252; // "RRFSIMG1"
