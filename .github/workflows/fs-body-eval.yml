@@ -334,15 +334,15 @@ jobs:
           sudo apt-get install -y -qq strace linux-tools-common linux-tools-generic \
             linux-tools-$(uname -r) linux-perf || true
           mkdir -p arm64-pmu
-          {
+          sudo env PATH="$PATH" bash -c '
             echo "date=$(date -u)"
             uname -a
             lscpu || true
             echo "paranoid=$(cat /proc/sys/kernel/perf_event_paranoid 2>/dev/null)"
             echo "--- event_source devices ---"
             ls -1 /sys/bus/event_source/devices/ 2>&1 || true
-            echo "--- cpu PMU type ---"
-            cat /sys/bus/event_source/devices/cpu/type 2>&1 || true
+            echo "--- armv8_pmuv3_0 type ---"
+            cat /sys/bus/event_source/devices/armv8_pmuv3_0/type 2>&1 || true
             command -v perf || echo "perf not found"
             perf --version 2>&1 || true
             for ev in cycles instructions cache-references cache-misses \
@@ -355,7 +355,9 @@ jobs:
                 echo "FAIL $ev"
               fi
             done
-          } > arm64-pmu/probe.txt 2>&1
+            echo "--- sample cycles,instructions ---"
+            perf stat -x, -e cycles,instructions,cache-misses -- true 2>&1 || true
+          ' > arm64-pmu/probe.txt 2>&1
           cat arm64-pmu/probe.txt
       - uses: actions/upload-artifact@v4
         if: always()
