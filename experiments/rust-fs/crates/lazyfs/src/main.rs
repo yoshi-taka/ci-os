@@ -350,7 +350,6 @@ fn main() {
     let fs = LazyFs { st: Mutex::new(st) };
     let opts = [
         MountOption::FSName("lazyfs".into()),
-        MountOption::RO,
         MountOption::DefaultPermissions,
     ];
     let _ = size;
