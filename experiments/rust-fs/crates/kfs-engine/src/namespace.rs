@@ -46,8 +46,6 @@ pub struct Stat {
     pub size: u64,
     /// Permission bits (07777); 0 means "no mode stored yet".
     pub mode: u16,
-    /// Caller payload attached to the node.
-    pub aux: u32,
 }
 
 /// One open-addressing hash slot. meta == 0 is empty, u16::MAX is a
@@ -251,18 +249,6 @@ impl Node {
 // kernel file handles are u32-derived), keeping the slot at 40 B so a 16 B
 // inline-name Child costs no extra total memory at 1M entries.
 const _: () = assert!(core::mem::size_of::<Node>() == 40);
-
-fn stat_of(ino: Ino, n: &Node) -> Stat {
-    Stat {
-        ino,
-        parent: n.parent as u64,
-        kind: n.kind,
-        nlink: n.nlink,
-        size: n.size,
-        mode: n.mode,
-        aux: n.aux,
-    }
-}
 
 /// Node slots. `alloc` returns a reusable handle (never `u32::MAX`).
 pub trait NodeStore {
@@ -468,75 +454,14 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
         if n.nlink == 0 && n.opens == 0 {
             return None;
         }
-        Some(stat_of(ino, n))
-    }
-
-    /// Fetch metadata and mark the node open in one node-store lookup.
-    pub fn open_stat(&mut self, ino: Ino) -> Result<Option<Stat>> {
-        let h = Self::handle(ino)?;
-        let Some(n) = self.nodes.get_mut(h) else {
-            return Ok(None);
-        };
-        if n.nlink == 0 && n.opens == 0 {
-            return Ok(None);
-        }
-        n.opens += 1;
-        Ok(Some(stat_of(ino, n)))
-    }
-
-    /// Resolve a name, fetch metadata and mark the node open with one
-    /// directory probe and one node access (VFS lookup/iget hot path).
-    pub fn lookup_open(&mut self, dir: Ino, name: &[u8]) -> Result<Option<Stat>> {
-        let child = {
-            let n = self.dir(dir)?;
-            let hash = self.hash_name(name);
-            match self.find_with_hash(n, name, hash) {
-                Some((_, c)) => c,
-                None => return Ok(None),
-            }
-        };
-        let h = child.ino;
-        let Some(n) = self.nodes.get_mut(h) else {
-            return Ok(None);
-        };
-        if n.nlink == 0 && n.opens == 0 {
-            return Ok(None);
-        }
-        n.opens += 1;
-        Ok(Some(stat_of(h as Ino + 1, n)))
-    }
-
-    /// Lookup or create a non-directory entry with one initial directory
-    /// probe and no duplicate existence check on the create path.
-    pub fn lookup_or_create(
-        &mut self,
-        dir: Ino,
-        name: &[u8],
-        kind: Kind,
-    ) -> Result<(Ino, bool)> {
-        if kind == Kind::Dir {
-            return Err(Error::Invalid);
-        }
-        let hash = {
-            let n = self.dir(dir)?;
-            let hash = self.hash_name(name);
-            if let Some((_, c)) = self.find_with_hash(n, name, hash) {
-                return Ok((c.ino as Ino + 1, false));
-            }
-            hash
-        };
-        check_name(name)?;
-        let ino = self.insert_child_with_hash(dir, name, kind, hash)?;
-        Ok((ino, true))
-    }
-
-    /// Grow size if needed in one node access (write-commit hot path).
-    pub fn set_size_if_larger(&mut self, ino: Ino, size: u64) -> Result<()> {
-        let n = self.node_mut(ino)?;
-        if size > n.size {
-            n.size = size;
-        }
-        Ok(())
+        Some(Stat {
+            ino,
+            parent: n.parent as u64,
+            kind: n.kind,
+            nlink: n.nlink,
+            size: n.size,
+            mode: n.mode,
+        })
     }
 
     /// `(name, ino)` entries of a directory, without "." and "..".
@@ -805,10 +730,9 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
     }
 
     pub fn open(&mut self, ino: Ino) -> Result<()> {
-        match self.open_stat(ino)? {
-            Some(_) => Ok(()),
-            None => Err(Error::NotFound),
-        }
+        let n = self.node_mut(ino)?;
+        n.opens += 1;
+        Ok(())
     }
 
     pub fn close(&mut self, ino: Ino) -> Result<()> {
@@ -998,16 +922,6 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
                 return Err(Error::Exists);
             }
         }
-        self.insert_child_with_hash(dir, name, kind, hash)
-    }
-
-    fn insert_child_with_hash(
-        &mut self,
-        dir: Ino,
-        name: &[u8],
-        kind: Kind,
-        hash: u64,
-    ) -> Result<Ino> {
         // Reserve without mutating: hash table room, node slot, name bytes.
         self.child_reserve(dir, 1)?;
         let h = self.nodes.alloc(Node::new(dir, kind))?;
@@ -1825,7 +1739,14 @@ impl<N: NodeStore, T: SlotStore, S: ByteStorage> PackedNamespaceOver<N, T, S> {
         if n.nlink == 0 && n.opens == 0 {
             return None;
         }
-        Some(stat_of(ino, n))
+        Some(Stat {
+            ino,
+            parent: n.parent as u64,
+            kind: n.kind,
+            nlink: n.nlink,
+            size: n.size,
+            mode: n.mode,
+        })
     }
 
     /// `(name, ino, kind)` entries in hash order.

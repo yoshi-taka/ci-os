@@ -856,3 +856,37 @@ baseline RC `v0.1.0-rc2`（製品コード `86a0bc8`）は変更していない�
 - **追加 workflow**: `extent-trace.yml`、`extent-direct-eval.yml`、
   `parallel-write-eval.yml` を登録し、`extent-eval.yml` を表現比較版へ更新。
   実行: `gh workflow run extent-trace.yml --ref instant-clone-kernel` 等。
+
+### 13.8 研究 Round 4（2026-12-22）: clean baseline 最終 A/B と sparse linear direct mapping 採用
+
+`extent-direct-clean` は製品 baseline `86a0bc8` から fused 等を含まず
+sparse linear direct mapping だけを抽出したブランチ。`vfs-probe`
+`50894668091`（x86_64/arm64）、`direct-final-eval` `50894662573` が成功。
+詳細・raw は `research/hotpaths.md` Round 4 と `results/hotpath/direct-final-*`。
+
+- **trace A/B（同 runner 乱順 2 reps、ripgrep `3e85c6c`）**: arm64 build の
+  extent 35.5k→2.3k（最大 18,960→48）、extent inserts 48.4k→2.5k、removes
+  12.7k→5、moved bytes 2.63GB→114.6KB、live metadata chunks 2.95MB→0.88MB
+  (-70%)。x86 build 3,956→1,791（最大 298→9）、moved 2.76MB→10.4KB、
+  live chunks 940→858KB。論理 bytes と backing apparent size は不変、
+  backing 実 allocation は 0.8–1.5% 減、disk suite の small64/small4k/
+  large64m は同一（3,203,072 / 81,920,000 / 67,108,864 B）。物理 write 量は
+  制御 disk suite で同等、trace の diskstats は runner I/O 雑音を含む。
+- **性能・正当性**: micro ops は概ね ±5% 以内（x86 open/read_path が
+  +3–5% の最大差）、mmap write は arm -19% / x86 -22%、read fault は混合。
+  128/256/512MiB 制限は両 arch 2/2 完走（OOM なし、計測は変動あり）。
+  npm/pnpm/cargo/Agent は同等〜数 %（arm cargo 19.23→18.55s、x86 cargo
+  13.79→13.83s、Agent p8 arm 44→46ms / x86 33→34ms、ext4/tmpfs 比較でも
+  同等）。sparse zero / truncate 非復活 / partial write・ENOSPC / 1GiB
+  sparse と EFBIG/offset overflow / interleaved multi-file span / mmap
+  coherence / clone COW・base 不変 / 並行 write の回帰 test が両 arch 成功。
+  **sparse linear direct mapping を採用し、`v0.1.0-rc3` とする。**
+- **残 extent と局所性**: direct 後の 86–87% ファイルは 1 extent、map 省略は
+  例外 table/flag の追加状態が必要なため不採用。Child 未使用 4B の hash
+  fingerprint による NameArena 参照削減は `namespace-fingerprint-eval`
+  `50895628063`（実 npm/pnpm/cargo 分布、10k/100k/1M、両 arch）で
+  指示・遅延・メモリに再現性のある改善なし（memory 同一、instr ±1% 以内）
+  のため棄却。Node/FileData 統合・directory-local Node 重複も状態増のため
+  不採用。chunked32/sparse index/fused/sharded backing/Core mutex 分割は
+  引き続き棄却。以上で extent・並列 write・局所性の研究は完了とし、
+  効果のない機構を追加しない。

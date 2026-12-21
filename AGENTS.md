@@ -6,8 +6,9 @@ doing less unnecessary work.
 
 ## Baseline and research scope
 
-- Freeze the current release candidate (`v0.1.0-rc2`, product code `86a0bc8`) as
-  the baseline. Research and improve only these three areas:
+- Freeze the current release candidate (`v0.1.0-rc3`, sparse linear direct
+  mapping; historical `v0.1.0-rc2` product code `86a0bc8`) as the baseline.
+  Research and improve only these three areas:
   1. L1/L2 locality and instruction-count reduction
   2. Extent-management minimization
   3. Removal of unnecessary serialization in parallel writes

@@ -1,11 +1,12 @@
 # HANDOFF: Phase 1（GitHub-hosted Linux x86_64 / arm64 Actions）
 
 最終更新: 2026-12-22
-状態: **Phase 1 完了 + RC 固定 + 3領域研究 Round 3 完了**。現行の簡素な実装を
-release candidate `v0.1.0-rc2`（製品コード `86a0bc8`）として固定。次のセッションは
-`AGENTS.md`、`REQUIREMENTS.md` §11・§13（round 10–13.7）、
-`research/hotpaths.md`（Round 1–3）、`research/fs-body.md` §22、
-`results/hotpath/` から始める。
+状態: **Phase 1 完了 + 3領域研究 Round 4 完了（sparse linear direct mapping 採用）**。
+clean baseline `86a0bc8` + direct mapping の `extent-direct-clean` を release
+candidate `v0.1.0-rc3` として固定。歴史的 baseline は `v0.1.0-rc2`（製品コード
+`86a0bc8`）。次のセッションは `AGENTS.md`、`REQUIREMENTS.md` §11・§13
+（round 10–13.8）、`research/hotpaths.md`（Round 1–4）、
+`research/fs-body.md` §22、`results/hotpath/` から始める。
 
 ## 立場
 
@@ -24,6 +25,25 @@ release candidate `v0.1.0-rc2`（製品コード `86a0bc8`）として固定。�
 
 ## 直近の green
 
+- Research Round 4（clean baseline 最終 A/B・direct mapping 採用・locality 検証）:
+  - `direct-final-eval` `50894662573`（`extent-direct-clean`、x86_64/arm64 全 job 成功）。
+    arm64 build extent 35.5k→2.3k（最大 18,960→48）、moved bytes
+    2.63GB→114.6KB、live metadata chunks 2.95MB→0.88MB、x86 3,956→1,791
+    （最大 298→9）、moved 2.76MB→10.4KB、live chunks 940→858KB。論理
+    bytes/backing apparent 不変、backing 実 allocation 0.8–1.5% 減、disk
+    suite は全 pattern 同一。
+  - micro は概ね ±5%、mmap write は arm -19% / x86 -22%、128/256/512MiB
+    は両 arch 2/2 完走、npm/pnpm/cargo/Agent は同等〜数 %（arm cargo
+    19.23→18.55s）。`vfs-probe` `50894668091` 両 arch 成功（sparse zero /
+    truncate 非復活 / ENOSPC / 1GiB sparse・EFBIG / interleaved span /
+    mmap coherence / COW/base 不変 / 並行 write）。
+  - 残 extent map 省略は例外 table/flag の追加状態が必要で不採用。
+  - `namespace-fingerprint-eval` `50895628063`（実 npm/pnpm/cargo 分布、
+    10k/100k/1M、両 arch）で long-name hash fingerprint は指示・遅延・
+    メモリに再現性のある改善なし（memory 同一、instr ±1% 以内）→ 棄却。
+  - 完了条件に従い extent・並列 write・局所性の研究を終了。fused、chunked32、
+    sparse index、Node/FileData 統合、sharded backing、Core mutex 分割は
+    追加根拠がない限り再開しない。
 - Research Round 3（extent 生成 trace・表現比較・疎線形 direct mapping 候補・並列 tail）:
   - `extent-trace` `50885879275`（baseline `86a0bc8`）→ `50888201466`（direct
     candidate、x86/arm 両方成功）。arm64 の `rg` は 18,954 extents から最大 48、
@@ -185,39 +205,26 @@ ext4/tmpfs と再評価した。詳細は `research/fs-body.md`、集約は
 - 誤って入れた一括置換に注意。`rustfs_handle()` を自分自身への再帰に
   書き換えた事例があった。
 
-## 次のセッションへの指令（2026-12-22 時点）
+## 次のセッションへの指令（2026-12-22 最終）
 
-1. **最初に読む**: `AGENTS.md` → `REQUIREMENTS.md` §13（特に §13.6–13.7）→
-   `research/hotpaths.md` Round 1–3 → `results/hotpath/`。
-   ブランチは `instant-clone-kernel`。RC tag `v0.1.0-rc2` は baseline のまま
-   動かさない。候補実装は研究ブランチに置き、採用時だけ RC を更新する。
-2. **direct mapping 候補の扱い（RC 未採用・最優先で決着）**:
-   現 research branch の direct mapping (`b48d55d` + `d36c415` + `394b5b9`) は
-   実リンカの extent を大幅削減し disk 退行なし・real workload 同等〜数 % 改善
-   だが、fused 棄却候補が同居し、micro 並列 write の分散・16MiB write +4.5%・
-   arm cargo peak の 1 反復増がある。fused を含まない clean baseline へ direct
-   部分だけを抽出し、別 commit として同じ runner/乱順/反復で再 A/B する。
-   合格した場合だけ RC 更新時の採用候補にする。fused API (`open_stat` /
-   `lookup_open` / `lookup_or_create` / `set_size_if_larger`) は削除不能・
-   コード増のため棄却済み。旧 API を残したままの採用はしない。
-3. **extent 例外表現**: `extent-variants.rs` の chunked32 は 25k/100k で大きな
-   移動削減（moved bytes 854–2,730x、instructions 71–240x）だが、lookup 8–14%
-   低下・random-build memory +48%・userspace alloc 増。direct mapping で実
-   linker の最大 extent が 48/9 に減ったためproduction 未採用。将来 direct
-   mapping を採らない/例外ファイルが実 workload で出る場合のみ、0/1 inline を
-   維持する例外 threshold 付きで実装比較する。sparse index 単独は棄却。
-4. **並列 write**: single backing inode の直列化は host micro で確認（same
-   inode T32 p95 ~10µs/p99 ~35µs vs diff ~4/8µs）だが、real parallel cargo /
-   Agent で RustFS は ext4/tmpfs と 1–2% 以内、Core lock wait も無視可能。
-   backing 分割/range reservation は追加しない。新しい実 workload で p99 tail
-   が wall を支配する証拠が出た場合だけ再検討。
-5. **Lookup**: Child-only lookup は既に Node を避ける。Node+FileData 統合は
-   全 node +40B・重複状態、hard link 共有のため不採用。L2/LLC/TLB は PMU 非対応
-   のため推測しない。VFS metadata 上限 (~3.1% stat / traced 0.3–0.5%) も継続。
-6. **旧 fused セクションの扱い**: 69b0507/3c483c5/9e8d7b9 は棄却済み。
-   §13.5–13.6 は履歴として残し、新規作業では direct mapping の clean 抽出と
-   再検証だけを進める。研究対象外（Action/Workspace/CAS/Lazy Restore/GC/
-   世代/独自キャッシュ/Windows/macOS/汎用 FS）は引き続き着手しない。
+1. **最初に読む**: `AGENTS.md` → `REQUIREMENTS.md` §13（§13.5–13.8）→
+   `research/hotpaths.md` Round 1–4 → `results/hotpath/`。
+   作業ブランチは `extent-direct-clean`（採用 RC `v0.1.0-rc3`）。clean baseline
+   `86a0bc8` と比較した最終 A/B は `direct-final-eval` `50894662573`。
+2. **完了状態**: sparse linear direct mapping を採用。残 extent 管理・並列
+   write・namespace 局所性は実 workload を支配しない／状態増に見合わないと
+   判断し、研究終了。効果のない機構を追加しない。
+3. **維持する不変条件**: Node 40B / Child 16B / FileData 40B / Extent 24B、
+   disk-backed、dense small-file、低 DRAM、bump allocation + bulk reclaim、
+   単一 data owner、Core OS/CPU 独立、direct mmap、sparse hole zero、
+   truncate 非復活、COW/base 不変、ENOSPC/partial write、x86_64/arm64 正当性。
+4. **再開条件（例外）**: 実 CI/Agent で multi-extent ファイルの管理や single
+   backing inode p95 tail が wall を支配する証拠が出た場合のみ、chunked32 例外
+   表現または最小 backing 分割/range reservation を再検討する。fused API、
+   Node/FileData 統合、sharded backing、Core mutex 分割は棄却済みのため
+   新規根拠なしに再開しない。研究対象外（Action 追加最適化、Workspace 管理、
+   CAS、Lazy Restore、GC、世代管理、独自キャッシュ、Windows/macOS Adapter、
+   汎用 FS 化）は引き続き着手禁止。
 
 ## 主なコマンド
 
@@ -256,9 +263,11 @@ cd experiments/rust-fs && cargo test -p kfs-engine -p kfs-engine-kernel --releas
 gh workflow run hotpath-eval.yml --ref instant-clone-kernel
 gh workflow run ws-eval.yml --ref instant-clone-kernel
 gh workflow run extent-eval.yml --ref instant-clone-kernel
-gh workflow run extent-trace.yml --ref instant-clone-kernel
-gh workflow run extent-direct-eval.yml --ref instant-clone-kernel
-gh workflow run parallel-write-eval.yml --ref instant-clone-kernel
+gh workflow run extent-trace.yml --ref extent-direct-clean
+gh workflow run extent-direct-eval.yml --ref extent-direct-clean
+gh workflow run parallel-write-eval.yml --ref extent-direct-clean
+gh workflow run direct-final-eval.yml --ref extent-direct-clean
+gh workflow run namespace-fingerprint-eval.yml --ref namespace-fingerprint
 ```
 
 ## Backlog（現行 RC は固定。追加するのは実 CI/Agent で効果が見込めるものだけ）

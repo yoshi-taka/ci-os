@@ -12,6 +12,7 @@ WORK=${WORK:-/tmp/extent-trace-work-$$}
 MNT="$WORK/mnt"
 IMG="$WORK/rustfs.img"
 REPO=${TRACE_REPO:-https://github.com/BurntSushi/ripgrep}
+TRACE_COMMIT=${TRACE_COMMIT:-3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f}
 CARGO_HOME_TRACE="$WORK/cargo-home"
 PARAM=/sys/module/rustfs_probe/parameters
 
@@ -28,6 +29,76 @@ cleanup() {
 	fi
 }
 trap cleanup EXIT
+
+disk_snapshot() { # path
+	cp /proc/diskstats "$1" 2>/dev/null || : > "$1"
+}
+
+disk_written_bytes() { # before after
+	python3 - "$1" "$2" <<'PY'
+import sys
+def load(p):
+    d = {}
+    with open(p) as f:
+        for line in f:
+            s = line.split()
+            if len(s) < 11:
+                continue
+            d[s[2]] = (int(s[5]) * 512, int(s[9]) * 512)
+    return d
+b, a = load(sys.argv[1]), load(sys.argv[2])
+best = None
+for dev, (r, w) in a.items():
+    if dev.startswith(("loop", "ram", "dm-")):
+        continue
+    br, bw = b.get(dev, (0, 0))
+    dr, dw = r - br, w - bw
+    if best is None or (dr + dw) > (best[1] + best[2]):
+        best = (dev, dr, dw)
+print(best[2] if best else 0)
+PY
+}
+
+metrics_phase() { # name
+	local name=$1
+	sync
+	local snap_before="$WORK/disk-$name-before" snap_after="$WORK/disk-$name-after"
+	local wall
+	wall=$(sed -n 's/.*wall_ns=\([0-9]*\).*/\1/p' "$OUT/status-$name.txt")
+	local file_stats
+	file_stats=$(python3 - "$MNT/oss" <<'PY'
+import os, sys
+files = total = 0
+for dp, _, fns in os.walk(sys.argv[1]):
+    for fn in fns:
+        p = os.path.join(dp, fn)
+        try:
+            st = os.lstat(p)
+        except OSError:
+            continue
+        if os.path.isfile(p) and not os.path.islink(p):
+            files += 1
+            total += st.st_size
+print(f"{files},{total}")
+PY
+)
+	local nfiles=${file_stats%,*} lbytes=${file_stats#*,}
+	local bsize bblocks
+	read -r bsize bblocks < <(stat -c '%s %b' "$IMG" 2>/dev/null || echo '0 0')
+	local phy_write
+	phy_write=$(disk_written_bytes "$snap_before" "$snap_after")
+	{
+		echo "phase=$name"
+		echo "wall_ns=$wall"
+		echo "logical_files=$nfiles"
+		echo "logical_bytes=$lbytes"
+		echo "backing_apparent_bytes=$bsize"
+		echo "backing_alloc_bytes=$((bblocks * 512))"
+		echo "physical_write_bytes=$phy_write"
+		echo "extent_hist=$(cat "$PARAM/rustfs_file_hist" 2>/dev/null || true)"
+		echo "alloc_stats=$(cat "$PARAM/rustfs_alloc_stats" 2>/dev/null || true)"
+	} > "$OUT/metrics-$name.txt"
+}
 
 dump_phase() { # name
 	local name=$1
@@ -77,7 +148,12 @@ PY
 }
 
 echo "== prepare warm Cargo tree on host =="
-git clone -q --depth 1 "$REPO" "$WORK/src" || exit 1
+if [ -n "$TRACE_COMMIT" ]; then
+	git clone -q "$REPO" "$WORK/src" || exit 1
+	git -C "$WORK/src" checkout -q "$TRACE_COMMIT" || exit 1
+else
+	git clone -q --depth 1 "$REPO" "$WORK/src" || exit 1
+fi
 git -C "$WORK/src" rev-parse HEAD > "$OUT/source-commit.txt" || true
 ( cd "$WORK/src" && CARGO_HOME="$CARGO_HOME_TRACE" cargo fetch --locked --quiet ) || exit 1
 rm -rf "$WORK/src/.git"
@@ -95,6 +171,8 @@ export CARGO_HOME="$CARGO_HOME_TRACE" CARGO_NET_OFFLINE=true CARGO_TERM_COLOR=ne
 for phase in build test; do
 	echo "== trace phase: $phase =="
 	echo 1 > "$PARAM/rustfs_extent_trace_reset" || exit 1
+	sync
+	disk_snapshot "$WORK/disk-$phase-before"
 	start=$(date +%s%N)
 	if [ "$phase" = build ]; then
 		( cd "$MNT/oss" && /usr/bin/time -f '%e,%U,%S,%M' -o "$OUT/time-$phase.txt" \
@@ -108,8 +186,12 @@ for phase in build test; do
 	end=$(date +%s%N)
 	echo "rc=$rc wall_ns=$((end - start))" > "$OUT/status-$phase.txt"
 	[ "$rc" -eq 0 ] || { echo "phase $phase failed (rc=$rc)"; tail -40 "$OUT/log-$phase.txt"; exit 1; }
+	sync
+	disk_snapshot "$WORK/disk-$phase-after"
 	dump_phase "$phase"
+	metrics_phase "$phase"
 	cat "$OUT/summary-$phase.txt"
+	cat "$OUT/metrics-$phase.txt"
 	cat "$OUT/top-$phase.txt"
 done
 

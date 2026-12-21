@@ -443,241 +443,16 @@ impl extent::ExtentStore for FileExtents {
     }
 }
 
-#[cfg(rustfs_extent_trace)]
-const TRACE_SEEN_WRITE: u32 = 1;
-#[cfg(rustfs_extent_trace)]
-const TRACE_SEEN_TRUNC: u32 = 2;
-#[cfg(rustfs_extent_trace)]
-const TRACE_PRE_TRUNC: u32 = 4;
-#[cfg(rustfs_extent_trace)]
-const TRACE_SEEN_ALLOC: u32 = 8;
-
-/// Evaluation-only per-file extent-generation trace. Never compiled into the
-/// production module (the build adds `--cfg rustfs_extent_trace` only for the
-/// trace experiment), so FileData stays 40 B and the normal hot path is
-/// unchanged.
-#[cfg(rustfs_extent_trace)]
-#[derive(Clone, Copy)]
-struct FileTrace {
-    ino: u64,
-    first_write_off: u64,
-    first_write_len: u64,
-    pre_trunc_size: u64,
-    size: u64,
-    max_end: u64,
-    writes: u32,
-    truncs: u32,
-    allocs: u32,
-    flags: u32,
-    last_alloc_seq: u64,
-    interleave_events: u32,
-    interleave_allocs: u64,
-    write_bytes: u64,
-    overwrite_bytes: u64,
-    new_bytes: u64,
-    alloc_bytes: u64,
-}
-
-#[cfg(rustfs_extent_trace)]
-impl FileTrace {
-    const fn new() -> Self {
-        Self {
-            ino: 0,
-            first_write_off: 0,
-            first_write_len: 0,
-            pre_trunc_size: 0,
-            size: 0,
-            max_end: 0,
-            writes: 0,
-            truncs: 0,
-            allocs: 0,
-            flags: 0,
-            last_alloc_seq: 0,
-            interleave_events: 0,
-            interleave_allocs: 0,
-            write_bytes: 0,
-            overwrite_bytes: 0,
-            new_bytes: 0,
-            alloc_bytes: 0,
-        }
-    }
-}
-
-#[cfg(rustfs_extent_trace)]
-const TRACE_WSIZE_BINS: usize = 12;
-#[cfg(rustfs_extent_trace)]
-const TRACE_OFFSET_BINS: usize = 4;
-#[cfg(rustfs_extent_trace)]
-const TRACE_ALIGN_BINS: usize = 3;
-
-#[cfg(rustfs_extent_trace)]
-struct TraceAgg {
-    alloc_seq: u64,
-    write_size: [u64; TRACE_WSIZE_BINS],
-    offset: [u64; TRACE_OFFSET_BINS],
-    align: [u64; TRACE_ALIGN_BINS],
-}
-
-#[cfg(rustfs_extent_trace)]
-impl TraceAgg {
-    const fn new() -> Self {
-        Self {
-            alloc_seq: 0,
-            write_size: [0; TRACE_WSIZE_BINS],
-            offset: [0; TRACE_OFFSET_BINS],
-            align: [0; TRACE_ALIGN_BINS],
-        }
-    }
-}
-
-#[cfg(rustfs_extent_trace)]
-static mut TRACE_AGG: TraceAgg = TraceAgg::new();
-
-#[cfg(rustfs_extent_trace)]
-fn trace_agg() -> &'static mut TraceAgg {
-    unsafe { &mut *core::ptr::addr_of_mut!(TRACE_AGG) }
-}
-
-#[cfg(rustfs_extent_trace)]
-fn trace_size_bin(len: u64) -> usize {
-    if len <= 64 {
-        0
-    } else if len <= 256 {
-        1
-    } else if len <= 1024 {
-        2
-    } else if len <= 4096 {
-        3
-    } else if len <= 8192 {
-        4
-    } else if len <= 16384 {
-        5
-    } else if len <= 32768 {
-        6
-    } else if len <= 65536 {
-        7
-    } else if len <= 131072 {
-        8
-    } else if len <= 1_048_576 {
-        9
-    } else if len <= 16_777_216 {
-        10
-    } else {
-        11
-    }
-}
-
-#[cfg(rustfs_extent_trace)]
-fn trace_prepare(ctx: u32, h: u32, pos: u64, len: u64) {
-    let Some(files) = files_of(ctx) else { return };
-    let Some(fd) = files.get_mut(h as usize) else { return };
-    let mut covered = 0u64;
-    for seg in fd.map.segments_ctx(pos, len, &ctx) {
-        if seg.doff.is_some() {
-            covered += seg.len;
-        }
-    }
-    let end = pos.saturating_add(len);
-    let t = &mut fd.trace;
-    let off_kind = if pos == 0 {
-        0
-    } else if pos == t.max_end {
-        1
-    } else if pos < t.max_end {
-        2
-    } else {
-        3
-    };
-    let align_kind = if pos & (PAGE_SIZE as u64 - 1) == 0 && len & (PAGE_SIZE as u64 - 1) == 0 {
-        0
-    } else if pos & 7 == 0 && len & 7 == 0 {
-        1
-    } else {
-        2
-    };
-    if t.flags & TRACE_SEEN_WRITE == 0 {
-        t.first_write_off = pos;
-        t.first_write_len = len;
-        t.flags |= TRACE_SEEN_WRITE;
-    }
-    t.writes += 1;
-    t.write_bytes += len;
-    t.overwrite_bytes += covered;
-    t.new_bytes += len - covered;
-    if end > t.max_end {
-        t.max_end = end;
-    }
-    if end > t.size {
-        t.size = end;
-    }
-    let a = trace_agg();
-    a.write_size[trace_size_bin(len)] += 1;
-    a.offset[off_kind] += 1;
-    a.align[align_kind] += 1;
-}
-
-#[cfg(rustfs_extent_trace)]
-fn trace_alloc(ctx: u32, h: u32, ino: u64, pos: u64, len: u64) {
-    let Some(files) = files_of(ctx) else { return };
-    let Some(fd) = files.get_mut(h as usize) else { return };
-    let t = &mut fd.trace;
-    t.ino = ino;
-    let a = trace_agg();
-    a.alloc_seq += 1;
-    let seq = a.alloc_seq;
-    if t.flags & TRACE_SEEN_ALLOC != 0 && seq > t.last_alloc_seq + 1 {
-        t.interleave_events += 1;
-        t.interleave_allocs += seq - t.last_alloc_seq - 1;
-    }
-    t.flags |= TRACE_SEEN_ALLOC;
-    t.last_alloc_seq = seq;
-    t.allocs += 1;
-    t.alloc_bytes += len;
-    if pos.saturating_add(len) > t.size {
-        t.size = pos.saturating_add(len);
-    }
-    if pos.saturating_add(len) > t.max_end {
-        t.max_end = pos.saturating_add(len);
-    }
-}
-
-#[cfg(rustfs_extent_trace)]
-fn trace_truncate(ctx: u32, h: u32, ino: u64, size: u64) {
-    let Some(files) = files_of(ctx) else { return };
-    let Some(fd) = files.get_mut(h as usize) else { return };
-    let t = &mut fd.trace;
-    t.ino = ino;
-    if t.flags & TRACE_SEEN_WRITE == 0 {
-        // Keep the last truncate before the first write: linkers often open
-        // with O_TRUNC (size 0) and then ftruncate to the output size.
-        t.pre_trunc_size = size;
-        if size != 0 {
-            t.flags |= TRACE_PRE_TRUNC;
-        }
-    }
-    t.flags |= TRACE_SEEN_TRUNC;
-    t.truncs += 1;
-    t.size = size;
-    if size < t.max_end {
-        t.max_end = size;
-    }
-}
-
 struct FileData {
     map: extent::ExtentMap<FileExtents>,
-    #[cfg(rustfs_extent_trace)]
-    trace: FileTrace,
 }
 
-#[cfg(not(rustfs_extent_trace))]
 const _: () = assert!(core::mem::size_of::<FileData>() <= 40);
 
 impl FileData {
     fn new() -> Self {
         Self {
             map: extent::ExtentMap::from_store(FileExtents::new()),
-            #[cfg(rustfs_extent_trace)]
-            trace: FileTrace::new(),
         }
     }
 }
@@ -829,6 +604,24 @@ fn direct_write_prepare(ctx: u32, h: u32, off: u64, end: u64) -> Option<(u64, u6
     }
     let files = files_of(ctx)?;
     let fd = files.get_mut(h as usize)?;
+    let page = PAGE_SIZE as u64;
+    let map_len = fd.map.len();
+    if map_len == 0 {
+        // A one-shot small write already stays a single extent and dense
+        // packing must not spend a whole page on tiny files.
+        return None;
+    }
+    let mut total = 0u64;
+    if map_len <= 64 {
+        for e in fd.map.extents_ctx(&ctx) {
+            total = total.saturating_add(e.len);
+        }
+        if total < page {
+            return None;
+        }
+    } else {
+        total = u64::MAX;
+    }
     let dist;
     {
         let mut segs = fd.map.segments_ctx(off, u64::MAX, &ctx);
@@ -838,7 +631,6 @@ fn direct_write_prepare(ctx: u32, h: u32, off: u64, end: u64) -> Option<(u64, u6
         }
         dist = seg.len;
     }
-    let page = PAGE_SIZE as u64;
     let aligned = off & !(page - 1);
     let start = if aligned < off {
         let gap = off - aligned;
@@ -856,22 +648,6 @@ fn direct_write_prepare(ctx: u32, h: u32, off: u64, end: u64) -> Option<(u64, u6
         off
     };
     let next_exists = dist < u64::MAX - off;
-    let map_len = fd.map.len();
-    let mut total = 0u64;
-    if map_len == 0 {
-        // A one-shot small write already stays a single extent and dense
-        // packing must not spend a whole page on tiny files.
-        return None;
-    } else if map_len <= 64 {
-        for e in fd.map.extents_ctx(&ctx) {
-            total = total.saturating_add(e.len);
-        }
-        if total < page {
-            return None;
-        }
-    } else {
-        total = u64::MAX;
-    }
     let mut growth = page;
     let cap = 16 * 1024 * 1024u64;
     while growth <= total && growth < cap {
@@ -1028,11 +804,19 @@ pub extern "C" fn rustfs_ns_lookup_iget(
     let _g = Guard::new(ctx);
     let Some(ns) = ns_of(ctx) else { return -5 };
     let name = unsafe { name_at(name, len) };
-    let st = match ns.lookup_open(parent, name) {
-        Ok(Some(st)) => st,
+    let ino = match ns.lookup(parent, name) {
+        Ok(Some(ino)) => ino,
         Ok(None) => return 0,
         Err(e) => return errno(e),
     };
+    let Some(st) = ns.stat(ino) else { return -2 };
+    let auxv = match ns.aux(ino) {
+        Ok(v) => v,
+        Err(e) => return errno(e),
+    };
+    if let Err(e) = ns.open(ino) {
+        return errno(e);
+    }
     unsafe {
         if let Some(v) = kind.as_mut() {
             *v = kind_code(st.kind);
@@ -1047,10 +831,10 @@ pub extern "C" fn rustfs_ns_lookup_iget(
             *v = st.mode as u32;
         }
         if let Some(v) = aux.as_mut() {
-            *v = st.aux as u64;
+            *v = auxv;
         }
     }
-    st.ino as i64
+    ino as i64
 }
 
 /// Fetch inode metadata and mark the namespace node open in one lock. The VFS
@@ -1081,39 +865,26 @@ pub extern "C" fn rustfs_ns_lookup_or_create_file(
     let Some(ns) = ns_of(ctx) else { return -5 };
     let name = unsafe { name_at(name, len) };
     let mut made = 0u8;
-    let (ino, k, nl, sz, md, ax) = if !create {
-        match ns.lookup_open(parent, name) {
-            Ok(Some(st)) => (
-                st.ino,
-                kind_code(st.kind),
-                st.nlink,
-                st.size,
-                st.mode as u32,
-                st.aux as u64,
-            ),
-            Ok(None) => return 0,
-            Err(e) => return errno(e),
-        }
-    } else {
-        let (ino, new_file) = match ns.lookup_or_create(parent, name, namespace::Kind::File) {
-            Ok(v) => v,
-            Err(e) => return errno(e),
-        };
-        if !new_file {
-            let st = match ns.open_stat(ino) {
-                Ok(Some(st)) => st,
-                Ok(None) => return -2,
+    let (ino, k, nl, sz, md, ax) = match ns.lookup(parent, name) {
+        Ok(Some(ino)) => {
+            let Some(st) = ns.stat(ino) else { return -2 };
+            let auxv = match ns.aux(ino) {
+                Ok(v) => v,
                 Err(e) => return errno(e),
             };
-            (
-                ino,
-                kind_code(st.kind),
-                st.nlink,
-                st.size,
-                st.mode as u32,
-                st.aux as u64,
-            )
-        } else {
+            if let Err(e) = ns.open(ino) {
+                return errno(e);
+            }
+            (ino, kind_code(st.kind), st.nlink, st.size, st.mode as u32, auxv)
+        }
+        Ok(None) => {
+            if !create {
+                return 0;
+            }
+            let ino = match ns.create(parent, name, namespace::Kind::File) {
+                Ok(ino) => ino,
+                Err(e) => return errno(e),
+            };
             let Some(h) = alloc_file_data(ctx) else {
                 let _ = ns.unlink(parent, name);
                 return -12;
@@ -1128,6 +899,7 @@ pub extern "C" fn rustfs_ns_lookup_or_create_file(
             made = 1;
             (ino, kind_code(namespace::Kind::File), 1u32, 0u64, mode & 0o7777, h as u64 + 1)
         }
+        Err(e) => return errno(e),
     };
     unsafe {
         *created = made;
@@ -1162,11 +934,14 @@ pub extern "C" fn rustfs_ns_iget(
 ) -> i64 {
     let _g = Guard::new(ctx);
     let Some(ns) = ns_of(ctx) else { return -5 };
-    let st = match ns.open_stat(ino) {
-        Ok(Some(st)) => st,
-        Ok(None) => return -2,
+    let Some(st) = ns.stat(ino) else { return -2 };
+    let auxv = match ns.aux(ino) {
+        Ok(v) => v,
         Err(e) => return errno(e),
     };
+    if let Err(e) = ns.open(ino) {
+        return errno(e);
+    }
     unsafe {
         if let Some(v) = kind.as_mut() {
             *v = kind_code(st.kind);
@@ -1181,7 +956,7 @@ pub extern "C" fn rustfs_ns_iget(
             *v = st.mode as u32;
         }
         if let Some(v) = aux.as_mut() {
-            *v = st.aux as u64;
+            *v = auxv;
         }
     }
     0
@@ -1511,230 +1286,6 @@ pub extern "C" fn rustfs_file_hist(ctx: u32, counts: *mut u64, n: u32) -> i64 {
         total += 1;
     }
     total
-}
-
-#[cfg(rustfs_extent_trace)]
-const TRACE_HEADER: usize = 24;
-
-#[cfg(rustfs_extent_trace)]
-fn trace_shape(fd: &FileData, ctx: &u32) -> (u64, u64, u64, u64) {
-    let mut extents = 0u64;
-    let mut mapped = 0u64;
-    let mut phys_gap = 0u64;
-    let mut logical_gap = 0u64;
-    let mut prev: Option<extent::Extent> = None;
-    for e in fd.map.extents_ctx(ctx) {
-        extents += 1;
-        mapped += e.len;
-        if let Some(p) = prev {
-            if p.end() == e.foff {
-                if p.doff + p.len != e.doff {
-                    phys_gap += 1;
-                }
-            } else {
-                logical_gap += 1;
-            }
-        }
-        prev = Some(e);
-    }
-    (extents, mapped, phys_gap, logical_gap)
-}
-
-#[cfg(rustfs_extent_trace)]
-fn trace_active(t: &FileTrace) -> bool {
-    t.writes != 0 || t.truncs != 0 || t.allocs != 0
-}
-
-#[cfg(rustfs_extent_trace)]
-#[no_mangle]
-pub extern "C" fn rustfs_trace_reset(ctx: u32) -> i64 {
-    let _g = Guard::new(ctx);
-    *trace_agg() = TraceAgg::new();
-    let Some(files) = files_of(ctx) else { return -5 };
-    for i in 0..files.len() {
-        if let Some(fd) = files.get_mut(i) {
-            fd.trace = FileTrace::new();
-        }
-    }
-    0
-}
-
-#[cfg(rustfs_extent_trace)]
-#[no_mangle]
-pub extern "C" fn rustfs_trace_get(ctx: u32, out: *mut u64, n: usize) -> i64 {
-    let _g = Guard::new(ctx);
-    if out.is_null() || n < TRACE_HEADER + TRACE_WSIZE_BINS + TRACE_OFFSET_BINS + TRACE_ALIGN_BINS {
-        return -22;
-    }
-    let Some(files) = files_of(ctx) else { return -5 };
-    let dst = unsafe { core::slice::from_raw_parts_mut(out, n) };
-    for v in dst.iter_mut() {
-        *v = 0;
-    }
-    let mut h = [0u64; TRACE_HEADER];
-    for i in 0..files.len() {
-        let Some(fd) = files.get(i) else { continue };
-        let t = fd.trace;
-        if !trace_active(&t) {
-            continue;
-        }
-        h[0] += 1;
-        h[5] += t.writes as u64;
-        h[6] += t.write_bytes;
-        h[7] += t.overwrite_bytes;
-        h[8] += t.new_bytes;
-        h[9] += t.allocs as u64;
-        h[10] += t.alloc_bytes;
-        h[11] += t.interleave_events as u64;
-        h[12] += t.interleave_allocs;
-        let (extents, mapped, phys_gap, logical_gap) = trace_shape(fd, &ctx);
-        h[13] += extents;
-        h[14] += mapped;
-        h[15] += t.size.saturating_sub(mapped);
-        h[16] += phys_gap;
-        h[17] += logical_gap;
-        if extents > 1 {
-            h[18] += 1;
-        }
-        if extents > 8 {
-            h[19] += 1;
-        }
-        if extents > h[20] {
-            h[20] = extents;
-        }
-        if t.flags & TRACE_PRE_TRUNC != 0 {
-            h[1] += 1;
-            h[21] += t.pre_trunc_size;
-            h[22] += mapped;
-            if t.pre_trunc_size == t.size {
-                h[2] += 1;
-            }
-        } else if t.writes != 0 && t.truncs == 0 {
-            h[3] += 1;
-        } else if t.writes == 0 && t.truncs != 0 {
-            h[4] += 1;
-        }
-    }
-    dst[..TRACE_HEADER].copy_from_slice(&h);
-    let a = trace_agg();
-    for (i, v) in a.write_size.iter().enumerate() {
-        dst[TRACE_HEADER + i] = *v;
-    }
-    let off = TRACE_HEADER + TRACE_WSIZE_BINS;
-    for (i, v) in a.offset.iter().enumerate() {
-        dst[off + i] = *v;
-    }
-    let al = off + TRACE_OFFSET_BINS;
-    for (i, v) in a.align.iter().enumerate() {
-        dst[al + i] = *v;
-    }
-    0
-}
-
-#[cfg(rustfs_extent_trace)]
-#[no_mangle]
-pub extern "C" fn rustfs_trace_file(ctx: u32, ino: u64, out: *mut u64, n: usize) -> i64 {
-    let _g = Guard::new(ctx);
-    if out.is_null() || n < 19 {
-        return -22;
-    }
-    let Some(files) = files_of(ctx) else { return -5 };
-    let dst = unsafe { core::slice::from_raw_parts_mut(out, n) };
-    for v in dst.iter_mut() {
-        *v = 0;
-    }
-    for i in 0..files.len() {
-        let Some(fd) = files.get(i) else { continue };
-        let t = fd.trace;
-        if t.ino != ino || !trace_active(&t) {
-            continue;
-        }
-        let (extents, mapped, phys_gap, logical_gap) = trace_shape(fd, &ctx);
-        dst[0] = 1;
-        dst[1] = t.ino;
-        dst[2] = t.size;
-        dst[3] = extents;
-        dst[4] = mapped;
-        dst[5] = t.size.saturating_sub(mapped);
-        dst[6] = t.writes as u64;
-        dst[7] = t.write_bytes;
-        dst[8] = t.overwrite_bytes;
-        dst[9] = t.new_bytes;
-        dst[10] = t.allocs as u64;
-        dst[11] = t.interleave_events as u64;
-        dst[12] = t.interleave_allocs;
-        dst[13] = t.flags as u64;
-        dst[14] = t.pre_trunc_size;
-        dst[15] = phys_gap;
-        dst[16] = logical_gap;
-        dst[17] = t.first_write_off;
-        dst[18] = t.first_write_len;
-        return 0;
-    }
-    -2
-}
-
-#[cfg(rustfs_extent_trace)]
-#[no_mangle]
-pub extern "C" fn rustfs_trace_top(
-    ctx: u32,
-    k: usize,
-    inos: *mut u64,
-    exts: *mut u64,
-    sizes: *mut u64,
-    mapped: *mut u64,
-) -> i64 {
-    let _g = Guard::new(ctx);
-    if inos.is_null() || exts.is_null() || sizes.is_null() || mapped.is_null() || k == 0 {
-        return -22;
-    }
-    let Some(files) = files_of(ctx) else { return -5 };
-    let kk = core::cmp::min(k, 8);
-    let mut ti = [0u64; 8];
-    let mut te = [0u64; 8];
-    let mut ts = [0u64; 8];
-    let mut tm = [0u64; 8];
-    let mut count = 0usize;
-    for i in 0..files.len() {
-        let Some(fd) = files.get(i) else { continue };
-        let t = fd.trace;
-        if !trace_active(&t) || t.ino == 0 {
-            continue;
-        }
-        let (extents, mp, _, _) = trace_shape(fd, &ctx);
-        let mut pos = count.min(kk);
-        if pos == kk {
-            let last = kk - 1;
-            if extents < te[last] || (extents == te[last] && t.size <= ts[last]) {
-                continue;
-            }
-            pos = last;
-        } else {
-            count += 1;
-        }
-        while pos > 0 && (extents > te[pos - 1] || (extents == te[pos - 1] && t.size > ts[pos - 1])) {
-            ti[pos] = ti[pos - 1];
-            te[pos] = te[pos - 1];
-            ts[pos] = ts[pos - 1];
-            tm[pos] = tm[pos - 1];
-            pos -= 1;
-        }
-        ti[pos] = t.ino;
-        te[pos] = extents;
-        ts[pos] = t.size;
-        tm[pos] = mp;
-    }
-    let out_i = unsafe { core::slice::from_raw_parts_mut(inos, kk) };
-    let out_e = unsafe { core::slice::from_raw_parts_mut(exts, kk) };
-    let out_s = unsafe { core::slice::from_raw_parts_mut(sizes, kk) };
-    let out_m = unsafe { core::slice::from_raw_parts_mut(mapped, kk) };
-    for j in 0..kk {
-        out_i[j] = ti[j];
-        out_e[j] = te[j];
-        out_s[j] = ts[j];
-        out_m[j] = tm[j];
-    }
-    count as i64
 }
 
 /// Backing-file data range of one file for range-scoped fsync.
@@ -2071,8 +1622,6 @@ pub extern "C" fn rustfs_truncate_file(ctx: u32, h: u32, ino: u64, size: u64) {
             fd.map.truncate_ctx(size, &ctx);
         }
     }
-    #[cfg(rustfs_extent_trace)]
-    trace_truncate(ctx, h, ino, size);
     if let Some(ns) = ns_of(ctx) {
         let _ = ns.set_size(ino, size);
     }
@@ -2196,8 +1745,6 @@ pub extern "C" fn rustfs_write_prepare(
         return -22;
     }
     let Some(end) = pos.checked_add(len) else { return -75 };
-    #[cfg(rustfs_extent_trace)]
-    trace_prepare(ctx, h, pos, len);
     let mut off = pos;
     let mut i = 0u32;
     let mut covered = 0u64;
@@ -2256,10 +1803,12 @@ pub extern "C" fn rustfs_write_prepare(
 pub extern "C" fn rustfs_write_set_size(ctx: u32, ino: u64, size: u64) -> i64 {
     let _g = Guard::new(ctx);
     let Some(ns) = ns_of(ctx) else { return -5 };
-    match ns.set_size_if_larger(ino, size) {
-        Ok(()) => 0,
-        Err(e) => errno(e),
+    if ns.stat(ino).is_some_and(|st| size > st.size) {
+        if let Err(e) = ns.set_size(ino, size) {
+            return errno(e);
+        }
     }
+    0
 }
 
 #[no_mangle]
@@ -2278,11 +1827,11 @@ pub extern "C" fn rustfs_write_commit(
     if let Err(e) = fd.map.insert_ctx(pos, doff, len, &ctx) {
         return errno(e);
     }
-    #[cfg(rustfs_extent_trace)]
-    trace_alloc(ctx, h, ino, pos, len);
     if let Some(ns) = ns_of(ctx) {
         let end = pos.saturating_add(len);
-        let _ = ns.set_size_if_larger(ino, end);
+        if ns.stat(ino).is_some_and(|st| end > st.size) {
+            let _ = ns.set_size(ino, end);
+        }
     }
     0
 }
