@@ -109,9 +109,11 @@ jobs:
           node -e 'const t0=process.hrtime.bigint(); console.log(`node-inline: start node=${process.version} uptime_ms=${Math.round(process.uptime()*1000)}`); console.log(`node-inline: end internal_ms=${(Number(process.hrtime.bigint()-t0)/1e6).toFixed(2)}`)'
 
       - name: empty-js-1
+        if: matrix.variant != 'shell-only'
         uses: ./experiments/bench/empty_js_action
 
       - name: empty-composite-1
+        if: matrix.variant != 'shell-only'
         uses: ./experiments/bench/empty_composite_action
 
       - name: normal-shell-2
@@ -122,9 +124,11 @@ jobs:
           node -e 'const t0=process.hrtime.bigint(); console.log(`node-inline: start node=${process.version} uptime_ms=${Math.round(process.uptime()*1000)}`); console.log(`node-inline: end internal_ms=${(Number(process.hrtime.bigint()-t0)/1e6).toFixed(2)}`)'
 
       - name: empty-js-2
+        if: matrix.variant != 'shell-only'
         uses: ./experiments/bench/empty_js_action
 
       - name: empty-composite-2
+        if: matrix.variant != 'shell-only'
         uses: ./experiments/bench/empty_composite_action
 
       - name: normal-shell-3
