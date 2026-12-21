@@ -78,7 +78,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [create_only, create_write]
+        variant: [write_append, truncate_only, open_trunc]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 4
     steps:
@@ -109,15 +109,23 @@ jobs:
             truncate -s 128M /tmp/rf.img
             mount -t rustfs /tmp/rf.img /tmp/rf-m
             case "$VARIANT" in
-              create_only)
+              write_append)
                 touch /tmp/rf-m/f
-                test -f /tmp/rf-m/f
+                echo hello >> /tmp/rf-m/f
+                test "$(cat /tmp/rf-m/f)" = hello
                 rm /tmp/rf-m/f
                 ;;
-              create_write)
+              truncate_only)
                 touch /tmp/rf-m/f
-                echo hello > /tmp/rf-m/f
-                test "$(cat /tmp/rf-m/f)" = hello
+                truncate -s 4096 /tmp/rf-m/f
+                truncate -s 0 /tmp/rf-m/f
+                test "$(stat -c %s /tmp/rf-m/f)" = 0
+                rm /tmp/rf-m/f
+                ;;
+              open_trunc)
+                touch /tmp/rf-m/f
+                : > /tmp/rf-m/f
+                test "$(stat -c %s /tmp/rf-m/f)" = 0
                 rm /tmp/rf-m/f
                 ;;
             esac
