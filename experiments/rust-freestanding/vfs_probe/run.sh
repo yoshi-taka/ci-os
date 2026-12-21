@@ -709,6 +709,96 @@ umount "$MNT" || fail "small umount2"
 rmmod rustfs_probe || fail "small rmmod"
 umount "$SMALL" || fail "small tmpfs umount"
 
+# Normal writer ENOSPC: a small host tmpfs is the physical upper bound for
+# the single backing file. Once it is full, writes must fail/partially fail
+# with ENOSPC without corrupting committed data, and workspace destroy/delete
+# (unmount + remove backing) must reclaim the space so a fresh mount works.
+stamp "== normal writer ENOSPC and bulk reclaim =="
+NORM=/tmp/rustfs-enospc-host
+umount "$NORM" 2>/dev/null || true
+rm -rf "$NORM"
+mkdir -p "$NORM"
+mount -t tmpfs -o size=4m tmpfs "$NORM" || fail "enospc tmpfs mount"
+insmod "$HERE/rustfs_probe.ko" || fail "enospc insmod"
+mount -t rustfs "$NORM/backing.img" "$MNT" || fail "enospc mount"
+python3 - "$MNT" "$NORM" <<'PY' || fail "normal writer ENOSPC"
+import errno, hashlib, os, sys
+root, host = sys.argv[1], sys.argv[2]
+keep = os.path.join(root, "keep")
+data = bytes((i * 29 + 7) & 255 for i in range(512 * 1024))
+with open(keep, "wb") as f:
+    f.write(data)
+keep_sum = hashlib.sha256(data).hexdigest()
+
+fill = os.path.join(root, "fill")
+fd = os.open(fill, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+expected = bytearray()
+chunk_size = 64 * 1024
+err = None
+for i in range(256):
+    remaining = bytes([i & 255]) * chunk_size
+    while remaining:
+        try:
+            n = os.write(fd, remaining)
+        except OSError as e:
+            if e.errno == errno.ENOSPC:
+                err = e
+                break
+            raise
+        assert n > 0, "write returned 0 without ENOSPC"
+        expected.extend(remaining[:n])
+        remaining = remaining[n:]
+    if err is not None:
+        break
+os.close(fd)
+assert err is not None, "fill write never hit ENOSPC"
+assert len(expected) >= 1024 * 1024, f"only wrote {len(expected)} bytes"
+assert os.path.getsize(fill) == len(expected), (
+    os.path.getsize(fill), len(expected))
+with open(fill, "rb") as f:
+    assert f.read() == expected, "fill content mismatch after ENOSPC"
+with open(keep, "rb") as f:
+    assert hashlib.sha256(f.read()).hexdigest() == keep_sum, "keep changed"
+
+# An append to an already committed file must fail without altering it.
+try:
+    fd = os.open(keep, os.O_WRONLY | os.O_APPEND)
+    try:
+        n = os.write(fd, b"X" * 4096)
+        raise AssertionError(f"append wrote {n} bytes on a full host")
+    except OSError as e:
+        assert e.errno == errno.ENOSPC, e
+    finally:
+        os.close(fd)
+except AssertionError:
+    raise
+with open(keep, "rb") as f:
+    assert hashlib.sha256(f.read()).hexdigest() == keep_sum, "failed append changed keep"
+
+# The backing file's physical/logical size stays within the host tmpfs limit.
+cap = os.statvfs(host)
+limit = cap.f_blocks * cap.f_frsize
+backing = os.stat(os.path.join(host, "backing.img"))
+assert backing.st_size <= limit, (backing.st_size, limit)
+PY
+umount "$MNT" || fail "enospc umount"
+rm -f "$NORM/backing.img"
+mount -t rustfs "$NORM/backing.img" "$MNT" || fail "enospc recreate mount"
+python3 - "$MNT" <<'PY' || fail "normal writer forward progress after reclaim"
+import os, sys
+root = sys.argv[1]
+assert not os.path.exists(os.path.join(root, "fill"))
+payload = bytes((i * 47 + 3) & 255 for i in range(1024 * 1024))
+with open(os.path.join(root, "fresh"), "wb") as f:
+    f.write(payload)
+with open(os.path.join(root, "fresh"), "rb") as f:
+    assert f.read() == payload
+PY
+umount "$MNT" || fail "enospc remount umount"
+rmmod rustfs_probe || fail "enospc rmmod"
+umount "$NORM" || fail "enospc host tmpfs umount"
+rm -rf "$NORM"
+
 stamp "== storage backends: multi/cpu/mem/block =="
 be_check() { # label
 	local label=$1 dir
