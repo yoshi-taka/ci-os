@@ -370,8 +370,8 @@ module_param_cb(rustfs_file_hist, &rustfs_file_hist_ops, NULL, 0444);
 MODULE_PARM_DESC(rustfs_file_hist,
 		 "non-empty file extent-count histogram (evaluation)");
 
-#ifdef RUSTFS_EXTENT_TRACE
 static unsigned int rustfs_live_chunks;
+#ifdef RUSTFS_EXTENT_TRACE
 static atomic64_t rustfs_trace_chunk_bytes = ATOMIC64_INIT(0);
 
 static int rustfs_trace_get_param(char *buf, const struct kernel_param *kp)
