@@ -8,6 +8,28 @@ insmod experiments/rust-freestanding/vfs_probe/rustfs_probe.ko
 truncate -s 128M /tmp/rf.img
 mount -t rustfs /tmp/rf.img /tmp/rf-m
 touch /tmp/rf-m/f
+tr=/sys/kernel/tracing
+if [ -d "$tr" ]; then
+	mountpoint -q "$tr" || mount -t tracefs nodev "$tr" 2>/dev/null || true
+	if [ -f "$tr/kprobe_events" ]; then
+		echo 0 > "$tr/tracing_on" 2>/dev/null || true
+		echo > "$tr/trace" 2>/dev/null || true
+		echo > "$tr/kprobe_events" 2>/dev/null || true
+		for spec in \
+			"p:iter rustfs_write_iter" \
+			"p:wp rustfs_write_prepare" \
+			"r:wpr rustfs_write_prepare" \
+			"p:wc rustfs_write_commit" \
+			"r:wcr rustfs_write_commit" \
+			"p:lock kfs_lock" \
+			"p:copy kfs_stat_copy" \
+			"p:back kfs_stat_backing_call"; do
+			echo "$spec" >> "$tr/kprobe_events" 2>> /tmp/kprobe.err || echo "kprobe fail: $spec" >> /tmp/kprobe.err
+		done
+		echo 1 > "$tr/events/kprobes/enable" 2>/dev/null || true
+		echo 1 > "$tr/tracing_on" 2>/dev/null || true
+	fi
+fi
 case "$variant" in
 python5)
 	python3 -c 'open("/tmp/rf-m/f", "w").write("hello")' > /tmp/w.out 2> /tmp/w.err &
@@ -51,23 +73,25 @@ if [ -e "/proc/$p" ]; then
 	cat "/proc/$p/status" 2>&1 || true
 	echo "stat:"
 	cat "/proc/$p/stat" 2>&1 || true
+	echo "kprobe_err:"
+	cat /tmp/kprobe.err 2>/dev/null || true
+	echo "trace_tail:"
+	if [ -r "$tr/trace" ]; then
+		tail -120 "$tr/trace" 2>&1 | head -240
+	fi
+	echo "kprobe_profile:"
+	cat "$tr/kprobe_profile" 2>/dev/null || true
+	echo "stack_try:"
+	timeout 2 cat "/proc/$p/stack" 2>&1 || echo "stack_rc=$?"
 	echo "sysrq=$(cat /proc/sys/kernel/sysrq 2>/dev/null || echo NA)"
 	dmesg -c > /dev/null 2>&1 || true
 	echo 1 > /proc/sys/kernel/sysrq 2>&1 || true
-	echo "sysrq-after=$(cat /proc/sys/kernel/sysrq 2>/dev/null || echo NA)"
-	echo TRIGGER_SYSRQ_L
-	echo l > /proc/sysrq-trigger 2>&1 || true
-	sleep 1
-	l_rc=$?
-	dmesg -c > /tmp/dm_l 2>/dev/null || true
-	echo "sysrq_l_rc=$l_rc dm_l_lines=$(wc -l < /tmp/dm_l 2>/dev/null || echo 0)"
-	cat /tmp/dm_l
 	echo TRIGGER_SYSRQ_T
 	echo t > /proc/sysrq-trigger 2>&1 || true
 	sleep 1
 	dmesg -c > /tmp/dm_t 2>/dev/null || true
 	echo "dm_t_lines=$(wc -l < /tmp/dm_t 2>/dev/null || echo 0)"
-	grep -B5 -A80 -E "python3|rustfs" /tmp/dm_t | head -200 || true
+	grep -B2 -A80 "pid:$p " /tmp/dm_t | head -120 || true
 fi
 echo DIAG_DONE
 exit 0
