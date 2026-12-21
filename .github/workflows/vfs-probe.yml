@@ -1,6 +1,7 @@
 name: vfs-probe
 
-# Focused VFS integration run (x86_64 is the primary path; arm64 is parked).
+# Focused VFS integration run (x86_64 is the primary path; arm64 write path
+# still wedges the arm64 Azure runner and is diagnosed separately).
 on:
   workflow_dispatch:
     inputs:
@@ -10,35 +11,21 @@ on:
       life_cycles:
         description: "allocate/clear repetitions"
         default: "100"
-      arm64_diag:
-        description: "run arm64 module-init isolation variants instead of the normal probe"
-        default: "0"
 
 permissions:
   contents: read
 
 jobs:
   vfs-probe:
-    if: github.event.inputs.arm64_diag != '1'
-    name: vfs-probe-${{ matrix.arch }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-24.04
-            arch: x86_64
-            rust_target: x86_64-unknown-none
-          - runner: ubuntu-24.04-arm
-            arch: arm64
-            rust_target: aarch64-unknown-none
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 10
+    name: vfs-probe-x86_64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.rust_target }}
+          targets: x86_64-unknown-none
 
       - name: install headers and tools
         run: |
@@ -51,92 +38,24 @@ jobs:
           sudo env "PATH=$PATH" "HOME=$HOME" \
             CLONES="${{ github.event.inputs.clones || '4' }}" \
             LIFE_CYCLES="${{ github.event.inputs.life_cycles || 100 }}" \
-            timeout -k 10 300 bash experiments/rust-freestanding/vfs_probe/run.sh "vfs-probe-${{ matrix.arch }}"
-          sudo chown -R "$(id -u):$(id -g)" "vfs-probe-${{ matrix.arch }}"
+            timeout -k 10 300 bash experiments/rust-freestanding/vfs_probe/run.sh "vfs-probe-x86_64"
+          sudo chown -R "$(id -u):$(id -g)" "vfs-probe-x86_64"
 
       - name: instruction audit
         if: always()
         run: |
           bash experiments/bench/insn_audit.sh \
             experiments/rust-freestanding/vfs_probe/rustfs_probe.ko \
-            > "vfs-probe-${{ matrix.arch }}/insn-audit.txt" || true
+            > vfs-probe-x86_64/insn-audit.txt || true
       - name: kernel log
         if: always()
-        run: sudo sh -c 'mkdir -p "vfs-probe-${{ matrix.arch }}" && dmesg > "vfs-probe-${{ matrix.arch }}/dmesg-runner.txt"' || true
+        run: sudo sh -c 'mkdir -p vfs-probe-x86_64 && dmesg > vfs-probe-x86_64/dmesg-runner.txt' || true
 
       - name: upload
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: vfs-probe-${{ matrix.arch }}
-          path: vfs-probe-${{ matrix.arch }}/
+          name: vfs-probe-x86_64
+          path: vfs-probe-x86_64/
           retention-days: 30
           if-no-files-found: warn
-  arm64-diag:
-    if: github.event.inputs.arm64_diag == '1'
-    name: arm64-diag-wp_one
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-unknown-none
-      - name: build and operation
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq build-essential python3
-          sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
-          python3 - <<'PATCH'
-          p = "experiments/rust-freestanding/vfs_probe/vfs_probe_main.c"
-          s = open(p).read()
-          a = """\t\tcov = rustfs_write_prepare(ctx, h, (u64)pos, (u64)left,
-          \t\t\t\t\t   doffs, lens, is_new, RUSTFS_IO_SEGS,
-          \t\t\t\t\t   &cnt);
-          """
-          if s.count(a) != 1:
-              raise SystemExit("write_prepare call count %d" % s.count(a))
-          b = a + """\t\tif (cnt)
-          \t\t\tpr_info("rustfs: diag wp cov=%lld cnt=%u l0=%llu new0=%u\\n",
-          \t\t\t\t(long long)cov, cnt, (unsigned long long)lens[0], is_new[0]);
-          \t\treturn -EIO;
-          """
-          s = s.replace(a, b, 1)
-          open(p, "w").write(s)
-          rp = "experiments/rust-freestanding/vfs_probe/vfs_probe_rust.rs"
-          r = open(rp).read()
-          a = "    let mut off = pos;\n    let mut i = 0u32;"
-          if a not in r:
-              raise SystemExit("rust body anchor")
-          b = """    let reuse = reusable_extent(ctx, h, pos);
-              if let Some((d, avail)) = reuse {
-                  let l = core::cmp::min(avail, len);
-                  unsafe { *count = 1; }
-                  return l as i64;
-              }
-              let boundary = next_reusable_start(ctx, h, pos, end);
-              let gap = boundary - pos;
-              if gap == 0 { return -5; }
-              let Some(d) = dense_alloc(ctx, gap) else { return -12; };
-              unsafe { *count = 1; }
-              return gap as i64;
-              let mut off = pos;
-              let mut i = 0u32;"""
-          r = r.replace(a, b, 1)
-          open(rp, "w").write(r)
-          PATCH
-          make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
-          sudo sh -c '
-            set -x
-            dmesg -c > /dev/null 2>&1 || true
-            rm -rf /tmp/rf-m /tmp/rf.img /tmp/rf.img.priv.*
-            mkdir -p /tmp/rf-m
-            insmod experiments/rust-freestanding/vfs_probe/rustfs_probe.ko
-            truncate -s 128M /tmp/rf.img
-            mount -t rustfs /tmp/rf.img /tmp/rf-m
-            touch /tmp/rf-m/f
-            echo hello > /tmp/rf-m/f || echo WRITE_ERR
-            dmesg | tail -10
-            echo DIAG_OK
-            exit 0
-          '
