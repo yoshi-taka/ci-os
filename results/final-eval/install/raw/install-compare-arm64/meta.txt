@@ -1,0 +1,20 @@
+date=Mon Dec 21 22:09:04 UTC 2026
+arch=arm64
+release=7.0.0-1020-azure
+module_bundle=/home/runner/work/ci-os/ci-os/.github/rustfs-action/modules/rustfs_probe-7.0.0-1020-azure-arm64-r1.bundle
+module_sha256=91b5753526ede13c1da6827e1fba39dbc24837a9d5247f5a9a89d196672a0917
+module_rustfs_fs_rev=1
+module_vermagic=7.0.0-1020-azure SMP preempt mod_unload modversions aarch64
+repo_head=c2a8abee4086d892f3958fc6672430468d3c405b
+node=v22.24.0
+npm=10.9.9
+work=/home/runner/work/_temp/install-eval-work
+Linux runnervm0bzw9 7.0.0-1020-azure #21~24.04.2-Ubuntu SMP PREEMPT Tue Nov 10 01:19:17 UTC 2026 aarch64 aarch64 aarch64 GNU/Linux
+4
+               total        used        free      shared  buff/cache   available
+Mem:     16715898880  1229316096 13889355776    49586176  1896562688 15486582784
+Swap:     3221221376           0  3221221376
+Filesystem     Type    1B-blocks        Used    Available Use% Mounted on
+/dev/root      ext4 154894188544 41319047168 113558364160  27% /
+/dev/root      ext4 154894188544 41319047168 113558364160  27% /
+/      ext4   /dev/sda1

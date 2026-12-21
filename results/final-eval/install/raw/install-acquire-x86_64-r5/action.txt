@@ -1,0 +1,8 @@
+arch=x86_64
+rep=5
+mounted=true
+fallback=false
+module_source=prebuilt
+module_origin=bundled
+timings=verify_ms=88.9;insmod_ms=9;mount_ms=6.6;total_ms=121.6
+7.0.0-1018-aws

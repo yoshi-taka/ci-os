@@ -72,10 +72,25 @@ Core mutex 分割は製品経路に含めていません。
   build / test / cleanup、checkpoint・clone・Lazy Restore 不使用）と標準 ext4 ジョブを比較。
   Action 取得・実行・FS 初期化を job 全体から除外せず、工程別と job 全体の中央値・範囲・
   成功率を記録しました。
+- **小規模CI・dependency install の再検証** — `install-eval` run `50910905573`（x86_64 / arm64）。
+  同一 runner 上で A 通常 ext4 / B 手動 mount / C Action mount を同一 module revision・同一入力・
+  同一 toolchain・同一 cache 状態で乱順 5 回比較（local offline / registry offline / registry online、
+  性能 90 run + syscall 90 run、全 180 run 成功）。詳細は
+  **[results/final-eval/install-eval.md](results/final-eval/install-eval.md)**。
+  - 小規模CIの dependency install に再現性のある劣化はありません。install の Action/ext4 比は
+    x86_64 0.958–0.986、arm64 0.994–1.028、Action/manual 比も 0.982–1.032 で差は range 内。
+    前回の job-level 値 558→1154 ms / 955→1552 ms は cross-runner 雑音で再現せず、原因ではありません。
+  - 導入後（checkout/install/build/test）の Action/ext4 比は x86_64 0.942–0.983、
+    arm64 0.974–0.989（全 6 条件で Action ≤ ext4）。小規模CIでも ext4 同等以上です。
+  - 導入固定費は分離評価: Action 取得 543.6 ms arm64 / 1629.6 ms x86_64（fresh runner 5 回中央値、
+    range 423–2023 ms）、action script の verify/insmod/mount 合計 54.7 / 71.7 ms、
+    manual との cleanup 差 約 24–30 ms。これらは post-intro 性能とは別軸です。
+  - syscall 分解では offline→online の network syscall が 6–9→106–156 calls、wait が増える一方、
+    file 生成数・bytes・symlink/hardlink・fsync・cache 状態・FS/mount 先は A/B/C で同一でした。
+    新しいキャッシュ、世代管理、CAS、GC、追加データ構造は導入していません。
 - **結論の要約**: FS 本体は小ファイル metadata / readdir / 1M-file scaling / 低メモリ /
-  disk allocation で優位、mmap read と短い CI job では不利です。今回の短い通常 CI fixture では
-  RustFS Action の固定費（Action 取得 約 0.53 s、実行・初期化 約 0.12–0.29 s）が FS 優位を
-  上回り、job 全体の短縮率は arm64 **-45.1%** / x86_64 **-48.8%**（負は増加）でした。
+  disk allocation で優位、mmap read では不利です。小規模CIの導入後性能も ext4 同等以上で、
+  Action の固定費（Action 取得・検証/load/mount・cleanup）だけを別軸で扱います。
   この結果は追加のアーキテクチャ研究や性能改善の開始理由にはせず、現構成の適用条件・
   既知の制約として扱います。
 

@@ -1,0 +1,5 @@
+
+> ci-os-action-fixture@1.0.0 test
+> node tools/test.mjs
+
+ok 487096 06f544bd4a52e595 lib-alpha,lib-beta

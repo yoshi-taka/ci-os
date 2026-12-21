@@ -1,5 +1,11 @@
 # 最終性能評価（2026-12-22）
 
+> **追記（2026-12-22 最新）**: 小規模CIを正式対象に dependency install と導入固定費を同一 runner
+> A/B/C（ext4 / 手動 RustFS / Action RustFS）で再検証しました。結果は
+> **[install-eval.md](install-eval.md)** を優先してください。install の再現性ある劣化はなく、
+> post-intro は Action ≤ ext4 でした。本ファイルの B 節は cross-runner job-level 参考値として残し、
+> 「小さい fixture のため」という旧解釈は撤回します。
+
 対象は最小構成を確定した最新 RustFS（product code `3383750` / branch commit `10fa425`）です。
 新しい機能・最適化機構は追加せず、既存ベンチマークと公開 Action を使って評価しました。
 評価は二系統に完全に分離しています。
@@ -396,13 +402,11 @@
 
 **RustFS が不利な条件**
 
-- **短い GitHub Actions ジョブ**: Action 取得（中央値 530 ms）と Action 実行・FS 初期化
-  （中央値 118 ms arm64 / 285 ms x86、action 自身の verify+insmod+mount は 56.6 / 67.7 ms）、
-  さらに小さな fixture の dependency install（arm64 1154 vs ext4 558 ms、x86 1552 vs 955 ms）が
-  固定費として乗るため、この通常 CI fixture では job 全体は ext4 より遅く、短縮率は
-  **x86 -48.8%（1.49×）/ arm64 -45.1%（1.45×）** でした。checkout / build / test はほぼ同等です。
-  大量ファイルの restore や長い metadata-heavy workload では FS 本体側の優位が固定費を回収し得ますが、
-  この評価の短い通常 CI 条件では固定費が上回ります。
+- **GitHub Actions の固定費**: 同一 runner A/B/C の再検証 (`install-eval.md`) では dependency install
+  に再現性ある劣化はなく、小規模CIの post-intro（checkout/install/build/test）は Action ≤ ext4 でした。
+  別途計測した導入固定費は Action 取得 543.6 ms arm64 / 1629.6 ms x86（fresh runner 5 回中央値、
+  range 423–2023 ms）、action script verify/insmod/mount 合計 54.7 / 71.7 ms、Action post wrapper の
+  cleanup 差 約 24–30 ms です。固定費は post-intro 性能と分離して扱います。
 - **mmap read / write_touch**: cold/warm read fault は ext4 より遅く、arm64 では tmpfs より遅い
   （arm64 cold 372 vs ext4 74 / tmpfs 224 ns/page、x86 157 vs 81 / 142）。
   writable mmap の write_msync は ext4 より速い（arm64 19.7µs vs 60.6µs、x86 10.6 vs 31.6µs）
@@ -424,6 +428,11 @@ RustFS job は最初に `uses: yoshi-taka/ci-os@instant-clone-kernel` で worksp
 checkpoint / clone / Lazy Restore は不使用です。失敗 job も success rate に残していますが、
 **全 20 job が成功（5/5、success rate 1.000）** です。
 
+> **注意（2026-12-22 controlled 再検証）**: 下の工程別表は fresh runner 間のばらつきを含む
+> job-level 参考値です。特に dependency install の 558→1154 / 955→1552 ms は同一 runner では
+> 再現せず、cross-runner 雑音と特定しました。正式な小規模CI・install・固定費の結論は
+> `install-eval.md`（同一 runner A/B/C、5 reps、180/180 success）を参照してください。
+
 ### 工程別性能（ms、中央値 [最小–最大]）
 
 | 工程 | arm64 ext4 | arm64 RustFS | x86_64 ext4 | x86_64 RustFS |
@@ -440,12 +449,13 @@ checkpoint / clone / Lazy Restore は不使用です。失敗 job も success ra
 | cleanup（Post hooks + Complete job） | 361.2 [244.3–369.5] | 435.7 [389.6–444.2] | 315.8 [275.1–373.4] | 345.2 [320.5–419.7] |
 | **job 全体 elapsed** | **4510.6 [3876.7–7929.3]** | **6544.9 [5179.5–9517.6]** | **5730.4 [4041.4–12390.3]** | **8529.4 [5588.7–17360.4]** |
 
-- **job 全体の短縮率（RustFS vs 標準 ext4、正が短縮）**: arm64 **-45.1%**（1.45×）、
-  x86_64 **-48.8%**（1.49×）。短い通常 CI fixture では固定の Action 取得・初期化と install 差が
-  支配的で、短縮は negative です。範囲が重なる runner もありますが中央値では一貫して遅い結果です。
+- **job 全体の短縮率（この job-level run）**: arm64 **-45.1%**（1.45×）、x86_64 **-48.8%**（1.49×）。
+  ただしこれは独立 fresh runner 間の雑音と固定費を含む参考値で、dependency install の劣化原因では
+  ありません。同一 runner A/B/C の controlled 評価では post-intro は Action ≤ ext4、install 差は
+  ±3.2% 以内、全工程差は Action の固定 intro/cleanup と harness overhead で説明されます。
 - project fixture は local file dependency（外部 network なし）を使い、同じ checkout / build / test を
-  両条件で実行しています。fixture の build/test 自体は小さく（約 0.15 s）、FS 本体差よりも
-  GitHub runner のセットアップ・Action 取得・runner 雑音が大きい条件です。
+  両条件で実行しています。小規模CIかどうかを性能劣化の理由にせず、registry offline/online を含む
+  同一 runner 再検証を `install-eval.md` に固定しています。
 
 ### CPU・メモリ・ディスク使用量（job 成功 5/5 の中央値）
 
@@ -460,10 +470,9 @@ checkpoint / clone / Lazy Restore は不使用です。失敗 job も success ra
 | success rate | 5/5 (1.000) | 5/5 (1.000) | 5/5 (1.000) | 5/5 (1.000) |
 
 RustFS は同じ 1116 files / 約 7.6 MB apparent data に対して、ext4 workspace の約 19.9 MB に対し
-backing 実 allocation 約 8.5 MB（約 -57%）でした。一方、短い CI では Action 取得・初期化の
-固定費（約 0.6–0.8 s）と runner のセットアップ変動が相対的に大きく、job 短縮にはつながっていません。
-CPU と最大 RSS は両 FS で同程度、cgroup peak は同一 arch 内でほぼ同等（絶対値は runner の基礎使用量を
-含むため arch 間で比較しない）です。
+backing 実 allocation 約 8.5 MB（約 -57%）でした。CPU と最大 RSS は両 FS で同程度、cgroup peak は
+同一 arch 内でほぼ同等（絶対値は runner の基礎使用量を含むため arch 間で比較しない）です。
+Action 自体の固定費（取得・検証/load・mount・cleanup）は `install-eval.md` で独立に評価しています。
 
 ## 総合判断と制約
 
@@ -471,11 +480,10 @@ CPU と最大 RSS は両 FS で同程度、cgroup peak は同一 arch 内でほ�
   disk allocation、large I/O、npm/pnpm/cargo/git/Agent の多くで RustFS は ext4 より優位または同等で、
   特に小ファイル主体の CI / Agent workspace に向きます。不利なのは mmap read/write_touch、
   x86 small warm path、高並列 write の一部、短い CI job の固定費です。
-- **GitHub Actions**: この評価の「短い通常 CI fixture」では RustFS Action は job 全体を
-  45–49% 遅くしました。これは導入時間を除外しない条件での結果であり、短い job では Action 取得・
-  FS 初期化の固定費が FS 本体の metadata 優位を上回るためです。逆に、大量の小ファイルを
-  checkout/restore/scan/update する長い job では FS 本体の優位が効き得ますが、本評価では
-  checkpoint/clone/Lazy Restore を使わない通常 CI 条件の結果としてこの差をそのまま記録します。
+- **GitHub Actions**: 小規模CIの post-intro（checkout/install/build/test）は同一 runner A/B/C で
+  Action ≤ ext4、install 劣化なし（`install-eval.md`）。Action の固定費（取得・検証/load/mount・cleanup）は
+  別軸で評価し、job 全体の差は主にその固定費と runner 雑音です。前回の cross-runner 表は参考値であり、
+  install 劣化の根拠にはしません。
 - **正当性・耐久性・領域回収の制約**: normal mount は single backing file + COW clone private backing。
   sparse direct mapping は unwritten hole を zero とし、truncate 後の旧データ非復活、EFBIG/overflow
   拒否、partial write/ENOSPC 時の committed data 保持、direct mmap の dirty-folio coherence を
@@ -485,7 +493,8 @@ CPU と最大 RSS は両 FS で同程度、cgroup peak は同一 arch 内でほ�
   source / lockfile / cache から再生成できる単位で管理する必要があります。対応 kernel は
   GitHub-hosted Linux x86_64/arm64 の一致した prebuilt module（または headers+rustc の source build）で、
   一致しない環境では Action の fallback 方針に従います。
-- **再現方法**: `final-fs-eval.yml`（branch `final-eval` / main 登録）と `final-action-eval.yml`、
-  実行スクリプトは `experiments/bench/fs_body_eval.sh`、`experiments/bench/action_eval_step.sh`、
-  `experiments/bench/action_eval_snapshot.sh`、fixture は `experiments/bench/action_fixture/`。
+- **再現方法**: `final-fs-eval.yml`（branch `final-eval` / main 登録）、`final-action-eval.yml`、
+  `install-eval.yml`（`results/final-eval/install/`）。実行スクリプトは
+  `experiments/bench/fs_body_eval.sh`、`action_eval_step.sh`、`action_eval_snapshot.sh`、
+  `install_compare.sh`、`install_trace_summary.py`、fixture は `action_fixture/` と `dep_fixture/`。
   生 data と summary は `results/final-eval/` に固定しています。

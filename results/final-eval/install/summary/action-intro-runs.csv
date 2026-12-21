@@ -1,0 +1,11 @@
+arch,rep,success,job_elapsed_ms,set_up_job_ms,action_acquisition_ms,action_step_ms,action_verify_ms,action_insmod_ms,action_mount_ms,action_total_ms,post_action_ms,complete_job_ms,module_source,module_origin,mounted,fallback
+arm64,1,1,2113.0,1077.9,423.5,105.5,21.9,8.2,7.0,49.6,64.5,47.6,prebuilt,bundled,true,false
+arm64,2,1,2551.6,1234.1,543.6,121.5,23.2,9.6,9.2,59.9,70.7,55.2,prebuilt,bundled,true,false
+arm64,3,1,2632.7,1426.7,679.1,115.2,22.7,9.1,9.0,54.2,73.4,56.7,prebuilt,bundled,true,false
+arm64,4,1,2343.0,1276.1,512.0,117.9,23.9,8.5,8.0,54.7,78.9,56.7,prebuilt,bundled,true,false
+arm64,5,1,2549.5,1330.1,610.8,118.1,23.0,9.1,10.1,57.2,69.7,55.9,prebuilt,bundled,true,false
+x86_64,1,1,5999.4,2318.7,1541.3,1495.1,40.8,9.1,6.0,70.3,66.1,25.5,prebuilt,bundled,true,false
+x86_64,2,1,6671.6,1807.9,1246.0,3176.0,35.3,9.1,7.2,64.4,66.5,23.9,prebuilt,bundled,true,false
+x86_64,3,1,6925.9,2365.1,1629.6,2702.2,40.8,8.9,7.4,71.7,60.5,25.1,prebuilt,bundled,true,false
+x86_64,4,1,7923.6,2710.5,2022.9,3404.6,71.3,9.3,7.5,102.6,77.7,26.4,prebuilt,bundled,true,false
+x86_64,5,1,7514.0,2472.7,1856.8,3183.1,88.9,9.0,6.6,121.6,68.0,25.0,prebuilt,bundled,true,false

@@ -1,0 +1,8 @@
+arch=arm64
+rep=2
+mounted=true
+fallback=false
+module_source=prebuilt
+module_origin=bundled
+timings=verify_ms=23.2;insmod_ms=9.6;mount_ms=9.2;total_ms=59.9
+7.0.0-1020-azure

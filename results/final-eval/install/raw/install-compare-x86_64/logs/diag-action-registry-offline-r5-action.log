@@ -1,0 +1,8 @@
+rustfs-action: hash_ms=2.5
+rustfs-action: modinfo_ms=1.7
+rustfs-action: sigstore_verify_ms=3.4
+rustfs-action: verify_ms=18.9
+Using bundled module rustfs_probe-7.0.0-1018-aws-x86_64-r1.ko (24732db55cb9767b50efc45c79bc3cee6ff13afe735be3cd1fcf7bdb1ae7dd4d)
+rustfs-action: insmod_ms=7.5
+rustfs-action: mount_ms=7.1
+RustFS workspace mounted at /home/runner/work/_temp/install-eval-work/runs/diag-action-registry-offline-r5-3271/ws (module-source=prebuilt, module-origin=bundled, verify_ms=18.9;insmod_ms=7.5;mount_ms=7.1;total_ms=42.7)
