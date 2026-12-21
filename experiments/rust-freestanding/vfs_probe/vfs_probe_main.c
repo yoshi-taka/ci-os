@@ -529,16 +529,11 @@ static inline struct file *rustfs_file_for(struct rustfs_mount *m, bool priv)
 	return priv ? m->be->priv : m->be->base;
 }
 
-static inline loff_t rustfs_be_off(bool priv, u64 off)
-{
-	return priv ? (loff_t)(off - RUSTFS_BASE_LIMIT) : (loff_t)off;
-}
-
 static ssize_t rustfs_be_read_kbuf(struct rustfs_mount *m, bool priv, u64 off,
 				   void *buf, size_t len)
 {
 	struct file *f = rustfs_file_for(m, priv);
-	loff_t pos = rustfs_be_off(priv, off);
+	loff_t pos = (loff_t)off;
 	ssize_t n;
 
 	if (!f)
@@ -554,7 +549,7 @@ static ssize_t rustfs_be_write_kbuf(struct rustfs_mount *m, bool priv, u64 off,
 				    const void *buf, size_t len)
 {
 	struct file *f = rustfs_file_for(m, priv);
-	loff_t pos = rustfs_be_off(priv, off);
+	loff_t pos = (loff_t)off;
 	ssize_t n;
 
 	if (!f)
@@ -570,7 +565,7 @@ static ssize_t rustfs_be_read_iov(struct rustfs_mount *m, bool priv, u64 off,
 				  struct iov_iter *to, size_t len)
 {
 	struct file *f = rustfs_file_for(m, priv);
-	loff_t pos = rustfs_be_off(priv, off);
+	loff_t pos = (loff_t)off;
 	size_t total = min_t(size_t, len, iov_iter_count(to));
 	struct iov_iter sub = *to;
 	ssize_t n;
@@ -591,7 +586,7 @@ static ssize_t rustfs_be_write_iov(struct rustfs_mount *m, bool priv, u64 off,
 				   struct iov_iter *from, size_t len)
 {
 	struct file *f = rustfs_file_for(m, priv);
-	loff_t pos = rustfs_be_off(priv, off);
+	loff_t pos = (loff_t)off;
 	size_t total = min_t(size_t, len, iov_iter_count(from));
 	struct iov_iter sub = *from;
 	ssize_t n;
@@ -651,7 +646,7 @@ static int rustfs_be_fsync(struct rustfs_mount *m)
 		err = vfs_fsync(f, 0);
 	if (m && m->clone) {
 		f = rustfs_file_for(m, true);
-		if (f && (!err || err == 0)) {
+		if (f) {
 			r = vfs_fsync(f, 0);
 			if (r)
 				err = r;
@@ -1254,7 +1249,7 @@ static struct page *rustfs_direct_page(struct rustfs_mount *m, u64 doff,
 	bool priv = doff >= RUSTFS_BASE_LIMIT;
 
 	f = rustfs_file_for(m, priv);
-	off = rustfs_be_off(priv, doff);
+	off = priv ? (loff_t)(doff - RUSTFS_BASE_LIMIT) : (loff_t)doff;
 	if (!f || (off & (PAGE_SIZE - 1)))
 		return ERR_PTR(-EIO);
 	if (might_read)
