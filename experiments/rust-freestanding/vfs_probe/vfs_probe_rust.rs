@@ -5,7 +5,7 @@
 //! writes. There is no Rust-side block cache or LRU layer.
 //!
 //! The namespace (names, inodes, directory entries) is the pool-backed
-//! engine from `kfs-engine`; C only bridges VFS objects to it.
+//! engine from `tmpdskfs-engine`; C only bridges VFS objects to it.
 //!
 //! Every mount owns one `Ctx` (namespace, file table, extent arena, data
 //! path). A checkpoint image is shared read-only by all clone mounts; each
@@ -17,21 +17,21 @@
 
 #![no_std]
 
-extern crate self as kfs_engine;
+extern crate self as tmpdskfs_engine;
 
-#[path = "../../rust-fs/crates/kfs-engine/src/extent.rs"]
+#[path = "../../rust-fs/crates/tmpdskfs-engine/src/extent.rs"]
 pub mod extent;
-#[path = "../../rust-fs/crates/kfs-engine-kernel/src/chunked.rs"]
+#[path = "../../rust-fs/crates/tmpdskfs-engine-kernel/src/chunked.rs"]
 pub mod chunked;
-#[path = "../../rust-fs/crates/kfs-engine/src/name_arena.rs"]
+#[path = "../../rust-fs/crates/tmpdskfs-engine/src/name_arena.rs"]
 pub mod name_arena;
-#[path = "../../rust-fs/crates/kfs-engine/src/namespace.rs"]
+#[path = "../../rust-fs/crates/tmpdskfs-engine/src/namespace.rs"]
 pub mod namespace;
-#[path = "../../rust-fs/crates/kfs-engine-kernel/src/namespace_kernel.rs"]
+#[path = "../../rust-fs/crates/tmpdskfs-engine-kernel/src/namespace_kernel.rs"]
 pub mod namespace_kernel;
 
-// `extern crate self as kfs_engine` lets the shared engine sources keep
-// their `kfs_engine::...` paths in this single-crate build.
+// `extern crate self as tmpdskfs_engine` lets the shared engine sources keep
+// their `tmpdskfs_engine::...` paths in this single-crate build.
 
 use core::mem::MaybeUninit;
 use core::panic::PanicInfo;
@@ -687,7 +687,7 @@ fn clone_of(id: u32) -> bool {
 
 // Chunk budgets are compile-time caps: exceeding one is an explicit
 // allocation error, never a silent stop. The C shim's chunk registry is the
-// hard ceiling shared by every store (RUSTFS_CHUNKS_MAX).
+// hard ceiling shared by every store (TMPDSKFS_CHUNKS_MAX).
 //
 // They are small on purpose: the chunk tables are inline arrays, and this
 // value is built on the kernel stack (16 KiB on x86_64). The probe needs
@@ -739,12 +739,12 @@ unsafe fn name_at<'a>(p: *const u8, len: usize) -> &'a [u8] {
 }
 
 #[no_mangle]
-pub extern "C" fn rustfs_ns_root(_ctx: u32) -> u64 {
+pub extern "C" fn tmpdskfs_ns_root(_ctx: u32) -> u64 {
     namespace::ROOT
 }
 
 #[no_mangle]
-pub extern "C" fn rustfs_ns_lookup(
+pub extern "C" fn tmpdskfs_ns_lookup(
     ctx: u32,
     parent: u64,
     name: *const u8,
@@ -759,7 +759,7 @@ pub extern "C" fn rustfs_ns_lookup(
 }
 
 #[no_mangle]
-pub extern "C" fn rustfs_ns_create(
+pub extern "C" fn tmpdskfs_ns_create(
     ctx: u32,
     parent: u64,
     name: *const u8,
@@ -790,7 +790,7 @@ pub extern "C" fn rustfs_ns_create(
 /// Look up a name, fetch inode metadata and mark the node open in one lock.
 /// Returns 0 when the name does not exist, negative errno on error, or ino.
 #[no_mangle]
-pub extern "C" fn rustfs_ns_lookup_iget(
+pub extern "C" fn tmpdskfs_ns_lookup_iget(
     ctx: u32,
     parent: u64,
     name: *const u8,
@@ -844,7 +844,7 @@ pub extern "C" fn rustfs_ns_lookup_iget(
 /// created. Returns 0 when absent and create is false, negative errno on
 /// error, or the inode number.
 #[no_mangle]
-pub extern "C" fn rustfs_ns_lookup_or_create_file(
+pub extern "C" fn tmpdskfs_ns_lookup_or_create_file(
     ctx: u32,
     parent: u64,
     name: *const u8,
@@ -923,7 +923,7 @@ pub extern "C" fn rustfs_ns_lookup_or_create_file(
 }
 
 #[no_mangle]
-pub extern "C" fn rustfs_ns_iget(
+pub extern "C" fn tmpdskfs_ns_iget(
     ctx: u32,
     ino: u64,
     kind: *mut u32,
@@ -987,7 +987,7 @@ fn alloc_file_data(ctx: u32) -> Option<u32> {
 /// number and writes aux = handle + 1 to `out_aux`; on failure no namespace or
 /// file-table entry is left behind.
 #[no_mangle]
-pub extern "C" fn rustfs_ns_create_file(
+pub extern "C" fn tmpdskfs_ns_create_file(
     ctx: u32,
     parent: u64,
     name: *const u8,
@@ -1021,7 +1021,7 @@ pub extern "C" fn rustfs_ns_create_file(
 }
 
 #[no_mangle]
-pub extern "C" fn rustfs_ns_unlink(
+pub extern "C" fn tmpdskfs_ns_unlink(
     ctx: u32,
     parent: u64,
     name: *const u8,
@@ -1043,7 +1043,7 @@ pub extern "C" fn rustfs_ns_unlink(
 }
 
 #[no_mangle]
-pub extern "C" fn rustfs_ns_rename(
+pub extern "C" fn tmpdskfs_ns_rename(
     ctx: u32,
     old_parent: u64,
     old_name: *const u8,
@@ -1063,7 +1063,7 @@ pub extern "C" fn rustfs_ns_rename(
 }
 
 #[no_mangle]
-pub extern "C" fn rustfs_ns_set_mode(ctx: u32, ino: u64, mode: u32) -> i64 {
+pub extern "C" fn tmpdskfs_ns_set_mode(ctx: u32, ino: u64, mode: u32) -> i64 {
     let _g = Guard::new(ctx);
     let Some(ns) = ns_of(ctx) else { return -5 };
     match ns.set_mode(ino, (mode & 0o7777) as u16) {
@@ -1073,7 +1073,7 @@ pub extern "C" fn rustfs_ns_set_mode(ctx: u32, ino: u64, mode: u32) -> i64 {
 }
 
 #[no_mangle]
-pub extern "C" fn rustfs_ns_link(
+pub extern "C" fn tmpdskfs_ns_link(
     ctx: u32,
     parent: u64,
     name: *const u8,
@@ -1089,7 +1089,7 @@ pub extern "C" fn rustfs_ns_link(
 }
 
 #[no_mangle]
-pub extern "C" fn rustfs_ns_symlink(
+pub extern "C" fn tmpdskfs_ns_symlink(
     ctx: u32,
     parent: u64,
     name: *const u8,
@@ -1104,7 +1104,7 @@ pub extern "C" fn rustfs_ns_symlink(
 }
 
 #[no_mangle]
-pub extern "C" fn rustfs_ns_set_size(ctx: u32, ino: u64, size: u64) -> i64 {
+pub extern "C" fn tmpdskfs_ns_set_size(ctx: u32, ino: u64, size: u64) -> i64 {
     let _g = Guard::new(ctx);
     let Some(ns) = ns_of(ctx) else { return -5 };
     match ns.set_size(ino, size) {
@@ -1114,7 +1114,7 @@ pub extern "C" fn rustfs_ns_set_size(ctx: u32, ino: u64, size: u64) -> i64 {
 }
 
 #[no_mangle]
-pub extern "C" fn rustfs_ns_close(ctx: u32, ino: u64) -> i64 {
+pub extern "C" fn tmpdskfs_ns_close(ctx: u32, ino: u64) -> i64 {
     let _g = Guard::new(ctx);
     let Some(ns) = ns_of(ctx) else { return -5 };
     match ns.close(ino) {
@@ -1124,7 +1124,7 @@ pub extern "C" fn rustfs_ns_close(ctx: u32, ino: u64) -> i64 {
 }
 
 #[no_mangle]
-pub extern "C" fn rustfs_ns_set_aux(ctx: u32, ino: u64, aux: u64) -> i64 {
+pub extern "C" fn tmpdskfs_ns_set_aux(ctx: u32, ino: u64, aux: u64) -> i64 {
     let _g = Guard::new(ctx);
     let Some(ns) = ns_of(ctx) else { return -5 };
     match ns.set_aux(ino, aux) {
@@ -1137,7 +1137,7 @@ pub type EmitFn =
     extern "C" fn(*mut core::ffi::c_void, u64, u64, u32, *const u8, usize) -> bool;
 
 #[no_mangle]
-pub extern "C" fn rustfs_ns_readdir(
+pub extern "C" fn tmpdskfs_ns_readdir(
     ctx: u32,
     ino: u64,
     start: u64,
@@ -1192,7 +1192,7 @@ pub extern "C" fn rustfs_ns_readdir(
 
 /// Create the engine state for context `id`.
 #[no_mangle]
-pub extern "C" fn rustfs_ctx_create(id: u32, clone: bool) -> bool {
+pub extern "C" fn tmpdskfs_ctx_create(id: u32, clone: bool) -> bool {
     let _g = Guard::new(id);
     if ctx_base(id).is_some() {
         return false;
@@ -1219,17 +1219,17 @@ pub extern "C" fn rustfs_ctx_create(id: u32, clone: bool) -> bool {
 
 /// Bytes of one context and the fixed table size, for the mount-time report.
 #[no_mangle]
-pub extern "C" fn rustfs_ctx_size() -> u64 {
+pub extern "C" fn tmpdskfs_ctx_size() -> u64 {
     core::mem::size_of::<Ctx>() as u64
 }
 
 #[no_mangle]
-pub extern "C" fn rustfs_ctx_max() -> u64 {
+pub extern "C" fn tmpdskfs_ctx_max() -> u64 {
     MAX_CTX as u64
 }
 
 #[no_mangle]
-pub extern "C" fn rustfs_ctx_live() -> u32 {
+pub extern "C" fn tmpdskfs_ctx_live() -> u32 {
     let mut n = 0u32;
     let mut i = 0usize;
     while i < MAX_CTX {
@@ -1246,7 +1246,7 @@ pub extern "C" fn rustfs_ctx_live() -> u32 {
 /// registry; chunks still shared with the base image are skipped by
 /// `ChunkedVec`'s drop.
 #[no_mangle]
-pub extern "C" fn rustfs_ctx_destroy(id: u32) {
+pub extern "C" fn tmpdskfs_ctx_destroy(id: u32) {
     let _g = Guard::new(id);
     let i = id as usize;
     if i < MAX_CTX {
@@ -1261,10 +1261,10 @@ pub extern "C" fn rustfs_ctx_destroy(id: u32) {
 }
 
 /// Evaluation-only extent-count histogram (queried through the
-/// rustfs_file_hist module parameter while the mount is idle). Counts
+/// tmpdskfs_file_hist module parameter while the mount is idle). Counts
 /// non-empty files by number of extents; no hot-path cost.
 #[no_mangle]
-pub extern "C" fn rustfs_file_hist(ctx: u32, counts: *mut u64, n: u32) -> i64 {
+pub extern "C" fn tmpdskfs_file_hist(ctx: u32, counts: *mut u64, n: u32) -> i64 {
     let _g = Guard::new(ctx);
     if counts.is_null() || n == 0 {
         return -22;
@@ -1290,7 +1290,7 @@ pub extern "C" fn rustfs_file_hist(ctx: u32, counts: *mut u64, n: u32) -> i64 {
 
 /// Backing-file data range of one file for range-scoped fsync.
 #[no_mangle]
-pub extern "C" fn rustfs_file_fsync_range(
+pub extern "C" fn tmpdskfs_file_fsync_range(
     ctx: u32,
     h: u32,
     out_off: *mut u64,
@@ -1373,7 +1373,7 @@ fn arena_image_len(a: &SharedExtents) -> usize {
 /// Serialize the engine state. With `dst == NULL` returns the required size;
 /// otherwise writes the image and returns its length (negative on error).
 #[no_mangle]
-pub extern "C" fn rustfs_checkpoint(ctx: u32, dst: *mut u8, cap: usize) -> isize {
+pub extern "C" fn tmpdskfs_checkpoint(ctx: u32, dst: *mut u8, cap: usize) -> isize {
     let _g = Guard::new(ctx);
     if clone_of(ctx) {
         return -1;
@@ -1463,7 +1463,7 @@ pub extern "C" fn rustfs_checkpoint(ctx: u32, dst: *mut u8, cap: usize) -> isize
 /// Restore the engine state from an image that must outlive the mount.
 /// Every store points into the shared image and copies on first change.
 #[no_mangle]
-pub extern "C" fn rustfs_restore(ctx: u32, src: *const u8, len: usize) -> u32 {
+pub extern "C" fn tmpdskfs_restore(ctx: u32, src: *const u8, len: usize) -> u32 {
     let _g = Guard::new(ctx);
     if src.is_null() || len < CK_PAYLOAD {
         return 1;
@@ -1571,7 +1571,7 @@ pub extern "C" fn rustfs_restore(ctx: u32, src: *const u8, len: usize) -> u32 {
 // ---------------- file data path ----------------
 
 #[no_mangle]
-pub extern "C" fn rustfs_new_file(ctx: u32) -> u32 {
+pub extern "C" fn tmpdskfs_new_file(ctx: u32) -> u32 {
     let _g = Guard::new(ctx);
     alloc_file_data(ctx).unwrap_or(u32::MAX)
 }
@@ -1588,7 +1588,7 @@ fn release_file_data(ctx: u32, h: u32) {
 }
 
 #[no_mangle]
-pub extern "C" fn rustfs_drop_file(ctx: u32, h: u32, size: u64) {
+pub extern "C" fn tmpdskfs_drop_file(ctx: u32, h: u32, size: u64) {
     let _ = size;
     let _g = Guard::new(ctx);
     release_file_data(ctx, h);
@@ -1597,7 +1597,7 @@ pub extern "C" fn rustfs_drop_file(ctx: u32, h: u32, size: u64) {
 /// Release an inode on VFS eviction: optionally drop its file data handle and
 /// close the namespace node under one lock.
 #[no_mangle]
-pub extern "C" fn rustfs_release_inode(
+pub extern "C" fn tmpdskfs_release_inode(
     ctx: u32,
     h: u32,
     ino: u64,
@@ -1615,7 +1615,7 @@ pub extern "C" fn rustfs_release_inode(
 }
 
 #[no_mangle]
-pub extern "C" fn rustfs_truncate_file(ctx: u32, h: u32, ino: u64, size: u64) {
+pub extern "C" fn tmpdskfs_truncate_file(ctx: u32, h: u32, ino: u64, size: u64) {
     let _g = Guard::new(ctx);
     if let Some(files) = files_of(ctx) {
         if let Some(fd) = files.get_mut(h as usize) {
@@ -1662,7 +1662,7 @@ fn next_reusable_start(ctx: u32, h: u32, off: u64, end: u64) -> u64 {
 /// direct mmap. Returns backing data offset and available contiguous bytes.
 /// -ENOENT when not covered/aligned.
 #[no_mangle]
-pub extern "C" fn rustfs_extent_run(
+pub extern "C" fn tmpdskfs_extent_run(
     ctx: u32,
     h: u32,
     pos: u64,
@@ -1691,7 +1691,7 @@ pub extern "C" fn rustfs_extent_run(
 }
 
 #[no_mangle]
-pub extern "C" fn rustfs_read_segments(
+pub extern "C" fn tmpdskfs_read_segments(
     ctx: u32,
     h: u32,
     pos: u64,
@@ -1728,7 +1728,7 @@ pub extern "C" fn rustfs_read_segments(
 }
 
 #[no_mangle]
-pub extern "C" fn rustfs_write_prepare(
+pub extern "C" fn tmpdskfs_write_prepare(
     ctx: u32,
     h: u32,
     pos: u64,
@@ -1800,7 +1800,7 @@ pub extern "C" fn rustfs_write_prepare(
 /// Extend namespace size after a direct-mapped write that reused an existing
 /// reservation (no new extent commit was needed).
 #[no_mangle]
-pub extern "C" fn rustfs_write_set_size(ctx: u32, ino: u64, size: u64) -> i64 {
+pub extern "C" fn tmpdskfs_write_set_size(ctx: u32, ino: u64, size: u64) -> i64 {
     let _g = Guard::new(ctx);
     let Some(ns) = ns_of(ctx) else { return -5 };
     if ns.stat(ino).is_some_and(|st| size > st.size) {
@@ -1812,7 +1812,7 @@ pub extern "C" fn rustfs_write_set_size(ctx: u32, ino: u64, size: u64) -> i64 {
 }
 
 #[no_mangle]
-pub extern "C" fn rustfs_write_commit(
+pub extern "C" fn tmpdskfs_write_commit(
     ctx: u32,
     h: u32,
     ino: u64,
@@ -1837,10 +1837,10 @@ pub extern "C" fn rustfs_write_commit(
 }
 
 #[no_mangle]
-pub extern "C" fn rustfs_exit() {
+pub extern "C" fn tmpdskfs_exit() {
     for id in 0..MAX_CTX as u32 {
         if unsafe { CTX_USED[id as usize] } {
-            rustfs_ctx_destroy(id);
+            tmpdskfs_ctx_destroy(id);
         }
     }
 }

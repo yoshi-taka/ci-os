@@ -21,7 +21,7 @@ fi
   echo "workspace_files=$(find "$ws" -type f 2>/dev/null | wc -l)"
   echo "workspace_du_apparent=$(du -sb "$ws" 2>/dev/null | awk '{print $1}')"
   echo "workspace_du_allocated=$(du -s --block-size=1 "$ws" 2>/dev/null | awk '{print $1}')"
-  backing="${RUNNER_TEMP:-/tmp}/rustfs/backing.img"
+  backing="${RUNNER_TEMP:-/tmp}/tmpdskfs/backing.img"
   if [ -f "$backing" ]; then
     echo "backing_apparent=$(stat -c %s "$backing" 2>/dev/null)"
     echo "backing_allocated=$(( $(stat -c %b "$backing" 2>/dev/null || echo 0) * 512 ))"

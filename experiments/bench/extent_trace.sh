@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
 # Real linker workload trace for extent generation. Runs a clean Cargo build
-# and test-harness link inside RustFS with an evaluation-only trace module.
+# and test-harness link inside tmpdskfs with an evaluation-only trace module.
 # Must run as root. Usage: bash extent_trace.sh <outdir>
 set -uo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
-KO=${RUSTFS_KO:-$ROOT/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko}
+KO=${TMPDSKFS_KO:-$ROOT/experiments/rust-freestanding/vfs_probe/tmpdskfs.ko}
 OUT=${1:-extent-trace-results}
 WORK=${WORK:-/tmp/extent-trace-work-$$}
 MNT="$WORK/mnt"
-IMG="$WORK/rustfs.img"
+IMG="$WORK/tmpdskfs.img"
 REPO=${TRACE_REPO:-https://github.com/BurntSushi/ripgrep}
 TRACE_COMMIT=${TRACE_COMMIT:-3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f}
 CARGO_HOME_TRACE="$WORK/cargo-home"
-PARAM=/sys/module/rustfs_probe/parameters
+PARAM=/sys/module/tmpdskfs/parameters
 
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
 mkdir -p "$OUT" "$WORK"
@@ -24,8 +24,8 @@ cleanup() {
 	if mountpoint -q "$MNT" 2>/dev/null; then
 		timeout 120 umount "$MNT" || timeout 20 umount -l "$MNT" || true
 	fi
-	if [ -d /sys/module/rustfs_probe ]; then
-		timeout 60 rmmod rustfs_probe 2>/dev/null || true
+	if [ -d /sys/module/tmpdskfs ]; then
+		timeout 60 rmmod tmpdskfs 2>/dev/null || true
 	fi
 }
 trap cleanup EXIT
@@ -95,17 +95,17 @@ PY
 		echo "backing_apparent_bytes=$bsize"
 		echo "backing_alloc_bytes=$((bblocks * 512))"
 		echo "physical_write_bytes=$phy_write"
-		echo "extent_hist=$(cat "$PARAM/rustfs_file_hist" 2>/dev/null || true)"
-		echo "alloc_stats=$(cat "$PARAM/rustfs_alloc_stats" 2>/dev/null || true)"
+		echo "extent_hist=$(cat "$PARAM/tmpdskfs_file_hist" 2>/dev/null || true)"
+		echo "alloc_stats=$(cat "$PARAM/tmpdskfs_alloc_stats" 2>/dev/null || true)"
 	} > "$OUT/metrics-$name.txt"
 }
 
 dump_phase() { # name
 	local name=$1
-	cat "$PARAM/rustfs_extent_trace" > "$OUT/summary-$name.txt"
-	cat "$PARAM/rustfs_trace_top" > "$OUT/top-$name.txt"
+	cat "$PARAM/tmpdskfs_extent_trace" > "$OUT/summary-$name.txt"
+	cat "$PARAM/tmpdskfs_trace_top" > "$OUT/top-$name.txt"
 	# Map the traced inode numbers back to paths for the report.
-	python3 - "$PARAM/rustfs_trace_top" "$PARAM/rustfs_trace_ino" "$MNT" \
+	python3 - "$PARAM/tmpdskfs_trace_top" "$PARAM/tmpdskfs_trace_ino" "$MNT" \
 		"$OUT/top-$name.csv" "$OUT/files-$name.txt" <<'PY'
 import os, subprocess, sys
 top_path, ino_param, mnt, csv_out, detail_out = sys.argv[1:]
@@ -162,7 +162,7 @@ echo "== mount trace module =="
 mkdir -p "$MNT"
 truncate -s 4G "$IMG" || exit 1
 insmod "$KO" || exit 1
-mount -t rustfs "$IMG" "$MNT" || exit 1
+mount -t tmpdskfs "$IMG" "$MNT" || exit 1
 mkdir -p "$MNT/oss"
 cp -a "$WORK/src/." "$MNT/oss/" || exit 1
 sync
@@ -170,7 +170,7 @@ sync
 export CARGO_HOME="$CARGO_HOME_TRACE" CARGO_NET_OFFLINE=true CARGO_TERM_COLOR=never
 for phase in build test; do
 	echo "== trace phase: $phase =="
-	echo 1 > "$PARAM/rustfs_extent_trace_reset" || exit 1
+	echo 1 > "$PARAM/tmpdskfs_extent_trace_reset" || exit 1
 	sync
 	disk_snapshot "$WORK/disk-$phase-before"
 	start=$(date +%s%N)

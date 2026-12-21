@@ -1,6 +1,6 @@
-# RustFS — CI / Coding Agent 向けの短命 Linux ファイルシステム
+# tmpdskfs — CI / Coding Agent 向けの短命 Linux ファイルシステム
 
-RustFS は GitHub-hosted Linux runner（x86_64 / arm64）上の CI ジョブや
+tmpdskfs は GitHub-hosted Linux runner（x86_64 / arm64）上の CI ジョブや
 Coding Agent が使う短命 workspace 向けの、実験的なファイルシステムです。
 汎用 FS を目指さず、少数のデータ経路で **disk-backed の小ファイルを密に置き、
 DRAM 使用量と管理処理をできるだけ削ること**に集中しています。
@@ -11,7 +11,7 @@ Core mutex 分割は製品経路に含めていません。
 
 ## 最小構成
 
-- **OS 非依存 Core Engine** — `experiments/rust-fs/crates/kfs-engine`。
+- **OS 非依存 Core Engine** — `experiments/rust-fs/crates/tmpdskfs-engine`。
   namespace、名前アリーナ、extent map、chunked store を `no_std` /
   ベアメタル target でビルドでき、`target_os` / `target_arch` / `asm!` を
   Core に置かない。Core は Linux 固有処理を持たない。
@@ -63,7 +63,7 @@ Core mutex 分割は製品経路に含めていません。
 **[results/final-eval/README.md](results/final-eval/README.md)** にまとめています。
 
 - **A. Filesystem Performance** — `final-fs-eval` run `50902762560`（x86_64 / arm64）。
-  Action / checkpoint / clone を使わない normal writer mount で ext4 / tmpfs / RustFS を
+  Action / checkpoint / clone を使わない normal writer mount で ext4 / tmpfs / tmpdskfs を
   同一 runner 内で乱順比較。create/stat/open(lookup)/read/write/rename/unlink/readdir、
   64B〜64MiB I/O、1k〜1M files の劣化曲線、1/4/16 threads、mmap、allocate/populate/clear/release、
   128MiB〜4GiB memory budget、disk allocation / physical I/O、npm/pnpm/cargo/git/Agent を計測。
@@ -120,32 +120,32 @@ Core mutex 分割は製品経路に含めていません。
 
 | FS | x86 create | x86 rename | x86 unlink | x86 readdir | x86 read | x86 write | arm64 create | arm64 rename | arm64 unlink | arm64 readdir | arm64 read | arm64 write |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| RustFS | 3,445 | 1,802 | 1,184 | 10,907 | 769 | 830 | 5,795 | 2,888 | 2,058 | 10,543 | 1,374 | 1,379 |
+| tmpdskfs | 3,445 | 1,802 | 1,184 | 10,907 | 769 | 830 | 5,795 | 2,888 | 2,058 | 10,543 | 1,374 | 1,379 |
 | ext4 | 8,377 | 10,540 | 4,228 | 27,972 | 1,009 | 981 | 10,837 | 10,289 | 7,031 | 33,698 | 1,539 | 1,595 |
 | tmpfs | 2,835 | 1,671 | 1,686 | 20,109 | 699 | 587 | 5,004 | 3,072 | 3,268 | 44,957 | 1,381 | 1,084 |
 
-RustFS は ext4 より create/rename/unlink/readdir/read/write が速く、
+tmpdskfs は ext4 より create/rename/unlink/readdir/read/write が速く、
 tmpfs と比べると metadata は同等〜やや遅く、read/write は tmpfs に劣る領域が
 あります。mmap の read fault は ext4 よりは遅く tmpfs に近い一方、
 `MAP_SHARED` の write_msync は ext4 より大きく速く、direct mapping 前の
 baseline から x86 -22%、arm64 -19% でした（中央値 ns/page:
-RustFS x86 9,969 vs ext4 39,611 / tmpfs 12、arm64 19,062 vs 72,216 / 24）。
+tmpdskfs x86 9,969 vs ext4 39,611 / tmpfs 12、arm64 19,062 vs 72,216 / 24）。
 
 ### 実 CI workload（median elapsed seconds）
 
-`npm install` / `pnpm install` / Cargo build を RustFS, ext4, tmpfs で
+`npm install` / `pnpm install` / Cargo build を tmpdskfs, ext4, tmpfs で
 同じ runner に実行した中央値です（2 reps）。
 
 | arch | FS | npm s | pnpm s | cargo s |
 |---|---|---:|---:|---:|
-| x86_64 | RustFS | 0.880 | 0.130 | 13.830 |
+| x86_64 | tmpdskfs | 0.880 | 0.130 | 13.830 |
 | x86_64 | ext4 | 0.970 | 0.200 | 13.865 |
 | x86_64 | tmpfs | 0.870 | 0.090 | 13.380 |
-| arm64 | RustFS | 1.240 | 0.150 | 18.550 |
+| arm64 | tmpdskfs | 1.240 | 0.150 | 18.550 |
 | arm64 | ext4 | 1.535 | 0.455 | 19.595 |
 | arm64 | tmpfs | 1.210 | 0.110 | 18.375 |
 
-Cargo は clean build の中央値です。tmpfs が最速の項目もありますが、RustFS は
+Cargo は clean build の中央値です。tmpfs が最速の項目もありますが、tmpdskfs は
 ext4 と同等以上、tmpfs との差も数 % 以内に収まっています。Cargo の
 clean/incremental/test 分解や詳細は `results/fs-body/README.md` を参照してください。
 
@@ -153,14 +153,14 @@ clean/incremental/test 分解や詳細は `results/fs-body/README.md` を参照�
 
 | arch | FS | read | edit p1 | edit p8 |
 |---|---|---:|---:|---:|
-| x86_64 | RustFS | 13.6 | 48.7 | 34.2 |
+| x86_64 | tmpdskfs | 13.6 | 48.7 | 34.2 |
 | x86_64 | ext4 | 14.8 | 90.7 | 57.5 |
 | x86_64 | tmpfs | 13.3 | 48.1 | 32.3 |
-| arm64 | RustFS | 22.3 | 81.3 | 45.7 |
+| arm64 | tmpdskfs | 22.3 | 81.3 | 45.7 |
 | arm64 | ext4 | 24.3 | 184.6 | 95.6 |
 | arm64 | tmpfs | 21.9 | 80.4 | 44.0 |
 
-Agent の並列編集（p8）でも RustFS は tmpfs と同等で、ext4 より速い結果です。
+Agent の並列編集（p8）でも tmpdskfs は tmpfs と同等で、ext4 より速い結果です。
 
 ## メモリ・ディスク効率
 
@@ -188,23 +188,23 @@ runner 雑音が大きく、real workload の wall time は上の実 CI 表を�
 
 ### ディスク割当と物理書き込み（2 reps median）
 
-論理サイズと backing file の実割当・実書き込みは別物です。RustFS は sparse
+論理サイズと backing file の実割当・実書き込みは別物です。tmpdskfs は sparse
 backing と dense packing により、小ファイルでも論理サイズに近い割当に保ちます。
 
-| pattern | 論理 bytes | RustFS x86 allocation / write | RustFS arm64 allocation / write | ext4 allocation（参考） |
+| pattern | 論理 bytes | tmpdskfs x86 allocation / write | tmpdskfs arm64 allocation / write | ext4 allocation（参考） |
 |---|---:|---:|---:|---:|
 | small64 (50k × 64 B) | 3,200,000 | 3,203,072 B / 1.04× | 3,203,072 B / 1.04× | ~64.4× logical |
 | small4k (20k × 4 KiB) | 81,920,000 | 81,920,000 B / 1.00× | 81,920,000 B / 1.00× | ~1.01× logical |
 | large64m (1 × 64 MiB) | 67,108,864 | 67,108,864 B / 1.00× | 67,108,864 B / 1.00× | ~1.00× logical |
 
 （`direct-final-disk-*.csv`。tmpfs は backing file を持たず、メモリ側で保持します。
-small64 の ext4 は 64.4× の割当で、RustFS の 1.001× と大きく異なります。）
+small64 の ext4 は 64.4× の割当で、tmpdskfs の 1.001× と大きく異なります。）
 
 ### メモリ制限と lifecycle
 
-- 128 / 256 / 512 MiB の cgroup 制限で、RustFS は **x86_64 / arm64 とも
+- 128 / 256 / 512 MiB の cgroup 制限で、tmpdskfs は **x86_64 / arm64 とも
   2/2 完走**（OOM なし、`direct-final-memory-*.csv`）。
-- 4 GiB 制限を含む FS-body 計測では、RustFS の peak は x86 267.9 MB /
+- 4 GiB 制限を含む FS-body 計測では、tmpdskfs の peak は x86 267.9 MB /
   arm64 269.9 MB で、ext4（295.8 / 296.4 MB）より低く、tmpfs
   （252.1 / 254.6 MB）よりわずかに高い程度でした（`results/fs-body/README.md`）。
 - 初期化〜破棄の lifecycle 合計は x86 115.0 ms / arm64 69.0 ms で、
@@ -228,7 +228,7 @@ small64 の ext4 は 64.4× の割当で、RustFS の 1.001× と大きく異な
   x86_64 / arm64 でビルドし、SHA-256 と Sigstore attestation を付けて
   `modules` release に公開します。最新実装は `module-release` run `50897972602`
   で再生成し、3 kernel/arch 分の `.bundle` をリポジトリ内の
-  `.github/rustfs-action/modules/` にも反映しています。workspace Action は
+  `.github/tmpdskfs-action/modules/` にも反映しています。workspace Action は
   attestation をオフライン検証してから、対応 kernel の bundled module を優先し、
   なければ release から取得し、それもなければソースビルドに fallback します。
   詳細は `GITHUB_ACTIONS.md` を参照してください。
@@ -239,7 +239,7 @@ small64 の ext4 は 64.4× の割当で、RustFS の 1.001× と大きく異な
   macOS adapter は持たず、汎用 POSIX FS の完全互換を目指しません。
 - **kernel module が必要**。ソースビルド経路は一致する kernel headers と
   Rust bare-metal target を要求します。prebuilt module は kernel release,
-  module vermagic, `rustfs_fs_rev` が一致する場合だけ使えます。一致しない環境や
+  module vermagic, `tmpdskfs_fs_rev` が一致する場合だけ使えます。一致しない環境や
   module load が禁止された環境では Action が fallback します。
 - **single backing の直列化**。同じ backing inode への高並列 pwrite は host
   filesystem の inode lock により tail latency が伸びます（T32 の micro では
@@ -269,8 +269,8 @@ small64 の ext4 は 64.4× の割当で、RustFS の 1.001× と大きく異な
 
 | path | 内容 |
 |---|---|
-| `experiments/rust-fs/crates/kfs-engine/` | OS 非依存 Core Engine |
-| `experiments/rust-fs/crates/kfs-engine-kernel/` | kernel 向け Core の bridge / chunk store |
+| `experiments/rust-fs/crates/tmpdskfs-engine/` | OS 非依存 Core Engine |
+| `experiments/rust-fs/crates/tmpdskfs-engine-kernel/` | kernel 向け Core の bridge / chunk store |
 | `experiments/rust-freestanding/vfs_probe/` | OS 固有 C Adapter + Rust module 本体 |
 | `experiments/bench/` | micro / workload / disk / memory 計測 |
 | `results/` | 計測の raw data と要約 |

@@ -24,7 +24,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define STATS_DIR "/sys/module/rustfs_probe/parameters/"
+#define STATS_DIR "/sys/module/tmpdskfs/parameters/"
 static int opt_stats;
 static int opt_pin;
 static unsigned long long st_locks, st_extents, st_backing, st_copy_events,
@@ -54,7 +54,7 @@ static void read_stat_params(void)
 	st_contended = 0;
 	if (!opt_stats)
 		return;
-	snprintf(path, sizeof(path), "%srustfs_data_stats", STATS_DIR);
+	snprintf(path, sizeof(path), "%stmpdskfs_data_stats", STATS_DIR);
 	f = fopen(path, "r");
 	if (f) {
 		if (fgets(buf, sizeof(buf), f)) {
@@ -65,7 +65,7 @@ static void read_stat_params(void)
 		}
 		fclose(f);
 	}
-	snprintf(path, sizeof(path), "%srustfs_lock_stats", STATS_DIR);
+	snprintf(path, sizeof(path), "%stmpdskfs_lock_stats", STATS_DIR);
 	f = fopen(path, "r");
 	if (f) {
 		if (fgets(buf, sizeof(buf), f))
@@ -742,8 +742,8 @@ int main(int argc, char **argv)
 	}
 
 	if (opt_stats) {
-		write_stat_reset("rustfs_data_stats_reset");
-		write_stat_reset("rustfs_lock_stats_reset");
+		write_stat_reset("tmpdskfs_data_stats_reset");
+		write_stat_reset("tmpdskfs_lock_stats_reset");
 	}
 	th = calloc((size_t)threads, sizeof(*th));
 	ws = calloc((size_t)threads, sizeof(*ws));

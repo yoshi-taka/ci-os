@@ -1,5 +1,5 @@
 /*
- * fs_body_bench: filesystem-body microbenchmark for ext4/tmpfs/RustFS.
+ * fs_body_bench: filesystem-body microbenchmark for ext4/tmpfs/tmpdskfs.
  *
  * Measures normal file and directory operations without any checkpoint or
  * clone concept.  Paths are deterministic so create and read/write phases can

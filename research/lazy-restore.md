@@ -44,7 +44,7 @@ pnpm は index.db の再読で約 7 倍。ユニーク範囲で見れば 1 回�
 
 ### 方式の候補
 
-1. **FUSE backing（userspace のみ）**: rustfs の mount source を、1 つの
+1. **FUSE backing（userspace のみ）**: tmpdskfs の mount source を、1 つの
    backing file を提供する FUSE daemon にする。daemon が HTTP Range、
    chunk index、prefetch、ローカル chunk cache、整合性検査を持つ。
    カーネル FS は無変更。欠点は 4 KiB read ごとの FUSE 往復。
@@ -163,7 +163,7 @@ mutex を持たない。同一 chunk の要求は状態機械で集約され、�
 ### 実 Cargo キャッシュ
 
 ripgrep の依存を `CARGO_HOME=/tmp/lr-cargo`（66.9 MB、3139 files）に取得し、
-その tree を RustFS checkpoint にして、`cargo build --offline` を
+その tree を tmpdskfs checkpoint にして、`cargo build --offline` を
 `CARGO_HOME=<clone>` で実行した。target は毎回消す。
 
 | mode | build wall | 転送量 | chunk 数 | fetch 合計 | rg の SHA-256 |

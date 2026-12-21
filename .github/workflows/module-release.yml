@@ -2,7 +2,7 @@ name: module-release
 
 # Build kernel-matched prebuilt modules for x86_64 and arm64, attest their
 # provenance and publish them as release assets. The workspace action looks
-# for rustfs_probe-<release>-<arch>-r<rev>.ko plus its .sha256 and
+# for tmpdskfs-<release>-<arch>-r<rev>.ko plus its .sha256 and
 # .attestation.jsonl in the "modules" release, verifies the attestation
 # offline against a pinned Sigstore trusted root and falls back to building
 # when the asset is absent or fails verification.
@@ -51,9 +51,9 @@ jobs:
         run: |
           set -euo pipefail
           rel=$(uname -r)
-          name="rustfs_probe-${rel}-${{ matrix.arch }}-r1.ko"
+          name="tmpdskfs-${rel}-${{ matrix.arch }}-r1.ko"
           mkdir -p /tmp/stage
-          cp experiments/rust-freestanding/vfs_probe/rustfs_probe.ko "/tmp/stage/$name"
+          cp experiments/rust-freestanding/vfs_probe/tmpdskfs.ko "/tmp/stage/$name"
           echo "built $name on $(uname -m)"
       - uses: actions/upload-artifact@v4
         with:
@@ -125,7 +125,7 @@ jobs:
           set -euo pipefail
           cd /tmp/modules
           gh release view modules -R "$GITHUB_REPOSITORY" > /dev/null 2>&1 || \
-            gh release create modules -R "$GITHUB_REPOSITORY" --title "RustFS modules" \
+            gh release create modules -R "$GITHUB_REPOSITORY" --title "tmpdskfs modules" \
               --notes "Kernel-matched prebuilt modules for the workspace action." || true
           for f in *.ko; do
             gh release upload modules "$f" "$f.sha256" "$f.attestation.jsonl" \

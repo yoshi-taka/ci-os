@@ -115,9 +115,9 @@ def acquire_summary(art_root, jobs_json, log, outdir):
                 t1 = max(all_ts)
             if t1 is not None:
                 step_dur[sn] = round((t1 - t0) * 1000, 1)
-        # RustFS action acquisition interval in Set up job
+        # tmpdskfs action acquisition interval in Set up job
         setup = joblog.get("Set up job", [])
-        rust = [(t, b) for t, b in setup if "Download action repository 'yoshi-taka/ci-os@instant-clone-kernel'" in b]
+        rust = [(t, b) for t, b in setup if "Download action repository 'yoshi-taka/tmpdskfs@instant-clone-kernel'" in b]
         acq = ""
         if rust:
             t0 = rust[0][0]

@@ -9,10 +9,10 @@
 | 資産 | 場所 | そのまま使える点 | 不足している点 |
 |---|---|---|---|
 | VFS ブリッジ | `experiments/rust-freestanding/vfs_probe` | inode/dentry、read/write、mmap（read/write）、hard link、symlink、mode、rename | snapshot/reset の入口 |
-| namespace | `crates/kfs-engine/src/namespace.rs` | pool/chunk backed の O(1) 操作、48 B node、1M create 5.6 s / remove 1.45 s | 永続化、COW、参照カウント、世代 |
+| namespace | `crates/tmpdskfs-engine/src/namespace.rs` | pool/chunk backed の O(1) 操作、48 B node、1M create 5.6 s / remove 1.45 s | 永続化、COW、参照カウント、世代 |
 | データパス | `vfs_probe_rust.rs` | dense 追記、write 増幅 1.0、extent map | extent の共有、COW、in-place 再利用 |
 | ディスクレイアウト | backing file 1 本、append-only | 連続領域にそのまま置ける | 世代・共有・GC の区画 |
-| ログ codec | `crates/kfs-engine/src/log.rs` | Create..Link の on-disk record、C kfs と wire 互換 | Rust namespace がまだ消費しない |
+| ログ codec | `crates/tmpdskfs-engine/src/log.rs` | Create..Link の on-disk record、C kfs と wire 互換 | Rust namespace がまだ消費しない |
 | 計測基盤 | `experiments/bench` | 同一 commit の実 OSS CI、cgroup 上限、PSI、I/O、寿命の行列 | 復元・clone・reset 用の workload |
 
 現行 engine には **永続 namespace image・COW・refcount・世代・GC** がない。
@@ -139,7 +139,7 @@ symlink 未対応で、`Kind::Symlink` はあったが作成 API がなかった
 clone/reset/share は P2–P5 が必要なので、この文書の設計に留め、実装は
 restore の実測結果を見てから判断する。
 
-進捗（2026-12-19）: P1 の核を `kfs-engine-kernel/src/chunked.rs` に実装した。
+進捗（2026-12-19）: P1 の核を `tmpdskfs-engine-kernel/src/chunked.rs` に実装した。
 `export_chunks` で chunk 列を image に書き、`import_image` は image の範囲を直接
 参照して chunk ポインタを張り（ファイル数に比例するコピーなし）、最初の変更で
 chunk 単位に COW する。metadata は (chunks, slots, len) だけで、ポインタ・index
@@ -176,7 +176,7 @@ rename は clone 間と base に隔離され、image の digest は不変。COW 
 per-mount 化する（全面再設計ではなく、グローバル状態の移動）。
 
 1. **per-mount context**: `struct Ctx { files, file_free, store, arena, ns,
-   next_block, data_next, image, private }` を固定長配列に置き、`rustfs_*` は
+   next_block, data_next, image, private }` を固定長配列に置き、`tmpdskfs_*` は
    ctx id を受け取る。C 側は `sb->s_fs_info` に mount 状態を持ち、各 call site で
    inode/sb から ctx を渡す。ctx あふれは mount 失敗（明示）。
 2. **共有 base image**: checkpoint image は 1 つだけ vmalloc し、mount ごとに
@@ -232,18 +232,18 @@ mount からの総時間、peak memory、追加ディスク、COW コピー増�
 GitHub `ubuntu-24.04` runner（Linux 7.0、4 vCPU、16 GiB、ext4）で、
 10k/100k/1M files、W workspace、変更率 10%・集中型を比較した。`ext4-copy` は
 workspace ごとに全コピー、`erofs-overlay` は EROFS lower + workspace ごとの
-OverlayFS upper、`rustfs` は 1 つの checkpoint image を共有する clone。
+OverlayFS upper、`tmpdskfs` は 1 つの checkpoint image を共有する clone。
 単位は ms と MiB（peak は cgroup memory.peak、disk は方法が持つ書き込み領域）。
 
 | files | W | method | gen | agent | teardown | peak | disk |
 |---|---|---|---|---|---|---|---|
-| 10k | 16 | rustfs | 43 | 569 | 450 | 226.1 | 28.2 |
+| 10k | 16 | tmpdskfs | 43 | 569 | 450 | 226.1 | 28.2 |
 | 10k | 16 | erofs-overlay | 44 | 2405 | 2357 | 353.5 | 60.1 |
 | 10k | 16 | ext4-copy | 7421 | 411 | 3311 | 1277.6 | 647.5 |
-| 100k | 4 | rustfs | 12 | 705 | 704 | 495.0 | 72.9 |
+| 100k | 4 | tmpdskfs | 12 | 705 | 704 | 495.0 | 72.9 |
 | 100k | 4 | erofs-overlay | 9 | 4146 | 1063 | 883.1 | 161.9 |
 | 100k | 4 | ext4-copy | 12263 | 794 | 4167 | 3055.5 | 1629.6 |
-| 1M | 4 | rustfs | 31 | 9566 | 10684 | 4150.9 | 127.6 |
+| 1M | 4 | tmpdskfs | 31 | 9566 | 10684 | 4150.9 | 127.6 |
 | 1M | 4 | erofs-overlay | 16 | 71396 | 53954 | 7388.7 | 127.6 |
 
 - 10k W=16: 生成は full copy の 173×、peak は 5.6×、disk は 23×少ない。
@@ -253,7 +253,7 @@ OverlayFS upper、`rustfs` は 1 つの checkpoint image を共有する clone�
   1M は小ファイル中心なので OverlayFS の copy-up もほぼ変更バイトと同じ。
 - COW 増幅（private bytes / changed bytes）は 1.00×。OverlayFS upper は
   10k/100k で 2.1–2.2×（4 KiB 変更でもファイル全体を copy-up する）。
-- ext4 の agent 時間が速いのは並列 I/O。RustFS は module 全体で 1 lock なので
+- ext4 の agent 時間が速いのは並列 I/O。tmpdskfs は module 全体で 1 lock なので
   ここは直列化する（生成・メモリ・ディスクの優位とは別の軸）。
 - reflink は CI の ext4 で使えず未測定。1 run per point の共有 runner なので
   1.5× 未満の差はノイズとして扱う。
@@ -262,39 +262,39 @@ OverlayFS upper、`rustfs` は 1 つの checkpoint image を共有する clone�
 
 | method | gen ms | agent ms | teardown ms | peak MiB |
 |---|---|---|---|---|
-| rustfs | 43 (41–44) | 501 (496–545) | 421 (413–429) | 226 (218–229) |
+| tmpdskfs | 43 (41–44) | 501 (496–545) | 421 (413–429) | 226 (218–229) |
 | erofs-overlay | 46 (45–47) | 3495 (3063–3833) | 2502 (2227–2581) | 355 (354–357) |
 | ext4-copy | 7440 (7400–7451) | 410 (406–411) | 3368 (3328–3452) | 1284 (1284–2053) |
 
-中央値（範囲）。RustFS はばらつきが小さい。OverlayFS の agent 時間と ext4 の
+中央値（範囲）。tmpdskfs はばらつきが小さい。OverlayFS の agent 時間と ext4 の
 peak は run 間で 25–60% 動く。生成時間の差（173×）はノイズよりはるかに大きい。
 
 実際の OSS repo（ripgrep）で clone → 編集 → cargo build → 破棄を W=1/4 で
 2 回測ると、W=4 の agent 時間は 48.6 s と 32.6 s で 33% 動いた。build が
 支配する workload では FS 間の agent 時間差はノイズ内で、差が出るのは
-workspace 生成（RustFS 19 ms vs ext4-copy 107 ms）とディスク。
+workspace 生成（tmpdskfs 19 ms vs ext4-copy 107 ms）とディスク。
 
 ### 低メモリ（10k files、変更 10%、集中型）
 
 | limit | W | method | exit | peak MiB | gen ms | agent ms | teardown ms |
 |---|---|---|---|---|---|---|---|
-| 512M | 16 | rustfs | 0 | 222 | 55 | 657 | 481 |
+| 512M | 16 | tmpdskfs | 0 | 222 | 55 | 657 | 481 |
 | 512M | 16 | erofs-overlay | 0 | 285 | 52 | 1491 | 984 |
 | 512M | 16 | ext4-copy | 0 | 524 (上限) | 16682 | 732 | 3329 |
-| 512M | 32 | rustfs | 0 | 419 | 93 | 938 | 980 |
+| 512M | 32 | tmpdskfs | 0 | 419 | 93 | 938 | 980 |
 | 512M | 32 | erofs-overlay | 0 | 401 | 89 | 1033 | 1062 |
 | 512M | 32 | ext4-copy | 0 | 512 (上限) | 31294 | 3177 | 7532 |
-| 1G | 64 | rustfs | 0 | 906 | 203 | 2207 | 1721 |
+| 1G | 64 | tmpdskfs | 0 | 906 | 203 | 2207 | 1721 |
 
 512 MiB でも全方式が完走するが、ext4 は上限に張り付いて生成に 16–31 s かかる。
-1 GiB では RustFS が 64 workspace を 906 MiB で完走し（OOM なし）、ext4 は
+1 GiB では tmpdskfs が 64 workspace を 906 MiB で完走し（OOM なし）、ext4 は
 16 workspace ですでに 1 GiB を使い切る。
 
 メモリ内訳（512 MiB、W=16、変更 10%、MiB）:
 
 | method | anon | file | kernel | slab |
 |---|---|---|---|---|
-| rustfs | 59.4 | 10.0 | 142.6 | 140.3 |
+| tmpdskfs | 59.4 | 10.0 | 142.6 | 140.3 |
 | erofs-overlay | 67.2 | 46.1 | 160.8 | 158.2 |
 | ext4-copy | 1.6 | 369.9 | 140.0 | 139.2 |
 
@@ -337,21 +337,21 @@ image を作る経路を追加した。
 
 warm では directory 直読が EROFS より速い（107 ms vs 150 ms）。cold では
 全方式が source 42 MB の読み出しと image 書き込みで約 2 s になり、差は
-I/O に埋もれる。以前の「RustFS 5.8 s / EROFS 0.22 s」は cold と warm を
+I/O に埋もれる。以前の「tmpdskfs 5.8 s / EROFS 0.22 s」は cold と warm を
 混ぜた比較だった。ingest 自体は tar 経路で 35–40 ms。
 
 100k files（427 MB source、warm、tar 経路）では tar 503 ms、ingest 314 ms、
 save 6532 ms（backing への書き戻しを含む）、EROFS 7159 ms。100k では
 image 生成そのものより payload の書き戻しが支配的になる。
 
-なお、`rustfs_handle()` を一括置換が自分自身への再帰に書き換えてしまい、
+なお、`tmpdskfs_handle()` を一括置換が自分自身への再帰に書き換えてしまい、
 clone 上の read が D state で止まる問題があった。helper を修正し、
 vfs-probe は 64 同時 mount で tar-ingest image の内容一致まで通している。
 
 ### build 主体 workload のメモリ
 
 ripgrep を clone → 検索 → 編集 → cargo build → 破棄（W=4）の sampled peak
-内訳（MiB）: RustFS anon 512 / file 2819 / kernel 71 / slab 64、OverlayFS
+内訳（MiB）: tmpdskfs anon 512 / file 2819 / kernel 71 / slab 64、OverlayFS
 anon 1343 / file 869 / kernel 56 / slab 39。共有 image はこの repo で
 57 KiB しかなく、差は page cache（private backing の dirty pages）にある。
 1M files の共有 image 164 MiB は vmalloc で cgroup 外なので、評価では
@@ -359,7 +359,7 @@ cgroup peak に加えて別掲する。
 
 ## 10. GitHub cache save/restore（2026-12-20）
 
-10k files、約 125 MB のランダムデータ tree を tar / EROFS / RustFS
+10k files、約 125 MB のランダムデータ tree を tar / EROFS / tmpdskfs
 checkpoint+backing にし、`actions/cache`（Azure Blob  backed の GitHub cache
 service）と `fast-cache-action` で save job → 別 runner の restore job へ
 転送した。数値は 1 run、step の秒は 1 s 解像度。
@@ -368,8 +368,8 @@ service）と `fast-cache-action` で save job → 別 runner の restore job �
 |---|---|---|---|---|---|
 | tar + actions/cache | 297（tar 168 + zstd 129） | 121.2 MB | 4 s | 2 s | 620（extract 372 + scan 248） |
 | EROFS + OverlayFS | 290 | 121.1 MB | 4 s | 3 s | 686（mount 69 + overlay 11 + scan 606） |
-| RustFS + actions/cache | 491（VFS 458 + save 33） | 121.1 MB | 3 s | 3 s | 352（insmod 13 + mount 13 + first 3 + scan 285 + umount 38） |
-| RustFS + fast-cache-action | 同上 | 121.1 MB | 3 s | 7 s | 同上 |
+| tmpdskfs + actions/cache | 491（VFS 458 + save 33） | 121.1 MB | 3 s | 3 s | 352（insmod 13 + mount 13 + first 3 + scan 285 + umount 38） |
+| tmpdskfs + fast-cache-action | 同上 | 121.1 MB | 3 s | 7 s | 同上 |
 
 転送は 64–69 MB/s。3 方式とも payload は約 121 MB（tree のデータが同じだけ
 必要）なので、転送量そのものでは差がつかない。差は生成と restore+利用にある。
@@ -380,10 +380,10 @@ service）と `fast-cache-action` で save job → 別 runner の restore job �
 |---|---|---|---|
 | tar + actions/cache | 6.9 | 26.5 | 262 |
 | EROFS + OverlayFS | 8.0 | 41.0 | 373 |
-| RustFS + actions/cache | 6.8 | 36.8 | 337 |
-| RustFS + fast-cache-action | 10.8 | 73.8 | 735 |
+| tmpdskfs + actions/cache | 6.8 | 36.8 | 337 |
+| tmpdskfs + fast-cache-action | 10.8 | 73.8 | 735 |
 
-N が大きいと転送が支配し、方式差は数秒の step 解像度に埋もれる。RustFS の
+N が大きいと転送が支配し、方式差は数秒の step 解像度に埋もれる。tmpdskfs の
 優位は restore の計算（mount 13 ms、first access 3 ms）と image 生成にあり、
 転送を含めた総費用では N=1 で僅差、N>=10 では tar と同程度である。
 fast-cache の restore step 7 s は action 起動を含む step 時間で、転送自体は

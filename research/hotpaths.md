@@ -11,14 +11,14 @@ after real-workload A/B and regression checks.
 The VFS Adapter previously performed multiple sequential Core calls on the same
 node and re-probed the directory table on create:
 
-- `rustfs_ns_lookup_iget`: `ns.lookup` + `ns.stat` + `ns.aux` + `ns.open`
+- `tmpdskfs_ns_lookup_iget`: `ns.lookup` + `ns.stat` + `ns.aux` + `ns.open`
   performed one directory probe and three Node-store accesses.
-- `rustfs_ns_iget`: `stat` + `aux` + `open` performed three Node-store accesses.
-- `rustfs_ns_lookup_or_create_file` existing path: `lookup` + `stat` + `aux` +
+- `tmpdskfs_ns_iget`: `stat` + `aux` + `open` performed three Node-store accesses.
+- `tmpdskfs_ns_lookup_or_create_file` existing path: `lookup` + `stat` + `aux` +
   `open` = one directory probe + three Node accesses. Missing path:
   `lookup` (miss) + `create` (duplicate `find_with_hash` + `child_insert`) =
   two hash computations / three table probes.
-- `rustfs_write_commit`: `ns.stat` followed by `ns.set_size` = two Node accesses
+- `tmpdskfs_write_commit`: `ns.stat` followed by `ns.set_size` = two Node accesses
   per write; now `ns.set_size_if_larger` = one Node access.
 
 Core now exposes fused operations while keeping the old APIs for tests and other
@@ -62,7 +62,7 @@ repeated node/table accesses and instructions, not from changing the layout.
 
 ### Core Engine measurements
 
-Benchmark: `experiments/rust-fs/crates/kfs-engine-kernel/examples/ns_hotpaths.rs`,
+Benchmark: `experiments/rust-fs/crates/tmpdskfs-engine-kernel/examples/ns_hotpaths.rs`,
 `n=100000`, `dirs=128`, `ops=2000000`. PMU values are `perf stat` deltas after
 subtracting an identical `setup` run (supported arm64 events only). PMU events
 not supported on the runner (`L2/LLC/dTLB`, dependent-load depth, cache-line
@@ -208,7 +208,7 @@ update saves ~2–10 ns against ~1.4 µs write. The measured VFS ±3–5% noise 
 therefore consistent with a <1% true Core contribution; further VFS work from
 this frozen metadata change is capped at low single-digit percent.
 
-Real cargo `strace -c -w` run `50880945952` (RustFS, clean/incremental/test)
+Real cargo `strace -c -w` run `50880945952` (tmpdskfs, clean/incremental/test)
 gave target-operation frequency and time share: clean build `openat` 13,952
 calls 0.448s (0.18% of traced time), `statx` 11,678 / 0.274s (0.11%), `fstat`
 10,110 / 0.294s (0.12%), `newfstatat` 4,770 / 0.091s (0.04%), `unlinkat`
@@ -255,7 +255,7 @@ the exception lookup.
 
 ### 5. Parallel write: current boundary and next measurement
 
-Existing baseline data (`results/fs-body/par.csv`, `host-inode.csv`): RustFS
+Existing baseline data (`results/fs-body/par.csv`, `host-inode.csv`): tmpdskfs
 `diff_inode_write` T1 2.04 µs; T2 3.33; T4 7.25; T8 7.25; T16 6.94 µs, while host
 ext4 diff-inode T16 is 2.47 µs and same-inode 6.84 µs. Core lock wait total was
 1.7 µs over 1600 ops (Core mutex is not the bottleneck); same-file write is
@@ -275,7 +275,7 @@ Raw artifacts are in `results/hotpath/`; workflow run IDs are recorded below.
 
 Evaluation-only build (`make ... EXTENT_TRACE=1`, compiles out in the normal
 module; FileData stays 40 B). `extent-trace.yml` runs a clean Cargo build and
-`cargo test --no-run` for ripgrep pinned at commit `3e85c6c` inside RustFS on
+`cargo test --no-run` for ripgrep pinned at commit `3e85c6c` inside tmpdskfs on
 x86_64 and arm64. Trace resets after source copy, so only writes after reset
 are counted. Raw: `results/hotpath/extent-trace-baseline-{arm64,x86_64}.txt`.
 
@@ -371,7 +371,7 @@ allocation failure fall back to the old extent path. Truncate trims the
 reserved extent so regrow cannot resurrect old bytes. `Extent`/`FileData`
 layout is unchanged (24 B / 40 B, no new per-file state), `direct_reserve`
 only advances the existing `data_next` cursor. The C write path updates the
-namespace size via `rustfs_write_set_size` when a direct-mapped write extends
+namespace size via `tmpdskfs_write_set_size` when a direct-mapped write extends
 i_size without a normal extent commit. A direct-mmap dirty-folio coherence
 bug was exposed on x86_64 (`ld.so` assertion on a freshly built binary); the
 fix makes direct faults fall back to `filemap_fault` while the inode has dirty
@@ -432,21 +432,21 @@ arm64 T16/T32 same mean 9.0/10.1 us, p95 ~9.6 us, p99 34.6/32.4 us vs diff
 inode mean 2.49/2.51 us, p95 ~2.47 us, p99 5.8/6.3 us; x86 T16/T32 same mean
 10.1/11.3 us, p95 10.1/10.6 us, p99 38.3/34.7 us vs diff mean 3.67/3.60 us,
 p95 4.07/4.11 us, p99 8.5/8.3 us. The host inode lock is real and tail-heavy.
-RustFS `diff_inode_write` T32 (mean/p95/p99): arm 10,974/9,780/14,516 ns vs
+tmpdskfs `diff_inode_write` T32 (mean/p95/p99): arm 10,974/9,780/14,516 ns vs
 ext4 3,181/2,488/7,272 and tmpfs 3,659/3,416/7,708; x86 12,413/11,351/25,212
 vs ext4 3,977/4,238/8,802 and tmpfs 7,643/7,865/12,724. Core lock wait total
 in these runs was <= 6.6 us over 3,200 ops (e.g. arm same_file_write T16
 1,000 ns total, diff_inode_write T32 588 ns), so the Core mutex is not the
 bottleneck; append and mixed metadata cells have much larger p99 tails on
-RustFS (both baseline and candidate) than ext4/tmpfs, but this is single
+tmpdskfs (both baseline and candidate) than ext4/tmpfs, but this is single
 backing growth behavior and does not by itself justify sharding.
 Real workloads (median elapsed s, 2 reps): Cargo build -j1 -> -j4 scales
-arm rustfs 27.32 -> 9.65 (baseline 27.75 -> 9.78; ext4 27.15 -> 9.49; tmpfs
-27.12 -> 9.55) and x86 rustfs 25.04 -> 11.62 (baseline 25.18 -> 11.63; ext4
+arm tmpdskfs 27.32 -> 9.65 (baseline 27.75 -> 9.78; ext4 27.15 -> 9.49; tmpfs
+27.12 -> 9.55) and x86 tmpdskfs 25.04 -> 11.62 (baseline 25.18 -> 11.63; ext4
 24.96 -> 11.59; tmpfs 24.86 -> 11.57). Parallel Agent edits (1 -> 8 processes)
-arm rustfs 0.081 -> 0.041 s (baseline 0.080 -> 0.040; tmpfs 0.076 -> 0.037;
-ext4 0.188 -> 0.084), x86 rustfs 0.157 -> 0.074 (baseline 0.155 -> 0.074;
-tmpfs 0.164 -> 0.075; ext4 0.361 -> 0.155). RustFS is within ~1-2% of
+arm tmpdskfs 0.081 -> 0.041 s (baseline 0.080 -> 0.040; tmpfs 0.076 -> 0.037;
+ext4 0.188 -> 0.084), x86 tmpdskfs 0.157 -> 0.074 (baseline 0.155 -> 0.074;
+tmpfs 0.164 -> 0.075; ext4 0.361 -> 0.155). tmpdskfs is within ~1-2% of
 ext4/tmpfs on parallel Cargo and comparable on Agent edits; backing-inode
 contention does not dominate real parallel wall time. **Decision:** do not add
 backing sharding or range reservation; it would add management state, fsync
@@ -509,7 +509,7 @@ used the same source with `EXTENT_DIRECT=0`. Raw data:
 ### 1. Clean trace A/B (2 randomized reps, medians)
 
 ripgrep pinned `3e85c6c`, clean Cargo build and `cargo test --no-run` inside
-RustFS. Metadata memory is the module's live chunk bytes (`ctx_size` stayed
+tmpdskfs. Metadata memory is the module's live chunk bytes (`ctx_size` stayed
 5,136 B on both).
 
 | metric (build / test) | arm64 base -> direct | x86_64 base -> direct |
@@ -550,7 +550,7 @@ both). Trace wall is neutral/noisy; real workloads below are the wall check.
   362.5, write 10,286 -> 8,380 (-19%); x86 cold 148.5 -> 155.7, warm 145.5
   -> 148.5, write 6,349 -> 4,939 (-22%). Writable mmap writeback improved
   consistently; read faults are mixed/noise.
-- **128/256/512 MiB limits (2/2 successful on both arch)**: all RustFS cells
+- **128/256/512 MiB limits (2/2 successful on both arch)**: all tmpdskfs cells
   completed without OOM (ext4/tmpfs comparison recorded in raw CSV; tmpfs
   128M OOMs as expected). Tight-limit elapsed had slow outliers (arm 128M
   direct 2.29/1.36 s vs base 1.29/1.39; arm 256M 2.58/1.21 vs 1.12/0.98; x86
@@ -560,13 +560,13 @@ both). Trace wall is neutral/noisy; real workloads below are the wall check.
   return had one arm 128M OOM; moving the small-map early return fixed it.
 - **Real workloads (median elapsed s, base -> direct)**: arm npm 1.225 ->
   1.240, pnpm 0.150 -> 0.150, cargo 19.225 -> 18.550 (-3.5%); x86 npm 0.885
-  -> 0.880, pnpm 0.130 -> 0.130, cargo 13.785 -> 13.830 (+0.3%). RustFS
+  -> 0.880, pnpm 0.130 -> 0.130, cargo 13.785 -> 13.830 (+0.3%). tmpdskfs
   remains at or better than ext4/tmpfs within noise (arm ext4 npm 1.535 /
   cargo 19.595, tmpfs 1.210 / 18.375; x86 ext4 0.970 / 13.865, tmpfs 0.870 /
   13.375).
 - **Agent workloads (median seconds)**: arm read 0.0222 -> 0.0223, edit p1
   0.0804 -> 0.0813, parallel p8 0.0442 -> 0.0457; x86 read 0.0138 -> 0.0136,
-  p1 0.0493 -> 0.0487, p8 0.0334 -> 0.0342. RustFS matches tmpfs and is
+  p1 0.0493 -> 0.0487, p8 0.0334 -> 0.0342. tmpdskfs matches tmpfs and is
   substantially faster than ext4 for edit p1/p8 (arm ext4 0.185/0.096 s; x86
   0.091/0.058 s).
 
@@ -611,7 +611,7 @@ was adopted.
 Extent management research: direct mapping adopted; residual exception map
 cost and further map omission do not justify added state. Parallel-write
 research: single backing inode contention is real in host microbenchmarks but
-does not dominate real parallel builds/Agent edits (RustFS within 1-2% of
+does not dominate real parallel builds/Agent edits (tmpdskfs within 1-2% of
 ext4/tmpfs), so sharding/range reservation remains rejected. Locality:
 fingerprint/no-duplication candidates rejected; existing layout retained.
 No new stateful mechanism or out-of-scope feature was added.

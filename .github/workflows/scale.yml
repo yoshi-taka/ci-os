@@ -40,7 +40,7 @@ on:
         default: "git"
       workload_fs:
         description: "filesystems for the real workload (space separated)"
-        default: "ext4 tmpfs rustfs kfs"
+        default: "ext4 tmpfs tmpdskfs kfs"
 
 permissions:
   contents: read
@@ -79,7 +79,7 @@ jobs:
             IMG_MB="${{ github.event.inputs.img_mb || '4096' }}" \
             FILE_BYTES="${{ github.event.inputs.file_bytes || '64' }}" \
             FS_LIST="${{ github.event.inputs.fs || 'kfs' }}" \
-            RUSTFS_KO="$PWD/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" \
+            TMPDSKFS_KO="$PWD/experiments/rust-freestanding/vfs_probe/tmpdskfs.ko" \
             bash experiments/kfs/scale.sh "scale"
           sudo chown -R "$(id -u):$(id -g)" "scale" || true
 
@@ -119,7 +119,7 @@ jobs:
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" \
             MEM_LIMIT="${{ github.event.inputs.mem_limit || '1G' }}" \
-            RUSTFS_KO="$PWD/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" \
+            TMPDSKFS_KO="$PWD/experiments/rust-freestanding/vfs_probe/tmpdskfs.ko" \
             bash experiments/kfs/lifecycle.sh "lifecycle" 3
           sudo chown -R "$(id -u):$(id -g)" "lifecycle" || true
 
@@ -170,9 +170,9 @@ jobs:
             MEM_LIMIT="${{ github.event.inputs.mem_limit || '1G' }}" \
             IMG_MB="${{ github.event.inputs.img_mb || '4096' }}" \
             MODE="${{ github.event.inputs.workload_mode || 'git' }}" \
-            FS_LIST="${{ github.event.inputs.workload_fs || 'ext4 tmpfs rustfs kfs' }}" \
+            FS_LIST="${{ github.event.inputs.workload_fs || 'ext4 tmpfs tmpdskfs kfs' }}" \
             KFS_KO="$PWD/experiments/kfs/kfs.ko" \
-            RUSTFS_KO="$PWD/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" \
+            TMPDSKFS_KO="$PWD/experiments/rust-freestanding/vfs_probe/tmpdskfs.ko" \
             bash experiments/bench/fs_workloads.sh "fs-workloads"
           sudo chown -R "$(id -u):$(id -g)" "fs-workloads" || true
 

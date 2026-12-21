@@ -50,7 +50,7 @@ def step_type(step):
     if step.startswith('node-inline'):
         return 'node_inline'
     if step.startswith('tmpdskfs-'):
-        return 'rustfs'
+        return 'tmpdskfs'
     if step.startswith('checkout'):
         return 'checkout'
     if step.startswith('record'):
@@ -104,15 +104,15 @@ def output_rows_for_step(step, lines):
     first_out = None
     last_out = None
     for ts, body in lines:
-        if body.startswith('rustfs-action: hash_ms='):
+        if body.startswith('tmpdskfs-action: hash_ms='):
             if first_out is None:
                 first_out = ts
         for key in ['hash_ms', 'modinfo_ms', 'sigstore_verify_ms', 'verify_ms',
                     'download_ms', 'build_ms', 'insmod_ms', 'mount_ms', 'total_ms']:
-            m = re.search(rf'rustfs-action: {key}=([0-9.]+)', body)
+            m = re.search(rf'tmpdskfs-action: {key}=([0-9.]+)', body)
             if m:
                 rec[key] = float(m.group(1))
-        m = re.search(r'RustFS workspace mounted .*verify_ms=([0-9.]+);insmod_ms=([0-9.]+);mount_ms=([0-9.]+);total_ms=([0-9.]+)', body)
+        m = re.search(r'tmpdskfs workspace mounted .*verify_ms=([0-9.]+);insmod_ms=([0-9.]+);mount_ms=([0-9.]+);total_ms=([0-9.]+)', body)
         if m:
             rec['verify_ms'] = float(m.group(1))
             rec['insmod_ms'] = float(m.group(2))
@@ -172,8 +172,8 @@ def parse_run(label, run_dir, steps_rows, action_rows, setup_rows, download_rows
                 variant, arch = 'empty-js-only', pre[len('empty-js-only-'):]
             elif pre.startswith('runner-only-'):
                 variant, arch = 'runner-only', pre[len('runner-only-'):]
-            elif pre.startswith('rustfs-only-'):
-                variant, arch = 'rustfs-only', pre[len('rustfs-only-'):]
+            elif pre.startswith('tmpdskfs-only-'):
+                variant, arch = 'tmpdskfs-only', pre[len('tmpdskfs-only-'):]
             else:
                 arch, variant = pre.rsplit('-', 1)
         else:
@@ -266,7 +266,7 @@ def parse_run(label, run_dir, steps_rows, action_rows, setup_rows, download_rows
 
         # Action / step internal timing
         for st_name, typ, first_ts, last_ts, next_ts, group_ts in step_range:
-            if typ not in ('empty_js', 'empty_composite', 'shell', 'node_inline', 'rustfs', 'checkout'):
+            if typ not in ('empty_js', 'empty_composite', 'shell', 'node_inline', 'tmpdskfs', 'checkout'):
                 continue
             st = next(s for s in steps if s['step'] == st_name)
             rec = output_rows_for_step(st_name, st['lines'])
@@ -343,9 +343,9 @@ def parse_old_acquire(run_dir, rows):
         download_ms = (end_ts - ci_ts) * 1000
         act = by_step['mount through public Action (real uses:)']
         grp = next(ts for ts, b in act if b.startswith('##[group]Run'))
-        first_out = next(ts for ts, b in act if b.startswith('rustfs-action: hash_ms='))
-        last_out = next(ts for ts, b in act if b.startswith('RustFS workspace mounted'))
-        total_ms = float(re.search(r'total_ms=([0-9.]+)', next(b for ts, b in act if b.startswith('RustFS workspace mounted'))).group(1))
+        first_out = next(ts for ts, b in act if b.startswith('tmpdskfs-action: hash_ms='))
+        last_out = next(ts for ts, b in act if b.startswith('tmpdskfs workspace mounted'))
+        total_ms = float(re.search(r'total_ms=([0-9.]+)', next(b for ts, b in act if b.startswith('tmpdskfs workspace mounted'))).group(1))
         next_grp = by_step['record action outputs'][0][0]
         rec = by_step['record action outputs']
         up = by_step['upload acquire result']
@@ -404,7 +404,7 @@ def main():
                     variants.append(r['variant'])
             for variant in variants:
                 print(f'\n{label} {arch} {variant}')
-                for typ in ['shell', 'node_inline', 'empty_js', 'empty_composite', 'rustfs', 'checkout']:
+                for typ in ['shell', 'node_inline', 'empty_js', 'empty_composite', 'tmpdskfs', 'checkout']:
                     rr = [r for r in run_actions if r['arch'] == arch and r['variant'] == variant and r['type'] == typ]
                     if not rr:
                         continue

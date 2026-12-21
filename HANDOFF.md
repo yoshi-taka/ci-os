@@ -7,7 +7,7 @@ clean baseline `86a0bc8` + sparse linear direct mapping を最小構成として
 `3383750`、prebuilt module を含む branch HEAD は `instant-clone-kernel` /
 `final-minimal`。最新の x86_64/arm64 回帰は `vfs-probe` `50899653365`、
 Core `rust-engine` `50897967595`、module 再生成は `module-release` `50897972602`、
-bundled Action 自己試験は `rustfs-action` `50899619405` が成功。README.md に最新の
+bundled Action 自己試験は `tmpdskfs-action` `50899619405` が成功。README.md に最新の
 FS 性能、実 CI 性能、メモリ・ディスク効率、既知の制約を集約した。
 歴史的 baseline は `v0.1.0-rc2`（製品コード `86a0bc8`）。次のセッションは `AGENTS.md`、`REQUIREMENTS.md` §11・§13
 （round 10–13.8）、`research/hotpaths.md`（Round 1–4）、
@@ -67,7 +67,7 @@ FS 性能、実 CI 性能、メモリ・ディスク効率、既知の制約を�
     1.28x の分散、arm cargo peak 1 反復 1.655 vs 1.600GB があり **RC 未採用**。
   - `parallel-write-eval` `50888944709`: host same-inode T32 p95 9.6–10.6µs /
     p99 32–38µs vs diff 2.5–4.1/6–9µs で直列化は実在だが、Core lock wait は
-    3,200 ops 合計 ≤6.6µs、real parallel cargo j1→j4 は RustFS が ext4/tmpfs
+    3,200 ops 合計 ≤6.6µs、real parallel cargo j1→j4 は tmpdskfs が ext4/tmpfs
     に 1–2% 以内、Agent 8 並列も同等。backing 分割/range reservation は棄却。
   - fused 候補は旧 API の意味論を置換できず +65〜79 行/API +4 のため **棄却**。
   - 追加 workflow: `extent-trace.yml`、`extent-direct-eval.yml`、
@@ -91,7 +91,7 @@ FS 性能、実 CI 性能、メモリ・ディスク効率、既知の制約を�
     field 監査・PMU 表・VFS A/B は `research/hotpaths.md`。
 - Round 12（Action prebuilt bundle 同梱・単一配布物化・導入 network 削除）:
   - `module-release` `50859486212`（x86_64 azure/aws + arm64 azure の `.bundle` 公開）
-  - `rustfs-action` self-test `50859863852`（10/10、bundled no-release-network、
+  - `tmpdskfs-action` self-test `50859863852`（10/10、bundled no-release-network、
     single release bundle、post cleanup 含む）
   - 第三者 `use.yml` `50859868936`（15/15、release host 遮断 + rustc/headers なしで
     `module-origin=bundled`、全 prebuilt hit も bundled）
@@ -110,11 +110,11 @@ FS 性能、実 CI 性能、メモリ・ディスク効率、既知の制約を�
   - module-release `50773383092`（x86_64 + arm64 `7.0.0-1020-azure` assets）
   - vfs-probe `50771127996`（x86_64/arm64 成功、many-extents 回帰・x18・ENOSPC）
   - Core Engine `50769638594`（bare-target + OS/CPU guard、test/formal/miri/fuzz）
-  - cargo diag `50769649328`（arm64 RustFS 19.22 s vs ext4 19.26 / tmpfs 18.64）
+  - cargo diag `50769649328`（arm64 tmpdskfs 19.22 s vs ext4 19.26 / tmpfs 18.64）
   - final body x86 `50771491717`、arm64 `50772625791`（2 reps、errors 空）
 - 以前の green:
   - 最終検証:
-  - 第三者 prebuilt/fallback: `50621881475`（`yoshi-taka/ci-os-action-test`、11/11）
+  - 第三者 prebuilt/fallback: `50621881475`（`yoshi-taka/tmpdskfs-action-test`、11/11）
   - Action self-test: `50621883838`（5/5、post cleanup 所有権含む）
   - prebuilt 導入時間: `50621757003`, `50621795535`, `50621832065`（424–597 ms）
   - module-release（azure + aws、attestation bundle）: `50619528162`
@@ -125,7 +125,7 @@ FS 性能、実 CI 性能、メモリ・ディスク効率、既知の制約を�
 - 以前の記録:
   - vfs-probe 64 clones: `50537558010`, `50585113984`
   - module-release 初回: `50613468607`
-  - 第三者利用: `50603312078`（`yoshi-taka/ci-os-action-test`）
+  - 第三者利用: `50603312078`（`yoshi-taka/tmpdskfs-action-test`）
   - lifecycle 10,000 回: `50597862382`
   - clone matrix 1M: `50506544306`
 
@@ -142,7 +142,7 @@ FS 性能、実 CI 性能、メモリ・ディスク効率、既知の制約を�
   per-ctx lock、Clear（論理破棄）と Release（kthread による物理回収）の分離、
   lifecycle 計測用の module parameter（clear/release ns、live_ctx、live_chunks）。
 - 導入 Action: リポジトリ直下 `action.yml`（main + post cleanup）。
-  - 対応 kernel の prebuilt を `.github/rustfs-action/modules/*.bundle` に同梱し、
+  - 対応 kernel の prebuilt を `.github/tmpdskfs-action/modules/*.bundle` に同梱し、
     module bytes + sha256 + attestation を単一 `.bundle` にまとめて保持。同梱経路は
     追加 network なしで検証（sha256 / modinfo / Sigstore attestation）後 insmod/mount。
   - 同梱にない kernel は `modules` release の単一 `.bundle` asset を 1 通信で取得。
@@ -150,7 +150,7 @@ FS 性能、実 CI 性能、メモリ・ディスク効率、既知の制約を�
   - `module-source`（prebuilt / build / fallback）、`module-origin`（bundled /
     release / explicit / build / none）、`timings` を出力。
   - 非空 mount point・非空 backing は拒否して fallback（既存データを壊さない）。
-  - post cleanup は `/proc/self/mountinfo` で自分の rustfs mount だけを解除。
+  - post cleanup は `/proc/self/mountinfo` で自分の tmpdskfs mount だけを解除。
   - `prebuilt-module` + `prebuilt-sha256` の明示指定にも対応。
 - `module-release` workflow が複数 runner kernel 向けの単一 `.bundle`（module +
   sha256 + attestation）と互換用 `.ko`/`.sha256`/`.attestation.jsonl` を `modules`
@@ -186,8 +186,8 @@ ext4/tmpfs と再評価した。詳細は `research/fs-body.md`、集約は
   read/write は 2 copy・per-4K lock・backing file 経由で遅い。tmpfs との差も
   同じ経路（read 1.1–2.3×、write 1.8–3.3×）。
 - 1M readdir は ext4 の 2.37×遅い。16 thread の create/read/write は
-  per-ctx mutex で伸びが悪い。128M cgroup では tmpfs は OOM し RustFS は
-  ext4 より速く完走する。pnpm は RustFS 0.63s vs ext4 0.15s、cargo はほぼ同等。
+  per-ctx mutex で伸びが悪い。128M cgroup では tmpfs は OOM し tmpdskfs は
+  ext4 より速く完走する。pnpm は tmpdskfs 0.63s vs ext4 0.15s、cargo はほぼ同等。
 - 次の性能作業候補: stats/計測の除去、per-syscall lock/Guard 集約、
   ChunkedVec/name の slice 化、create の多重 lock/二重 find 統合、
   readdir cursor と 1 copy、extent append fast path、PMU 計測（ベアメタル等）。
@@ -198,7 +198,7 @@ ext4/tmpfs と再評価した。詳細は `research/fs-body.md`、集約は
   新しい workflow は先に `main` へ登録する。
 - `build_dir=`（directory 直読 ingest）は断続的に D state hang を起こす。
   既定では使わない。安定しているのは tar ingest。
-- clone mount は direct path のみ（`rustfs_mem_blocks=0`）。
+- clone mount は direct path のみ（`tmpdskfs_mem_blocks=0`）。
 - 1M files の共有 image は 164 MiB で cgroup 外。メモリ評価に必ず加える。
 - build 主体 workload では private backing の page cache により
   OverlayFS より peak が高い。metadata 主体では逆。
@@ -207,7 +207,7 @@ ext4/tmpfs と再評価した。詳細は `research/fs-body.md`、集約は
 - runner の kernel release は実行ごとに変わりうる。prebuilt が合わなければ
   build に fallback するのが正しい挙動。
 - 1 run の差はノイズ。順序ランダム・複数回反復を必須とする。
-- 誤って入れた一括置換に注意。`rustfs_handle()` を自分自身への再帰に
+- 誤って入れた一括置換に注意。`tmpdskfs_handle()` を自分自身への再帰に
   書き換えた事例があった。
 
 ## 次のセッションへの指令（2026-12-22 最終）
@@ -238,8 +238,8 @@ ext4/tmpfs と再評価した。詳細は `research/fs-body.md`、集約は
 gh workflow run vfs-probe.yml --ref instant-clone-kernel -f clones=64
 
 # Action self-test (behavior) / third-party (behavior)
-gh workflow run rustfs-action.yml --ref instant-clone-kernel
-gh workflow run use.yml --repo yoshi-taka/ci-os-action-test
+gh workflow run tmpdskfs-action.yml --ref instant-clone-kernel
+gh workflow run use.yml --repo yoshi-taka/tmpdskfs-action-test
 
 # Prebuilt introduction performance (<1 s target; separate from behavior)
 gh workflow run action-intro-perf.yml --ref instant-clone-kernel
@@ -259,10 +259,10 @@ gh workflow run fs-body-eval.yml --ref instant-clone-kernel -f suites=micro
 # Workspace matrix
 gh workflow run clone-matrix.yml --ref instant-clone-kernel \
   -f files="10000" -f clones="1 4 16" -f pcts="0 10" \
-  -f patterns="concentrated random" -f methods="rustfs ext4-copy erofs-overlay"
+  -f patterns="concentrated random" -f methods="tmpdskfs ext4-copy erofs-overlay"
 
 # Engine tests
-cd experiments/rust-fs && cargo test -p kfs-engine -p kfs-engine-kernel --release
+cd experiments/rust-fs && cargo test -p tmpdskfs-engine -p tmpdskfs-engine-kernel --release
 
 # Research Round 1/2/3 harnesses
 gh workflow run hotpath-eval.yml --ref instant-clone-kernel

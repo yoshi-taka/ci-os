@@ -62,7 +62,7 @@ jobs:
         if: always() && matrix.arch == 'x86_64'
         run: |
           bash experiments/bench/insn_audit.sh \
-            experiments/rust-freestanding/vfs_probe/rustfs_probe.ko \
+            experiments/rust-freestanding/vfs_probe/tmpdskfs.ko \
             > vfs-probe-x86_64/insn-audit.txt || true
       - name: kernel log
         if: always()

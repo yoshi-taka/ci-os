@@ -8,7 +8,7 @@ OBJDUMP=${OBJDUMP:-objdump}
 "$OBJDUMP" -d --no-show-raw-insn "$KO" | awk '
 BEGIN {
 	FS = "\t"
-	n = split("rustfs_lookup rustfs_create rustfs_atomic_open rustfs_read_iter rustfs_write_iter rustfs_rename rustfs_unlink rustfs_fsync rustfs_mmap rustfs_direct_fault rustfs_direct_fault_around rustfs_read_folio rustfs_writepages rustfs_ns_lookup rustfs_ns_lookup_iget rustfs_ns_lookup_or_create_file rustfs_ns_iget rustfs_ns_create rustfs_ns_create_file rustfs_ns_unlink rustfs_ns_rename rustfs_ns_readdir rustfs_read_segments rustfs_write_prepare rustfs_write_commit rustfs_extent_run rustfs_release_inode", want, " ")
+	n = split("tmpdskfs_lookup tmpdskfs_create tmpdskfs_atomic_open tmpdskfs_read_iter tmpdskfs_write_iter tmpdskfs_rename tmpdskfs_unlink tmpdskfs_fsync tmpdskfs_mmap tmpdskfs_direct_fault tmpdskfs_direct_fault_around tmpdskfs_read_folio tmpdskfs_writepages tmpdskfs_ns_lookup tmpdskfs_ns_lookup_iget tmpdskfs_ns_lookup_or_create_file tmpdskfs_ns_iget tmpdskfs_ns_create tmpdskfs_ns_create_file tmpdskfs_ns_unlink tmpdskfs_ns_rename tmpdskfs_ns_readdir tmpdskfs_read_segments tmpdskfs_write_prepare tmpdskfs_write_commit tmpdskfs_extent_run tmpdskfs_release_inode", want, " ")
 	for (i = 1; i <= n; i++) wanted[want[i]] = 1
 	print "symbol,instructions,mem_ops,stack_ops"
 }

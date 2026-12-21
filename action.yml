@@ -1,5 +1,5 @@
-name: RustFS workspace
-description: Mount a short-lived RustFS workspace on a GitHub-hosted Linux runner
+name: tmpdskfs
+description: Mount a short-lived tmpdskfs (Temporary Disk File System) workspace on a GitHub-hosted Linux runner
 inputs:
   mount-point:
     description: Empty directory to mount the workspace on
@@ -15,7 +15,7 @@ inputs:
     required: false
     default: "false"
   prebuilt-module:
-    description: Prebuilt rustfs_probe.ko to use instead of building
+    description: Prebuilt tmpdskfs.ko to use instead of building
     required: false
   prebuilt-sha256:
     description: Required SHA-256 pin for prebuilt-module
@@ -37,6 +37,6 @@ outputs:
     description: "download_ms, verify_ms, build_ms, insmod_ms, mount_ms, total_ms (only measured steps)"
 runs:
   using: node24
-  main: .github/rustfs-action/main.js
-  post: .github/rustfs-action/post.js
+  main: .github/tmpdskfs-action/main.js
+  post: .github/tmpdskfs-action/post.js
   post-if: always()

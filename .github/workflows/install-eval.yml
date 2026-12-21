@@ -1,7 +1,7 @@
 name: install-eval
 
-# Same-runner dependency-install comparison (ext4 vs manual RustFS mount vs
-# RustFS Action mount) plus a separate real `uses:` introduction-cost run.
+# Same-runner dependency-install comparison (ext4 vs manual tmpdskfs mount vs
+# tmpdskfs Action mount) plus a separate real `uses:` introduction-cost run.
 # No checkpoint/clone/Lazy Restore is used.
 on:
   workflow_dispatch:
@@ -44,7 +44,7 @@ jobs:
     steps:
       - name: mount through public Action (real uses:)
         id: rfs
-        uses: yoshi-taka/ci-os@instant-clone-kernel
+        uses: yoshi-taka/tmpdskfs@instant-clone-kernel
         with:
           mount-point: ${{ runner.temp }}/ws
           fallback: false
@@ -121,7 +121,7 @@ jobs:
         if: always()
         run: |
           if mountpoint -q "$RUNNER_TEMP/install-eval-work" 2>/dev/null; then true; fi
-          sudo sh -c 'grep -E "rustfs_probe|rustfs" /proc/modules /proc/mounts 2>/dev/null || true'
+          sudo sh -c 'grep -E "tmpdskfs|tmpdskfs" /proc/modules /proc/mounts 2>/dev/null || true'
         continue-on-error: true
 
       - name: upload comparison results

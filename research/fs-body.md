@@ -1,15 +1,15 @@
 # FS 本体性能の再評価（2026-12-20）
 
-対象: checkpoint / clone を使わない通常の writer mount 上の RustFS
-（`rustfs_mem_blocks=0`、`rustfs_checkpoint=` なし、prebuilt Action なし）。
+対象: checkpoint / clone を使わない通常の writer mount 上の tmpdskfs
+（`tmpdskfs_mem_blocks=0`、`tmpdskfs_checkpoint=` なし、prebuilt Action なし）。
 比較対象は ext4（loop image, default journal）と tmpfs。集計は
 `results/fs-body/`、生データは各 CI run の artifact。
 
 この文書の数値は **FS 本体性能** であり、Action・prebuilt 導入・checkpoint /
 clone・Clear/Release の性能は含まない（`REQUIREMENTS.md` §2.1 の区分）。
-全テストで RustFS の module は master ブランチの最新 source から build した
+全テストで tmpdskfs の module は master ブランチの最新 source から build した
 （commit `b67de91` 系、module source はそれ以前から変更なし）。mount ごとに
-ext4 image / tmpfs / RustFS backing を新規作成し、再利用しない。
+ext4 image / tmpfs / tmpdskfs backing を新規作成し、再利用しない。
 
 > **2026-12-20 追記（最適化後）**: §1–§11 は最適化前（baseline）の記録。
 > §12 に同一評価基盤での最適化後 A/B（commit `fa3ea36`、run `50633605467`）を
@@ -40,7 +40,7 @@ GitHub-hosted runner は job ごとに異なる CPU になる。絶対値は run
 `read` は fd を事前に開いて `pread` のみを計測、`read_path` は open+read+close。
 `stat`/`open` は同一プロセスで作成後の dcache/inode cache hit を含む。
 
-| op | ext4 ns (cycles) | tmpfs ns (cycles) | RustFS ns (cycles) | RustFS/ext4 | RustFS/tmpfs |
+| op | ext4 ns (cycles) | tmpfs ns (cycles) | tmpdskfs ns (cycles) | tmpdskfs/ext4 | tmpdskfs/tmpfs |
 |---|---:|---:|---:|---:|---:|
 | create (4K write) | 19,774 (51,266) | 7,291 (18,862) | 8,708 (22,542) | 0.44× | 1.19× |
 | stat | 1,445 (3,686) | 1,417 (3,614) | 1,442 (3,678) | 1.00× | 1.02× |
@@ -52,19 +52,19 @@ GitHub-hosted runner は job ごとに異なる CPU になる。絶対値は run
 | rename | 21,759 (56,422) | 4,488 (11,585) | 4,281 (11,050) | 0.20× | 0.95× |
 | unlink | 11,507 (29,806) | 4,846 (12,516) | 3,360 (8,659) | 0.29× | 0.69× |
 
-- 小ファイル metadata（create / rename / unlink）は journal のない RustFS が
+- 小ファイル metadata（create / rename / unlink）は journal のない tmpdskfs が
   ext4 より速い。tmpfs と比べると create は 1.2 倍、rename は同等、unlink は
-  0.7 倍。create の `p50` は RustFS 3.1 µs / tmpfs 3.1 µs / ext4 12.3 µs。
+  0.7 倍。create の `p50` は tmpdskfs 3.1 µs / tmpfs 3.1 µs / ext4 12.3 µs。
 - 大きく負けるのは **大きいファイルの read / write** と、1M の readdir（後述）。
 - stat / open は warm では VFS の inode/dentry cache で処理され、FS 実装差が
-  出ない（RustFS の `.getattr`/`.open` はなく、cache hit では Rust 呼び出し 0）。
+  出ない（tmpdskfs の `.getattr`/`.open` はなく、cache hit では Rust 呼び出し 0）。
 
 ## 2. 小ファイル〜大ファイル
 
 warm、1 thread、3 反復中央値。単位は ns（64B〜64K は µs 表記なしの ns）。
 `create` は create+write+close、`read` は pread、`write` は pwrite。
 
-| size | op | ext4 | tmpfs | RustFS | R/e | R/t |
+| size | op | ext4 | tmpfs | tmpdskfs | R/e | R/t |
 |---:|---|---:|---:|---:|---:|---:|
 | 64 B | create | 24,052 | 7,217 | 6,892 | 0.29× | 0.95× |
 | 64 B | read | 1,508 | 668 | 723 | 0.48× | 1.08× |
@@ -82,13 +82,13 @@ warm、1 thread、3 反復中央値。単位は ns（64B〜64K は µs 表記な
 | 16 MiB | read | 656,059 | 1,442,059 | 2,843,613 | 4.33× | 1.97× |
 | 16 MiB | write | 707,620 | 1,141,323 | 3,260,393 | 4.61× | 2.86× |
 
-64 B〜4 KiB は RustFS が ext4 より速く、tmpfs には read 1.1–1.2×、write
-1.8–1.9×。64 KiB 以上で RustFS は ext4 の 1.9–9.1×、tmpfs の 1.9–3.3×遅い。
+64 B〜4 KiB は tmpdskfs が ext4 より速く、tmpfs には read 1.1–1.2×、write
+1.8–1.9×。64 KiB 以上で tmpdskfs は ext4 の 1.9–9.1×、tmpfs の 1.9–3.3×遅い。
 大ファイル write は create より差が大きく、1 MiB で ext4 の 9.1×。
 
 ## 3. read の内訳（Intel Xeon、8×8 MiB と 4096×4 KiB、3 反復中央値）
 
-| mode | ext4 | tmpfs | RustFS |
+| mode | ext4 | tmpfs | tmpdskfs |
 |---|---:|---:|---:|
 | 64 MiB cold, preopen (MB/s) | 1,320 | 7,429（RAM） | 1,318 |
 | 64 MiB cold, open+read (MB/s) | 1,321 | 7,610 | 1,321 |
@@ -102,10 +102,10 @@ warm、1 thread、3 反復中央値。単位は ns（64B〜64K は µs 表記な
 ### なぜ ext4 に負けるのか（結論）
 
 1. **「read 全体で ext4 に負ける」わけではない**。warm の小ファイル
-   （64B/4K）と cold の小ファイルでは RustFS が ext4 より速い。大ファイルの
+   （64B/4K）と cold の小ファイルでは tmpdskfs が ext4 より速い。大ファイルの
    warm sequential read でのみ 1.5–4.7×遅い。cold の大ファイルは ext4 と
    ほぼ同一（1.32 GB/s）で、これは disk I/O が律速なので差が出ない。
-2. RustFS の direct read は 4 KiB ごとに、C の stack `kbuf[4096]` へ
+2. tmpdskfs の direct read は 4 KiB ごとに、C の stack `kbuf[4096]` へ
    backing file の `kernel_read()` → user へ `copy_to_iter()` の **2 copy**、
    per-ctx mutex の **lock/unlock 1 回**、extent map の lookup（`segments_ctx`
    を毎回先頭から作る）を実行する（`vfs_probe_main.c:551-589`,
@@ -116,14 +116,14 @@ warm、1 thread、3 反復中央値。単位は ns（64B〜64K は µs 表記な
    ext4 の 0.16 µs/4K に対し 2–4×。64 KiB で 10.1 µs（ext4 3.3 µs）、
    1 MiB で 199 µs（ext4 42.7 µs）、16 MiB で 2.84 ms（ext4 0.66 ms）。
 4. cold の 4K 小ファイルで ext4 が遅いのは、各ファイルが別 inode/data block
-   で disk に向かうため。RustFS は 1 つの backing file に密に並ぶため
-   readahead が効きやすい。warm 小ファイルで RustFS が tmpfs に近いのは、
+   で disk に向かうため。tmpdskfs は 1 つの backing file に密に並ぶため
+   readahead が効きやすい。warm 小ファイルで tmpdskfs が tmpfs に近いのは、
    syscall の固定費が支配的で 4K の copy 差が小さいため。
 
 ### なぜ tmpfs との差が残るのか（結論）
 
 - tmpfs は data が page cache そのものにあり、backing file を持たない。
-  RustFS は direct path でも data は backing file の page cache にあり、
+  tmpdskfs は direct path でも data は backing file の page cache にあり、
   必ず 「backing page cache → 中間バッファ → user」の 2 copy と
   backing file への別 read/write 経路を通る。4K read の差
   0.93 vs 0.76 µs（1.2×）、write 1.26 vs 0.68 µs（1.9×）、
@@ -140,25 +140,25 @@ warm、1 thread、3 反復中央値。単位は ns（64B〜64K は µs 表記な
 |---|---|---:|---:|---:|---:|
 | create | ext4 | 7,555 | 7,481 | 11,013 | 29,373 (3.89×) |
 | | tmpfs | 2,907 | 2,959 | 3,113 | 3,156 (1.09×) |
-| | RustFS | 2,677 | 2,786 | 2,872 | 3,092 (1.16×) |
+| | tmpdskfs | 2,677 | 2,786 | 2,872 | 3,092 (1.16×) |
 | read (64B) | ext4 | 941 | 965 | 965 | 1,250 (1.33×) |
 | | tmpfs | 584 | 620 | 583 | 548 (0.94×) |
-| | RustFS | 422 | 424 | 417 | 435 (1.03×) |
+| | tmpdskfs | 422 | 424 | 417 | 435 (1.03×) |
 | rename | ext4 | 7,845 | 8,280 | 13,433 | 27,415 (3.49×) |
 | | tmpfs | 1,681 | 1,747 | 2,025 | 2,292 (1.36×) |
-| | RustFS | 1,719 | 1,797 | 2,034 | 2,842 (1.65×) |
+| | tmpdskfs | 1,719 | 1,797 | 2,034 | 2,842 (1.65×) |
 | unlink | ext4 | 3,734 | 4,704 | 6,223 | 15,711 (4.21×) |
 | | tmpfs | 1,495 | 2,009 | 2,342 | 2,368 (1.58×) |
-| | RustFS | 1,254 | 1,673 | 2,109 | 2,380 (1.90×) |
+| | tmpdskfs | 1,254 | 1,673 | 2,109 | 2,380 (1.90×) |
 | readdir (ns/entry) | ext4 | 235 | 185 | 154 | 142 |
 | | tmpfs | 129 | 244 | 305 | 326 |
-| | RustFS | 186 | 197 | 226 | 337 |
+| | tmpdskfs | 186 | 197 | 226 | 337 |
 
-- RustFS の create/read/rename/unlink は 1k→1M で 1.0–1.9 倍に留まり、
+- tmpdskfs の create/read/rename/unlink は 1k→1M で 1.0–1.9 倍に留まり、
   ext4（1.3–4.2×）よりファイル数スケールが flat。1M でも create は
   ext4 の 0.11×、rename/unlink は 0.10–0.15×。
-- 一方 **1M の readdir は RustFS が ext4 の 2.37×遅い**（tmpfs と同等）。
-  RustFS は hash table 全容量（空 slot 含む）を走査し、entry ごとに
+- 一方 **1M の readdir は tmpdskfs が ext4 の 2.37×遅い**（tmpfs と同等）。
+  tmpdskfs は hash table 全容量（空 slot 含む）を走査し、entry ごとに
   `Node` を引いて name を Rust 内の buffer に copy し、C がさらに
   `dir_emit` で copy する。さらに `dctx->pos` を Rust に渡さず毎回 slot 0
   から走査するため、大きな directory を複数 `getdents` で読むと O(N·k) に
@@ -174,28 +174,28 @@ warm、1 thread、3 反復中央値。単位は ns（64B〜64K は µs 表記な
 |---|---|---:|---:|---:|---:|
 | create | ext4 | 27,737 | 28,093 | 66,081 | 6.72× |
 | | tmpfs | 7,228 | 8,309 | 23,144 | 5.00× |
-| | RustFS | 8,792 | 19,488 | 55,820 | 2.52× |
+| | tmpdskfs | 8,792 | 19,488 | 55,820 | 2.52× |
 | read | ext4 | 1,664 | 1,933 | 3,817 | 6.98× |
 | | tmpfs | 812 | 993 | 1,407 | 9.23× |
-| | RustFS | 991 | 1,862 | 3,881 | 4.09× |
+| | tmpdskfs | 991 | 1,862 | 3,881 | 4.09× |
 | write | ext4 | 1,850 | 2,094 | 5,828 | 5.08× |
 | | tmpfs | 704 | 884 | 1,096 | 10.27× |
-| | RustFS | 1,347 | 3,330 | 4,360 | 4.94× |
+| | tmpdskfs | 1,347 | 3,330 | 4,360 | 4.94× |
 | rename | ext4 | 21,823 | 25,606 | 38,363 | 9.10× |
 | | tmpfs | 4,489 | 5,255 | 13,772 | 5.22× |
-| | RustFS | 4,368 | 5,368 | 8,356 | 8.36× |
+| | tmpdskfs | 4,368 | 5,368 | 8,356 | 8.36× |
 | unlink | ext4 | 12,721 | 15,129 | 44,760 | 4.55× |
 | | tmpfs | 4,936 | 5,613 | 15,737 | 5.02× |
-| | RustFS | 3,466 | 4,813 | 7,468 | 7.43× |
+| | tmpdskfs | 3,466 | 4,813 | 7,468 | 7.43× |
 
-- RustFS は create/read/write の並列スケールが悪い（2.5–4.9×）。1 mount =
+- tmpdskfs は create/read/write の並列スケールが悪い（2.5–4.9×）。1 mount =
   1 `Ctx` で per-ctx mutex が 1 本しかなく、create は 1 syscall で 7 回、
   read/write は 4 KiB ごとに lock を取るため直列化する。T=16 では
   create 55.8 µs（tmpfs 23.1 µs、ext4 66.1 µs）、read 3.88 µs
   （tmpfs 1.41 µs、ext4 3.82 µs）、write 4.36 µs（tmpfs 1.10 µs、
   ext4 5.83 µs）。
 - stat/open は dcache/inode cache hit が主体のため 1–16 thread でほぼ同じ
-  （表省略、全 FS 1.4–2.3 µs / 1.4–3.8 µs）。rename/unlink は RustFS の
+  （表省略、全 FS 1.4–2.3 µs / 1.4–3.8 µs）。rename/unlink は tmpdskfs の
   metadata が軽く、T=16 でも ext4 より速く、tmpfs と同程度〜速い。
 
 ## 6. 同一メモリ予算（50,000 files × 4 KiB = 200 MB、4 threads、2 反復）
@@ -208,16 +208,16 @@ SIGKILL（OOM、出力なし）。所要時間は成功 run の中央値。
 |---|---:|---:|---:|---:|---:|
 | ext4 | 10.53 s (2/2) | 11.89 s (2/2) | 6.21 s (2/2) | 1.94 s (2/2) | 1.04 s (2/2) |
 | tmpfs | **0/2 OOM** | 0.38 s (2/2) | 0.38 s (2/2) | 0.38 s (2/2) | 0.38 s (2/2) |
-| RustFS | 4.67 s (2/2) | 4.08 s (2/2) | 1.16 s (2/2) | 0.66 s (2/2) | 0.66 s (2/2) |
+| tmpdskfs | 4.67 s (2/2) | 4.08 s (2/2) | 1.16 s (2/2) | 0.66 s (2/2) | 0.66 s (2/2) |
 
 - 200 MB の data が上限に収まらない 128M/256M で、tmpfs は 128M で OOM、
-  ext4/RustFS は dirty data を backing disk へ writeback/reclaim して完走。
-  RustFS は 128M で ext4 の 2.3×速く、256M で 2.9×、512M で 5.4×。
-- 逆に制限が十分（1G/4G）なら tmpfs 0.38 s が最速で、RustFS 0.66 s、
-  ext4 1.04–1.94 s。RustFS は tmpfs の 1.7×、4G の ext4 の 0.63×。
-- 圧迫時の主な遅れは create/read の reclaim。RustFS の create は
+  ext4/tmpdskfs は dirty data を backing disk へ writeback/reclaim して完走。
+  tmpdskfs は 128M で ext4 の 2.3×速く、256M で 2.9×、512M で 5.4×。
+- 逆に制限が十分（1G/4G）なら tmpfs 0.38 s が最速で、tmpdskfs 0.66 s、
+  ext4 1.04–1.94 s。tmpdskfs は tmpfs の 1.7×、4G の ext4 の 0.63×。
+- 圧迫時の主な遅れは create/read の reclaim。tmpdskfs の create は
   4G 24.5 µs → 128M 94.7 µs、read は 2.3 µs → 245 µs、ext4 は
-  create 27.8 → 252 µs、read 2.3 → 467 µs。peak（cgroup）は RustFS
+  create 27.8 → 252 µs、read 2.3 → 467 µs。peak（cgroup）は tmpdskfs
   268 MB（128M で 131 MB、256M で 262 MB）で、4G の tmpfs 252 MB と近い。
 
 ## 7. ディスク使用量・物理 I/O・書き込み増幅（3 反復中央値）
@@ -229,40 +229,40 @@ SIGKILL（OOM、出力なし）。所要時間は成功 run の中央値。
 |---|---|---:|---:|---:|---:|---:|---:|---:|
 | 50k × 64B | ext4 | 3.20 MB | 206.1 MB | 1.34 MB | 219.0 MB | 232.3 MB | **72.6×** | 28.3 MB |
 | | tmpfs | 3.20 MB | 204.8 MB（RAM） | 0 | 0 | 0.12 MB（背景） | — | 0.09 MB |
-| | RustFS | 3.20 MB | —（backing 3.20 MB） | 3.20 MB（未解放） | 3.20 MB | 3.33 MB | 1.04× | 0.09 MB |
+| | tmpdskfs | 3.20 MB | —（backing 3.20 MB） | 3.20 MB（未解放） | 3.20 MB | 3.33 MB | 1.04× | 0.09 MB |
 | 20k × 4K | ext4 | 81.9 MB | 82.7 MB | 0.82 MB | 87.9 MB | 88.1 MB | 1.075× | 11.8 MB |
 | | tmpfs | 81.9 MB | 81.9 MB（RAM） | 0 | 0 | 0.10 MB | — | 0.10 MB |
-| | RustFS | 81.9 MB | —（backing 81.9 MB） | 81.9 MB（未解放） | 81.9 MB | 82.1 MB | 1.002× | 0.09 MB |
+| | tmpdskfs | 81.9 MB | —（backing 81.9 MB） | 81.9 MB（未解放） | 81.9 MB | 82.1 MB | 1.002× | 0.09 MB |
 | 64 MiB | ext4 | 67.1 MB | 67.1 MB | 0.03 MB | 67.1 MB | 67.3 MB | 1.003× | 0.23 MB |
 | | tmpfs | 67.1 MB | 67.1 MB（RAM） | 0 | 0 | 0.09 MB | — | 0.09 MB |
-| | RustFS | 67.1 MB | —（backing 67.1 MB） | 67.1 MB（未解放） | 67.1 MB | 67.2 MB | 1.002× | 0.09 MB |
+| | tmpdskfs | 67.1 MB | —（backing 67.1 MB） | 67.1 MB（未解放） | 67.1 MB | 67.2 MB | 1.002× | 0.09 MB |
 
 - ext4 は 64 B ファイルで 4 KiB block と journal により logical 3.2 MB に対し
-  206 MB 使用・232 MB 物理 write（72.6×）。RustFS は 8-byte dense pack で
+  206 MB 使用・232 MB 物理 write（72.6×）。tmpdskfs は 8-byte dense pack で
   3.20 MB（1.04×物理 write）、write amp は 4K 以上で 1.0×。
-- RustFS の unlink は意味のない metadata 解放で disk は減らず（backing は
+- tmpdskfs の unlink は意味のない metadata 解放で disk は減らず（backing は
   残る）、物理 write はほぼ 0（sync で 0.09 MB）。ext4 は unlink で journal を
   書く（64B ケースで 28 MB、4K ケースで 11.8 MB）。tmpfs は memory のみで、
   4 KiB page 単位のため 64 B でも 204.8 MB を消費する。
-- RustFS の metadata は永続化しない設計（クラッシュ復旧なし）なので、
+- tmpdskfs の metadata は永続化しない設計（クラッシュ復旧なし）なので、
   小ファイルの disk metadata 使用が ext4 より小さいのは「metadata を disk に
   書かない」ことの効果も含む。耐久性を要求する比較ではない点に注意。
 
 ## 8. 実ワークロード（3 反復中央値、全 3/3 成功）
 
-| workload | ext4 | tmpfs | RustFS | 備考 |
+| workload | ext4 | tmpfs | tmpdskfs | 備考 |
 |---|---:|---:|---:|---|
 | npm ci（offline, 10 deps） | 1.32 s | 1.28 s | 1.29 s | peak 272–286 MB、sys 0.54/0.46/0.64 s |
-| pnpm install（offline） | 0.15 s | 0.11 s | **0.63 s** | sys 0.21/0.16/0.60 s、RustFS は 4.2×遅い |
+| pnpm install（offline） | 0.15 s | 0.11 s | **0.63 s** | sys 0.21/0.16/0.60 s、tmpdskfs は 4.2×遅い |
 | cargo OSS（ripgrep clone/build/test） | 19.12 s | 19.00 s | 19.33 s | clean 11.94/11.81/12.03 s、incr 0.64/0.64/0.67 s、test 6.40/6.36/6.48 s |
 | cargo peak memory（cgroup） | 1,228 MB | 916 MB | 1,292 MB | user+sys 52.5/52.2/53.0 s |
 
-- npm はほぼ同等（RustFS は sys が 0.64 s とやや多い）。
-- pnpm は RustFS が 0.63 s で大きく遅い。store は host ext4 上にあり、
-  node_modules への file copy/symlink/hardlink が RustFS の 4K write 経路と
+- npm はほぼ同等（tmpdskfs は sys が 0.64 s とやや多い）。
+- pnpm は tmpdskfs が 0.63 s で大きく遅い。store は host ext4 上にあり、
+  node_modules への file copy/symlink/hardlink が tmpdskfs の 4K write 経路と
   sys 時間増（0.60 s）に乗る。行動 compare の 100k cache restore の優位は
   ここには効かない。
-- cargo は build が支配的で FS 差は 1–2% 程度。RustFS は clean/incremental/test
+- cargo は build が支配的で FS 差は 1–2% 程度。tmpdskfs は clean/incremental/test
   がわずかに遅く、backing の page cache 分 peak が tmpfs より 376 MB 高い
   （build 主体の page cache 問題は残る）。
 
@@ -277,10 +277,10 @@ SIGKILL（OOM、出力なし）。所要時間は成功 run の中央値。
 - 利用できたのは software イベントのみ: `task-clock, cpu-clock, page-faults,
   minor-faults, major-faults, context-switches`。内容はほぼ
   72–75 page faults/プロセス、context-switch は rename で ext4 66 回 vs
-  RustFS 11 回、unlink で ext4 36 回 vs RustFS 10.5 回。
+  tmpdskfs 11 回、unlink で ext4 36 回 vs tmpdskfs 10.5 回。
 - `cycles/op` は x86 `rdtsc` を操作前後に読み、各 op で実測した
-  （`perf-bench.csv`）。例: 4K read ext4 5,227 / tmpfs 2,569 / RustFS 3,324
-  cycles/op、create ext4 62,864 / tmpfs 21,914 / RustFS 27,385 cycles/op。
+  （`perf-bench.csv`）。例: 4K read ext4 5,227 / tmpfs 2,569 / tmpdskfs 3,324
+  cycles/op、create ext4 62,864 / tmpfs 21,914 / tmpdskfs 27,385 cycles/op。
   `instructions/op`、L1/L2/LLC miss、dTLB miss はこの環境では **未測定** で
   あり、数値を捏造しない。必要なら PMU を公開する runner またはベアメタルで
   別途測る必要がある。
@@ -366,7 +366,7 @@ SIGKILL（OOM、出力なし）。所要時間は成功 run の中央値。
   npm の network・Cargo の target dir 条件を変えると結果は変わる。
 - 高並列の create/read/write は 1 mount の結果。複数 mount を同じ module
   で同時に走らせた場合の per-ctx lock の効果は今回測っていない。
-- RustFS の metadata は永続化しない（checkpoint なし）。disk usage/
+- tmpdskfs の metadata は永続化しない（checkpoint なし）。disk usage/
   write amp は durability を保証する FS との比較ではなく、CI ephemeral
   workspace の条件での比較である。
 
@@ -375,7 +375,7 @@ SIGKILL（OOM、出力なし）。所要時間は成功 run の中央値。
 §1–§11 の baseline に対し、FS 本体の **不要な処理の削除** を行った。
 範囲は checkpoint / clone / Lazy Restore を除く通常 writer mount の
 namespace と data path のみ。A/B は baseline と同じ suite を使い、各 run
-内の ext4 / tmpfs / RustFS 比を主に読む（job ごとに CPU が異なるため）。
+内の ext4 / tmpfs / tmpdskfs 比を主に読む（job ごとに CPU が異なるため）。
 
 ### 実行 ID
 
@@ -409,7 +409,7 @@ rehash バグ修正を含む最終 commit。集約は `results/fs-body/`（最�
   evict の `record_file` histogram、kernel build の namespace counters、
   C の非 atomic timing グローバルを外した。
 - **sendfile/splice**: pnpm の copyFile は cross-fs `copy_file_range` が
-  EOPNOTSUPP のため `sendfile` に進むが、RustFS が splice callback を
+  EOPNOTSUPP のため `sendfile` に進むが、tmpdskfs が splice callback を
   持たず EINVAL になり user read/write へ fallback していた。`.splice_read
   = filemap_splice_read` / `.splice_write = iter_file_splice_write` を追加し、
   6,838 回の sendfile が成功するようにした（vfs-probe で両方向を検証）。
@@ -440,10 +440,10 @@ create の locks/extents には bench 側のファイル準備・検証の操作
 
 ### 12.2 通常操作・サイズ（run `50633605467`、3 反復中央値）
 
-10k × 4 KiB、1 thread。RustFS の mean ns と、同じ run 内の ext4/tmpfs 比。
+10k × 4 KiB、1 thread。tmpdskfs の mean ns と、同じ run 内の ext4/tmpfs 比。
 括弧は baseline（run `50624633941`/`50624866626`）の比。
 
-| op | RustFS ns | R/ext4 | R/tmpfs |
+| op | tmpdskfs ns | R/ext4 | R/tmpfs |
 |---|---:|---:|---:|
 | create | 9,401 | 0.45 (0.44) | 1.15 (1.19) |
 | stat | 1,739 | 0.98 (1.00) | 1.00 (1.02) |
@@ -455,13 +455,13 @@ create の locks/extents には bench 側のファイル準備・検証の操作
 | rename | 4,861 | 0.22 (0.20) | 0.98 (0.95) |
 | unlink | 3,515 | 0.28 (0.29) | 0.64 (0.69) |
 
-小ファイル metadata は baseline と同水準（RustFS > ext4、tmpfs と同等〜やや速い）。
+小ファイル metadata は baseline と同水準（tmpdskfs > ext4、tmpfs と同等〜やや速い）。
 4K write の tmpfs 比は 1.89 → 1.60 に改善した。readdir は 0.64 → 0.41
 （tmpfs 比 0.99 → 0.41）に改善した。
 
-#### サイズ sweep（create / read / write、RustFS ns と比。括弧は baseline）
+#### サイズ sweep（create / read / write、tmpdskfs ns と比。括弧は baseline）
 
-| size | op | RustFS ns | R/ext4 (before) | R/tmpfs (before) |
+| size | op | tmpdskfs ns | R/ext4 (before) | R/tmpfs (before) |
 |---:|---|---:|---:|---:|
 | 64 B | create | 7,469 | 0.30 (0.29) | 0.91 (0.95) |
 | 64 B | read | 976 | 0.52 (0.48) | 0.99 (1.08) |
@@ -488,7 +488,7 @@ write は tmpfs の 1.4–1.6×（baseline 1.8–1.9×）に改善。
 
 64 MiB（8×8 MiB）と 4096×4 KiB。括弧は baseline の R/ext4、R/tmpfs 比。
 
-| mode | ext4 | tmpfs | RustFS | R/e (before) | R/t (before) |
+| mode | ext4 | tmpfs | tmpdskfs | R/e (before) | R/t (before) |
 |---|---:|---:|---:|---:|---:|
 | 64 MiB cold preopen (ms) | 7.33 | 1.10 | 6.10 | 0.83 (1.00) | 5.56 (5.64) |
 | 64 MiB cold path (ms) | 4.93 | 1.09 | 5.22 | 1.06 (1.00) | 4.79 (5.76) |
@@ -507,7 +507,7 @@ cold 小ファイルは baseline どおり ext4 より速い。
 64 B files、tree、1 thread（1k/10k/100k は 2 反復、1M は 1 反復）。
 readdir は ns/entry、その他は mean ns。
 
-| op / n | RustFS | ext4 | tmpfs | R/ext4 (before) | R/tmpfs (before) |
+| op / n | tmpdskfs | ext4 | tmpfs | R/ext4 (before) | R/tmpfs (before) |
 |---|---:|---:|---:|---:|---:|
 | readdir 1k | 183 ns/e | 392 ns/e | 244 ns/e | 0.47 (0.79) | 0.75 (1.44) |
 | readdir 10k | 154 ns/e | 340 ns/e | 243 ns/e | 0.45 (1.06) | 0.63 (0.81) |
@@ -527,7 +527,7 @@ ext4 より 6–10×速い。
 
 speedup は `threads / mean_ns` の T1 比。括弧は baseline。
 
-| op | RustFS T16 ns | RustFS speedup (before) | ext4 speedup | tmpfs speedup |
+| op | tmpdskfs T16 ns | tmpdskfs speedup (before) | ext4 speedup | tmpfs speedup |
 |---|---:|---:|---:|---:|
 | create | 42,060 | 3.67 (2.52) | 6.16 (6.72) | 5.39 (5.00) |
 | read | 4,465 | 4.99 (4.09) | 5.92 (6.98) | 5.02 (9.23) |
@@ -544,7 +544,7 @@ baseline との差は runner CPU の変動も含むため倍率を主に見る�
 
 ### 12.6 cgroup メモリ予算（run `50633605467`、200 MB 分、4 threads、2 反復）
 
-| limit | ext4 | tmpfs | RustFS (before) |
+| limit | ext4 | tmpfs | tmpdskfs (before) |
 |---|---:|---:|---:|
 | 128M | 10.27 s (2/2) | 0/2 OOM | **1.64 s** (4.67 s) |
 | 256M | 8.84 s (2/2) | 0.41 s (2/2) | **2.06 s** (4.08 s) |
@@ -552,9 +552,9 @@ baseline との差は runner CPU の変動も含むため倍率を主に見る�
 | 1G | 1.75 s (2/2) | 0.41 s (2/2) | **0.44 s** (0.66 s) |
 | 4G | 1.19 s (2/2) | 0.41 s (2/2) | **0.45 s** (0.66 s) |
 
-RustFS は全条件で 2/2 完走。128M で ext4 の約 6.3×速い（baseline 2.3×）。
+tmpdskfs は全条件で 2/2 完走。128M で ext4 の約 6.3×速い（baseline 2.3×）。
 peak は 128M 131 MB、256–512M 262–268 MB、1G/4G 269 MB（baseline 268 MB）
-で、追加 DRAM はない。256M の RustFS は min 1.46 / max 2.66 s と振れが大きい。
+で、追加 DRAM はない。256M の tmpdskfs は min 1.46 / max 2.66 s と振れが大きい。
 
 ### 12.7 ディスク使用・write amp（run `50633605467`、3 反復中央値）
 
@@ -562,12 +562,12 @@ peak は 128M 131 MB、256–512M 262–268 MB、1G/4G 269 MB（baseline 268 MB�
 |---|---|---:|---:|---:|---:|---:|
 | 50k × 64B | ext4 | 3.20 MB | 219 MB | 232 MB | 72.6× | 28.4 MB |
 | | tmpfs | 3.20 MB | 204.8 MB RAM | 0.12 MB | — | 0.11 MB |
-| | RustFS | 3.20 MB | 3.20 MB | 3.35 MB | 1.05× | 0.10 MB |
+| | tmpdskfs | 3.20 MB | 3.20 MB | 3.35 MB | 1.05× | 0.10 MB |
 | 20k × 4K | ext4 | 81.9 MB | 87.9 MB | 88.1 MB | 1.075× | 11.8 MB |
 | | tmpfs | 81.9 MB | 81.9 MB RAM | 0.11 MB | — | 0.11 MB |
-| | RustFS | 81.9 MB | 81.9 MB | 82.1 MB | 1.002× | 0.10 MB |
+| | tmpdskfs | 81.9 MB | 81.9 MB | 82.1 MB | 1.002× | 0.10 MB |
 | 64 MiB | ext4 | 67.1 MB | 67.1 MB | 67.3 MB | 1.003× | 0.25 MB |
-| | RustFS | 67.1 MB | 67.1 MB | 67.2 MB | 1.002× | 0.10 MB |
+| | tmpdskfs | 67.1 MB | 67.1 MB | 67.2 MB | 1.002× | 0.10 MB |
 
 baseline と同等で退行なし（direct write は dense pack を維持）。物理
 write は runner の background I/O が乗るため（別 run で 1 rep に 15.9 MB の
@@ -578,10 +578,10 @@ unlink 後も backing が残る性質は変わらない。
 
 run `50633605467`（commit `fa3ea36`、3 反復中央値）。
 
-| workload | ext4 | tmpfs | RustFS | 備考 |
+| workload | ext4 | tmpfs | tmpdskfs | 備考 |
 |---|---:|---:|---:|---|
 | npm ci | 1.52 s | 1.49 s | 1.50 s | 3/3 成功、sys 0.81/0.65/0.71 s |
-| pnpm install | 0.17 s | 0.13 s | **0.17 s** | 3/3 成功、sys 0.32/0.21/0.29 s（baseline RustFS 0.63 s） |
+| pnpm install | 0.17 s | 0.13 s | **0.17 s** | 3/3 成功、sys 0.32/0.21/0.29 s（baseline tmpdskfs 0.63 s） |
 | cargo OSS（build+test 含む） | 18.79 s | 18.68 s | 18.88 s | 3/3 成功、sys 8.38/8.23/8.57 s |
 
 cargo/npm は同等。pnpm は baseline 0.63 s vs ext4 0.15 s（4.2×遅い）から
@@ -592,16 +592,16 @@ cargo/npm は同等。pnpm は baseline 0.63 s vs ext4 0.15 s（4.2×遅い）�
 |---|---:|---:|---:|---:|---:|---:|
 | ext4 | 0.155 | 0.08 / 0.305 | 1.125 | 6,838 | 692 / 54 | 3,419 |
 | tmpfs | 0.110 | 0.08 / 0.20 | 1.100 | 6,838 | 692 / 54 | 3,419 |
-| RustFS | **0.150** | 0.075 / 0.29 | 1.110 | **6,838** | **692 / 54** | 3,419 |
+| tmpdskfs | **0.150** | 0.075 / 0.29 | 1.110 | **6,838** | **692 / 54** | 3,419 |
 
-- **baseline の >4× の主因 1**: RustFS は per-4K に lock/backing call/copy を
+- **baseline の >4× の主因 1**: tmpdskfs は per-4K に lock/backing call/copy を
   繰り返し（1 MiB で 256 回、bounce copy 1 MiB）。data path range 化で
   backing call/copy event を 256→1、copy bytes を 2 MiB→1 MiB に削減し、
   clean wall を 0.63→0.41 s に短縮した。
 - **主因 2**: pnpm の copyFile は cross-fs `copy_file_range` が全 FS で失敗
-  した後の `sendfile` も RustFS では splice callback 不在で失敗し、user
+  した後の `sendfile` も tmpdskfs では splice callback 不在で失敗し、user
   read/write fallback（約 16k read + 12k write）になっていた。splice 追加で
-  RustFS も sendfile 6,838 回成功・read/write 692/54 回となり、syscall
+  tmpdskfs も sendfile 6,838 回成功・read/write 692/54 回となり、syscall
   分布は ext4/tmpfs と一致した。data counters は locks 32,534 / extents
   9,284 / backing calls 4,899 / copy 77.55 MB / bounce 0（splice 前は
   locks 55,650 / extents 24,692 / backing calls 12,604）。
@@ -627,7 +627,7 @@ cargo/npm は同等。pnpm は baseline 0.63 s vs ext4 0.15 s（4.2×遅い）�
   `<not supported>` となり、これらの miss 率は未測定。`cache-misses` は
   観測上 `L1-dcache-load-misses` と同値で、汎用 cache-misses が L1D refill に
   対応していた。
-- 独立 engine benchmark `experiments/rust-fs/crates/kfs-engine-kernel/examples/ns_pmu.rs`
+- 独立 engine benchmark `experiments/rust-fs/crates/tmpdskfs-engine-kernel/examples/ns_pmu.rs`
   は VFS を介さず `KernelNamespace` + `ChunkedVec`（module と同じ storage）で
   build/lookup/readdir を実行する。`cargo build --release ... --example ns_pmu`
   （`RUSTFLAGS='--cfg kernel_build'` で counters を外す）を arm64 で perf stat。
@@ -663,7 +663,7 @@ cargo/npm は同等。pnpm は baseline 0.63 s vs ext4 0.15 s（4.2×遅い）�
 ### 12.10 残課題・限界
 
 - **mmap page-cache path は未最適化**: `read_folio`/`writepages` は従来の
-  `rustfs_read`/`rustfs_write`（4 KiB buffer、extent lookup、per-page lock）を
+  `tmpdskfs_read`/`tmpdskfs_write`（4 KiB buffer、extent lookup、per-page lock）を
   使う。今回の direct range 化は `read_iter`/`write_iter` と splice 経由の
   buffered I/O のみ。mmap 多用 workload は追加余地がある。
 - **data は依然 backing file の page cache 経由**: 1 copy への削減で warm
@@ -681,7 +681,7 @@ cargo/npm は同等。pnpm は baseline 0.63 s vs ext4 0.15 s（4.2×遅い）�
   armv8_pmuv3_0 の cycles/instructions/L1D/branch のみ実測でき、LLC/dTLB は
   unsupported。engine benchmark は VFS を含まない independent engine の
   結果であり、VFS/syscall を含む end-to-end の miss 率ではない。
-- **sendfile/strace と pnpm**: splice_read は RustFS source の sendfile で
+- **sendfile/strace と pnpm**: splice_read は tmpdskfs source の sendfile で
   page cache を使う。pnpmprobe 10 reps は全 60 run 成功で、以前の strace
   ENOENT と hung task は rename rehash バグに由来していた。修正と regression
   test を fa3ea36 に含む。
@@ -710,7 +710,7 @@ layout は採用しなかった。
 
 ### 13.1 実装・計測の変更
 
-- **評価用 counters / lock 待ちの gating（R4/M1/M4）**: `rustfs_stats_enable`
+- **評価用 counters / lock 待ちの gating（R4/M1/M4）**: `tmpdskfs_stats_enable`
   module param（既定 0）を追加し、`kfs_stat_*` と lock contended/wait 計測を
   C 側でだけ有効化した。通常 path では global atomic を更新しない。Rust から
   C の static を参照すると module load が `Unknown rela relocation: 9` で
@@ -718,9 +718,9 @@ layout は採用しなかった。
   行う（`c876cee`）。未使用の hot `CtxStats` 更新も削除。counters/par/
   pnpmprobe suite だけが明示的に有効化する。
 - **mmap direct range path（R4/M4）**: `read_folio`/`writepages` は LRU
-  fallback を残しつつ、dense store では `rustfs_read_segments` /
-  `rustfs_write_prepare` / `rustfs_write_commit` を再利用する
-  `rustfs_read_kbuf_direct` / `rustfs_write_kbuf_direct` を使う。
+  fallback を残しつつ、dense store では `tmpdskfs_read_segments` /
+  `tmpdskfs_write_prepare` / `tmpdskfs_write_commit` を再利用する
+  `tmpdskfs_read_kbuf_direct` / `tmpdskfs_write_kbuf_direct` を使う。
   backing I/O は `kernel_read`/`kernel_write` で folio/kbuf へ直接行い、
   engine lock は segment snapshot/commit の間だけ保持して解放後に I/O する。
   hole/tail/短い backing read の分だけ zero fill し、全ページ zero を廃止。
@@ -744,7 +744,7 @@ layout は採用しなかった。
   anon/dirty）と mount 前の cgroup 使用量を保存。`disk` は filesystem
   割当（image delta / df used）と物理書き込み（`/proc/diskstats`）を
   別列にした。`fs_body_par.c`（同一 file / 同一 dir / 別 dir / 別 inode の
-  隔離、RustFS lock contended/wait の計時区間内計測）と `fs_body_mmap.c`
+  隔離、tmpdskfs lock contended/wait の計時区間内計測）と `fs_body_mmap.c`
   （cold/warm read, write touch, msync）を追加。
 
 ### 13.2 data-path counters（run `50641011374`, 3 reps 中央値）
@@ -752,14 +752,14 @@ layout は採用しなかった。
 stats を有効化した counters suite の 1 MiB 操作。前ラウンドと同じく、
 read/write は locks 1・extents 1・backing_calls 1・copy 1 回/1 MiB・
 bounce 0、create は locks 20・extents 2・backing 1。通常 run は
-`rustfs_stats_enable=0` で atomic を更新しない。
+`tmpdskfs_stats_enable=0` で atomic を更新しない。
 
 ### 13.3 通常操作・サイズ・scale・read（同一 run 内比）
 
-`micro-ops` の RustFS mean ns と ext4/tmpfs 比（括弧は `baseline-fa3ea36`）。
+`micro-ops` の tmpdskfs mean ns と ext4/tmpfs 比（括弧は `baseline-fa3ea36`）。
 run が違うため絶対値ではなく比の変化を読む。
 
-| op | RustFS ns | R/ext4 | R/tmpfs |
+| op | tmpdskfs ns | R/ext4 | R/tmpfs |
 |---|---:|---:|---:|
 | create | 3,723 | 0.43 (0.45) | 1.22 (1.15) |
 | stat | 773 | 0.83 (0.98) | 1.00 (1.00) |
@@ -773,7 +773,7 @@ run が違うため絶対値ではなく比の変化を読む。
 - **サイズ**: 64 B–4 KiB は ext4 比 0.24–0.85、tmpfs 比 0.70–1.23。64 KiB は
   ext4 比 create 0.82 / read 0.95 / write 0.96（baseline 0.74/0.91/1.03）。
   16 MiB は ext4 比 0.99–1.03（baseline 0.99–1.00）で同等。今回の runner は
-  1 MiB buffered write が全 FS で遅く（ext4 1.9×、tmpfs 1.4×、RustFS 2.5×）、
+  1 MiB buffered write が全 FS で遅く（ext4 1.9×、tmpfs 1.4×、tmpdskfs 2.5×）、
   R/ext4 は 0.76→1.01 に見える。1 MiB write の code path は前ラウンドから
   変更していないため、ホスト差として記録する（16 MiB は 0.99）。
 - **scale**: 1M files で create 3.85 µs（ext4 比 0.09、tmpfs 比 0.85）、
@@ -793,15 +793,15 @@ run が違うため絶対値ではなく比の変化を読む。
 
 128 files × 64 KiB = 8 MiB、3 reps 中央値（ns/page）。変更前 run
 `50637046773`（`4ed5d1f`）と最終 run の比較。ext4/tmpfs の prepare は
-page cache を温めるため cold read は同一条件ではない（RustFS は page fault
+page cache を温めるため cold read は同一条件ではない（tmpdskfs は page fault
 から read_folio、ext4/tmpfs は page cache hit）。
 
 | fs / op | 変更前 ns/page | 最終 ns/page | 比 | R/ext4 (前→後) | R/tmpfs (前→後) |
 |---|---:|---:|---:|---:|---:|
-| rustfs cold read | 2,228.9 | 2,149.7 | 0.96 | 14.05→14.15 | 8.40→9.02 |
-| rustfs warm read | 270.5 | 233.2 | 0.86 | 1.76→1.73 | 1.12→1.04 |
-| rustfs write_touch | 2,002.2 | 1,778.3 | 0.89 | 3.56→3.18 | 1.72→1.56 |
-| rustfs write_msync | 18,041.9 | 30,105.5 | 1.67 | 0.25→0.34 | 657→1,108 |
+| tmpdskfs cold read | 2,228.9 | 2,149.7 | 0.96 | 14.05→14.15 | 8.40→9.02 |
+| tmpdskfs warm read | 270.5 | 233.2 | 0.86 | 1.76→1.73 | 1.12→1.04 |
+| tmpdskfs write_touch | 2,002.2 | 1,778.3 | 0.89 | 3.56→3.18 | 1.72→1.56 |
+| tmpdskfs write_msync | 18,041.9 | 30,105.5 | 1.67 | 0.25→0.34 | 657→1,108 |
 | ext4 cold/warm read | 158.6 / 153.8 | 151.9 / 134.7 | 0.96 / 0.88 | — | — |
 | tmpfs cold/warm read | 265.3 / 241.4 | 238.4 / 224.8 | 0.90 / 0.93 | — | — |
 | ext4 write_touch / msync | 561.7 / 73,390 | 559.4 / 88,070 | 1.00 / 1.20 | — | — |
@@ -812,7 +812,7 @@ page cache を温めるため cold read は同一条件ではない（RustFS は
   page fault + 1 回の backing `kernel_read` が支配的で、R/ext4 は大きく
   変わらない（ext4/tmpfs は prepare で既に cache がある）。
 - **warm read** は page cache hit で、direct path を通らない。比はほぼ同等。
-- **msync は host disk の fsync 時間に支配される**。RustFS 30.1 ms vs
+- **msync は host disk の fsync 時間に支配される**。tmpdskfs 30.1 ms vs
   変更前 18.0 ms だが、同じ run で ext4 も 73.4→88.1 ms、tmpfs は 27 ms の
   まま。ext4 比は 0.25→0.34 に改善、tmpfs 比は悪化している。writepages は
   folio ごとに lock を解放して backing へ直接書き、最後の `vfs_fsync` は
@@ -863,10 +863,10 @@ perf 補正値で、build 分を差し引いた per-op）:
 
 ### 13.6 並列性・共有状態の監査（par suite）
 
-`fs_body_par.c` で T=1,2,4,8,16、100 iters、64 KiB、RustFS は計時区内の
-`rustfs_lock_stats`（contended/wait_ns）も取得。run `50641011374`。
+`fs_body_par.c` で T=1,2,4,8,16、100 iters、64 KiB、tmpdskfs は計時区内の
+`tmpdskfs_lock_stats`（contended/wait_ns）も取得。run `50641011374`。
 
-| mode | RustFS T1 ns | RustFS T16 ns | ext4 T16 ns | tmpfs T16 ns | RustFS T16 lock 状態 |
+| mode | tmpdskfs T1 ns | tmpdskfs T16 ns | ext4 T16 ns | tmpfs T16 ns | tmpdskfs T16 lock 状態 |
 |---|---:|---:|---:|---:|---|
 | same_file_read | 3,034 | 4,827 | 4,011 | 6,735 | cont 335 / wait 20.8 µs |
 | same_file_write | 3,167 | 9,919 | 10,189 | 44,930 | cont 1 / wait 0.1 µs |
@@ -882,24 +882,24 @@ perf 補正値で、build 分を差し引いた per-op）:
 
 監査結果:
 
-- **per-mount ctx mutex（`rustfs_ctx_locks[ctx]`）**: namespace と extent
+- **per-mount ctx mutex（`tmpdskfs_ctx_locks[ctx]`）**: namespace と extent
   allocation を守る。別 dir の metadata（create/rename/unlink）だけが
   これに直列化され、T16 で cont 764–1,176 / wait 0.37–0.78 ms（全 1,600
   ops の合計、平均 ~0.25–0.49 µs/op）。mean は 4.3–7.4 µs で、同じ run の
   ext4（14–51 µs）より速く、tmpfs（5.0–8.2 µs）と同程度。ctx mutex は
   主要ボトルネックではない。
-- **同一 dir の metadata**: VFS の parent inode lock により RustFS の ctx
-  lock は cont 0。RustFS は ext4 の 1/10–1/20 の mean で、VFS 直列化の
+- **同一 dir の metadata**: VFS の parent inode lock により tmpdskfs の ctx
+  lock は cont 0。tmpdskfs は ext4 の 1/10–1/20 の mean で、VFS 直列化の
   範囲では改善余地が小さい。
 - **write の T16 劣化**: same_file と diff_inode がどちらも T1 の約 3–4 倍の
   mean になり、ctx lock の cont/wait はほぼ 0（1–3 回、<0.6 µs）。単一
   backing inode（1 mount = 1 backing image）への host FS inode lock が
-  原因で、RustFS の ctx mutex ではない。ext4 も同じ T16 劣化を示し、
+  原因で、tmpdskfs の ctx mutex ではない。ext4 も同じ T16 劣化を示し、
   backing layout を変えずに shard するのは Phase 1 の範囲外。
 - **read**: T16 で 4.6–4.8 µs（ext4 3.9–4.0、tmpfs 6.0–6.7）。extent
   snapshot の lock は cont 300–460 回 / wait 21–29 µs と小さく、backing
   read は lock 外。並列 read は ext4 と同程度まで改善済み。
-- **chunk registry（`rustfs_chunk_lock`）と global/retired lock**: chunk の
+- **chunk registry（`tmpdskfs_chunk_lock`）と global/retired lock**: chunk の
   allocate/free と mount/context 管理のみで、per-I/O path では取らない。
   ctx mutex は mount ごとに独立、共有しているのは chunk pool と backing
   image だけ。hot path の counters/lock wait atomic は既定で無効化した。
@@ -913,7 +913,7 @@ perf 補正値で、build 分を差し引いた per-op）:
 memory.max は 128M/256M/512M/1G/4G、200 MB 分（50k × 4 KiB）を 4 threads、
 2 reps。結果（median、成功数）:
 
-| limit | ext4 | tmpfs | rustfs |
+| limit | ext4 | tmpfs | tmpdskfs |
 |---|---:|---:|---:|
 | 128M | 13.96 s (2/2) | OOM rc=137 (0/2) | **1.21 s (2/2)** |
 | 256M | 12.29 s (2/2) | 0.58 s (2/2) | 1.20 s (2/2) |
@@ -921,10 +921,10 @@ memory.max は 128M/256M/512M/1G/4G、200 MB 分（50k × 4 KiB）を 4 threads�
 | 1G | 2.33 s (2/2) | 0.59 s (2/2) | 0.81 s (2/2) |
 | 4G | 1.82 s (2/2) | 0.58 s (2/2) | 0.71 s (2/2) |
 
-- **269 MB peak の意味**: 1G/4G の RustFS peak は ~269.5 MB で、内訳は
+- **269 MB peak の意味**: 1G/4G の tmpdskfs peak は ~269.5 MB で、内訳は
   `memory.stat` の file 200.0 MB（backing image の dirty page cache が
   200 MB 分）＋ kernel 66 MB（slab 65.6 MB）＋ anon 2.4 MB。128M の peak は
-  cgroup 上限の 131,072 KB で、RustFS は上限内で reclaim/throttle して完走
+  cgroup 上限の 131,072 KB で、tmpdskfs は上限内で reclaim/throttle して完走
   した（file 67.4 MB、kernel 60.8 MB）。「128M の peak が 269MB」ではなく、
   余裕のある limit での peak が 269MB である。
 - mount 前の cgroup 使用量（`cg_before_kb`）は ~1.5–1.8 MB、128M の tmpfs
@@ -942,9 +942,9 @@ memory.max は 128M/256M/512M/1G/4G、200 MB 分（50k × 4 KiB）を 4 threads�
 
 | fs / pattern | logical | fs_alloc_create | alloc_amp | img_delta | disk_write_create | write_amp |
 |---|---:|---:|---:|---:|---:|---:|
-| rustfs small64 (50k×64B) | 3.20 MB | 3.20 MB | 1.001 | 3.20 MB | 3.35 MB | 1.047 |
-| rustfs small4k (20k×4K) | 81.9 MB | 81.9 MB | 1.000 | 81.9 MB | 82.6 MB | 1.008 |
-| rustfs large64m | 67.1 MB | 67.1 MB | 1.000 | 67.1 MB | 67.2 MB | 1.002 |
+| tmpdskfs small64 (50k×64B) | 3.20 MB | 3.20 MB | 1.001 | 3.20 MB | 3.35 MB | 1.047 |
+| tmpdskfs small4k (20k×4K) | 81.9 MB | 81.9 MB | 1.000 | 81.9 MB | 82.6 MB | 1.008 |
+| tmpdskfs large64m | 67.1 MB | 67.1 MB | 1.000 | 67.1 MB | 67.2 MB | 1.002 |
 | ext4 small64 | 3.20 MB | 206.1 MB | 64.4 | 219.0 MB | 234.2 MB | 73.2 |
 | ext4 small4k | 81.9 MB | 82.7 MB | 1.01 | 87.9 MB | 88.8 MB | 1.084 |
 | ext4 large64m | 67.1 MB | 67.1 MB | 1.00 | 67.1 MB | 67.9 MB | 1.011 |
@@ -952,10 +952,10 @@ memory.max は 128M/256M/512M/1G/4G、200 MB 分（50k × 4 KiB）を 4 threads�
 | tmpfs small4k | 81.9 MB | 81.9 MB | 1.00 | 0 | 0.11 MB | ~0 |
 | tmpfs large64m | 67.1 MB | 67.1 MB | 1.00 | 0 | 0.10 MB | ~0 |
 
-- **allocation** は FS が持つ bytes（RustFS は sparse image の `img_delta`、
+- **allocation** は FS が持つ bytes（tmpdskfs は sparse image の `img_delta`、
   ext4/tmpfs は `df` used）。小ファイル 64 B では ext4/tmpfs は 4 KiB block
-  単位で 64×論理になるが、RustFS は dense extent で 1.00–1.001×。
-- **physical write** は `/proc/diskstats` の実書き込み。RustFS は
+  単位で 64×論理になるが、tmpdskfs は dense extent で 1.00–1.001×。
+- **physical write** は `/proc/diskstats` の実書き込み。tmpdskfs は
   write_amp 1.002–1.047（小64 で 3.35 MB）で、ext4 の 73.2 倍とは別物。
   tmpfs の ~0 は RAM のみで物理ディスク書込みなし（値は background
   I/O を含むノイズ）。前ラウンドの disk.csv は allocation と write の列が
@@ -964,19 +964,19 @@ memory.max は 128M/256M/512M/1G/4G、200 MB 分（50k × 4 KiB）を 4 threads�
 
 ### 13.9 実 workload と pnpm（run `50641011374`）
 
-| workload / fs | ext4 | tmpfs | rustfs | peak RustFS |
+| workload / fs | ext4 | tmpfs | tmpdskfs | peak tmpdskfs |
 |---|---:|---:|---:|---:|
 | npm (3 reps) | 1.37 s | 1.38 s | 1.37 s | 271 MB |
 | pnpm (3 reps) | 0.14 s | 0.12 s | 0.16 s | 176 MB |
 | cargo (3 reps) | 20.13 s | 19.94 s | 20.34 s | 1.288 GB |
 
 pnpmprobe（10 reps、clean/strace）は ext4 clean 0.13 s / tmpfs 0.10 s /
-rustfs 0.14 s、strace 0.945 / 0.950 / 0.980 s。全 60 run rc=0。counters は
+tmpdskfs 0.14 s、strace 0.945 / 0.950 / 0.980 s。全 60 run rc=0。counters は
 baseline と同じ（locks 32,534、extents 9,284、backing 4,899、copy 4,899 /
 77.55 MB、bounce 0）、strace の syscall 数も同一。`f24fded` は pnpm の
 rename path を変更していない。
 
-注意: このラウンドの bisect 用 run（同一 seed/reps）では同じ RustFS code の
+注意: このラウンドの bisect 用 run（同一 seed/reps）では同じ tmpdskfs code の
 pnpm wall が 0.14–0.51 s の間で変動し、syscall/counter 数は一定だった。
 runner の CPU/host storage 差によるもので、絶対値の A/B は pnpm について
 不安定。同一 run 内では ext4/tmpfs と同等（0.16 vs 0.14/0.12）を維持した。
@@ -1008,7 +1008,7 @@ file を前提にせず、Core Engine / VFS Adapter / Storage Backend の責務�
 
 ### 14.1 責務分離と実装
 
-- **Core Engine** (`kfs-engine` / `kfs-engine-kernel`): `backend.rs` に
+- **Core Engine** (`tmpdskfs-engine` / `tmpdskfs-engine-kernel`): `backend.rs` に
   `DataBackend`（read_at/write_at/alloc_hint）と `AllocHint` だけを追加。
   namespace/extent/block/name_arena は backing file・block device・VFS を
   知らないまま。Node を 40 B、Child を 16 B（10 B 以下 inline name）、
@@ -1017,7 +1017,7 @@ file を前提にせず、Core Engine / VFS Adapter / Storage Backend の責務�
   Core の trait を C の `kfs_base_*`/`kfs_priv_*` に接続。dense allocation は
   backend の `align`/`shards`/`owner` hint に従う。C の VFS は inode/
   page cache/range I/O を担当し、backend 種別を engine に渡さない。
-- **Storage Backend** (C `struct rustfs_backend`、mount option `backend=`,
+- **Storage Backend** (C `struct tmpdskfs_backend`、mount option `backend=`,
   `shards=`): **single**（既定の単一 file、GitHub Actions の通常経路を維持）、
   **multi**（64 KiB region を 4 file に stripe）、**cpu**（64 KiB region を
   CPU ごとの所有 shard に配置。setup/worker を `tid % ncpu` に pin して
@@ -1052,7 +1052,7 @@ file を前提にせず、Core Engine / VFS Adapter / Storage Backend の責務�
   same_file_write は multi/cpu でも 11.9 µs（同じ shard/同じ target に
   集まるため）で、mem 8.94 µs ≈ ext4 8.85 µs。single の 15.6 µs は
   VFS/engine ではなく backing file 経由の residual。
-- **ctx mutex は主因ではない**: diff_dir_create の RustFS lock wait は全
+- **ctx mutex は主因ではない**: diff_dir_create の tmpdskfs lock wait は全
   cfg で 0.41–0.48 ms / 2,240 ops（~0.2 µs/op）、mean 8 µs の 2–6%。
   write の lock wait は single 0.5 µs、multi 9.8 µs、cpu 29 µs（各合計）で
   mean の 1% 未満。diff_inode/same_file write の差は ctx lock ではない。
@@ -1129,7 +1129,7 @@ fallback）を同一ホストで A/B。単位は bytes、lookup/build/readdir �
 | anon | — | — | — | — | 706.1 / 1,691.1 |
 
 - **page fault + minor fault/PTE**: anon read fault 0.71 µs/page、file warm
-  read 0.29–0.32 µs/page（mmap/munmap と minor fault を含む）。RustFS の
+  read 0.29–0.32 µs/page（mmap/munmap と minor fault を含む）。tmpdskfs の
   warm は page-cache hit で backend を触らず、全 cfg 同じ。
 - **read_folio の engine snapshot + folio copy**: cold mem 2.04 µs − warm
   0.29 µs ≈ 1.75 µs/page（segment snapshot、page cache 確認、mem page →
@@ -1147,8 +1147,8 @@ fallback）を同一ホストで A/B。単位は bytes、lookup/build/readdir �
 - **メモリの二重 page cache**（64 MiB を write する `backend-memory`
   cell、cgroup 1G、exact peak）: single/multi4/cpu4/block は 136.9–137.6 MB
   （file ~131 MB）、mem は 135.6 MB（file 65.5 + kernel 66.7）、tmpfs は
-  72.7 MB（file/shmem 65.5）、ext4 は 144.2 MB。RustFS は mmap で
-  RustFS の folio page cache と backend storage の両方に 64 MiB を持つ。
+  72.7 MB（file/shmem 65.5）、ext4 は 144.2 MB。tmpdskfs は mmap で
+  tmpdskfs の folio page cache と backend storage の両方に 64 MiB を持つ。
   tmpfs は 1 層。`backend-io.csv` の disk write は mem/tmpfs ~4 KiB に対し
   file/block 系 19–26 MB。
 - **必要な処理と不要な中間層**: page fault/PTE、page cache、dirty folio の
@@ -1166,16 +1166,16 @@ fallback）を同一ホストで A/B。単位は bytes、lookup/build/readdir �
   139.8→84.8 ns/e（R/ext4 0.65→0.33、R/tmpfs 0.45→0.26）、micro readdir
   0.46→0.38（R/ext4）、micro read/write は R/ext4 0.75→0.65 / 0.86→0.77。
   一部の micro は runner が遅く絶対値が上がったため run 内比で読む。
-- memory suite: 128M は RustFS 1.31 s（2/2）vs ext4 14.01 s、tmpfs OOM。
-  4G の RustFS kernel/slab は 66.3/65.6→64.3/63.6 MB（Node40/FileData40）。
+- memory suite: 128M は tmpdskfs 1.31 s（2/2）vs ext4 14.01 s、tmpfs OOM。
+  4G の tmpdskfs kernel/slab は 66.3/65.6→64.3/63.6 MB（Node40/FileData40）。
   `mem` backend の pages は `kernel` に、file/block 系の backing cache は
   `file` に計上される。
-- disk: RustFS small64 は fs_alloc 1.001×・physical write 1.043×（3.34 MB）、
+- disk: tmpdskfs small64 は fs_alloc 1.001×・physical write 1.043×（3.34 MB）、
   ext4 64.4× / 72.9×、tmpfs 64× / ~0。前回と同等。
 - workload: npm 0.96 s = ext4/tmpfs 同等、cargo 16.20 vs 15.72/15.84 s。
   pnpm はこの host で 0.53 s（ext4 0.15、tmpfs 0.10）だったが、pnpmprobe
   60/60 成功、counters は locks 32,534→32,540（+6/10 reps）、extents/
-  backing/copy bytes は完全一致。前回 0.16 s の host もあり、RustFS code
+  backing/copy bytes は完全一致。前回 0.16 s の host もあり、tmpdskfs code
   の変更は rename path を含めていない。host 依存の wall 変動として記録する。
 - 残課題: (1) 単一 backing file 以外を通常運用にするか（CPU-owned は
   pin/ownership が必要、block は評価専用）、(2) mmap の二重 page cache と
@@ -1285,7 +1285,7 @@ msync、cgroup 1G、peak は `memory.peak`、3 reps 中央値、run `50647102275
 
 ### 15.3 実 CI workload のファイル名長・extent 数と metadata
 
-run `50646538959` の実 workload（pnpm/npm/cargo の実 tree、2 reps、rustfs
+run `50646538959` の実 workload（pnpm/npm/cargo の実 tree、2 reps、tmpdskfs
 mount 上の名前と non-empty file の extent 数）:
 
 | workload | entries（2 reps 合計） | name 中央値 | <=10 B | <=16 B | >32 B |
@@ -1395,7 +1395,7 @@ pnpm A/B `50650710083`、layout model arm64 PMU `50650294287`、vfs-probe
 
 ### 16.2 実 workload における mmap の寄与
 
-run `50650710083` の workload 内で `rustfs_stats_enable=1`、rustfs mount の
+run `50650710083` の workload 内で `tmpdskfs_stats_enable=1`、tmpdskfs mount の
 `read_folio` / `writepages` を計測（2 reps 中央値、毎 run fresh mount）:
 
 | workload | read_folios | read_bytes | wp_folios | wp_bytes |
@@ -1406,7 +1406,7 @@ run `50650710083` の workload 内で `rustfs_stats_enable=1`、rustfs mount の
 
 - **npm/pnpm は mmap をまったく使わない**。pnpm の速度・メモリは non-mmap
   path と fsync で決まる。**cargo は 645 MB を mmap read、97 MB を mmap
-  writeback** しており、cargo のメモリ差（RustFS peak 1.285 GB vs tmpfs
+  writeback** しており、cargo のメモリ差（tmpdskfs peak 1.285 GB vs tmpfs
   0.911 GB）と二重 cache は主に cargo で効く。評価は non-mmap（npm/pnpm）と
   mmap（cargo、mmap suite）を分ける必要がある。
 
@@ -1481,20 +1481,20 @@ Cobalt 100 PMU。L1D/instructions のみ取得可、L2/LLC は unsupported）:
 同一 runner の before 結果（§15.4）: old `f24fded` 0.445 s / new `d268bf8`
 0.465 s / ext4 0.145 s。CPU 時間は old/new/ext4 とも user ~0.06、
 sys ~0.23–0.28 でほぼ同一、wall だけが 3×であり、sleep/blocking が原因。
-strace では syscall 回数・時間がほぼ一致し、唯一 `fsync` が rustfs
+strace では syscall 回数・時間がほぼ一致し、唯一 `fsync` が tmpdskfs
 10.1 ms vs ext4 0.8 ms（slow host, strace で書込みが分散された状態）だった。
 
-- **原因**: `rustfs_fsync` は対象 file ではなく **mount の backing image
+- **原因**: `tmpdskfs_fsync` は対象 file ではなく **mount の backing image
   全体**に `vfs_fsync` を呼んでいた。pnpm install は最後に 1 回 fsync を
-  呼ぶが、rustfs ではその時点で全 file 分の dirty backing pages 7.7 MB を
+  呼ぶが、tmpdskfs ではその時点で全 file 分の dirty backing pages 7.7 MB を
   一括 flush する。host の writeback/fsync が遅い runner ではここで
   ~300 ms 待つ（strace で書込みが paced だと dirty が先に flush され 10 ms、
   非 strace の burst 書込みでは一括 7.7 MB flush になる）。ext4 は対象
   file のみを flush するため影響が小さい。`mem` は fsync が不要で
   pnpm 0.10 s（fast host）と速い。これは「host 差」ではなく、
   **fsync の scope が backing image 全体である実装由来の増幅**。
-- **修正**: `rustfs_file_fsync_range` が対象 file の extent map から
-  backing data 範囲 [min,max) を返し、C の `rustfs_be_fsync_range` がその
+- **修正**: `tmpdskfs_file_fsync_range` が対象 file の extent map から
+  backing data 範囲 [min,max) を返し、C の `tmpdskfs_be_fsync_range` がその
   範囲だけを `vfs_fsync_range` する（multi shard は各 shard の該当範囲、
   clone は priv 範囲、LRU は従来全体）。extent のない file は no-op。
   vfs-probe x86_64 成功。
@@ -1539,7 +1539,7 @@ pnpm A/B fast host `50656801240` / slow host `50657020588`、final は §17.4。
 
 ### 17.1 Packed metadata: Core Engine 実装と単体評価
 
-`kfs-engine` に可変長 packed record 名前空間を実装した。
+`tmpdskfs-engine` に可変長 packed record 名前空間を実装した。
 
 - ハッシュ表スロットは **4 B**（`record_offset + 1`、0 は空）。従来の 16 B `Child`
   スロットと違い、名前・ino・kind をスロットに持たない。
@@ -1605,7 +1605,7 @@ pnpm A/B fast host `50656801240` / slow host `50657020588`、final は §17.4。
    4 KiB 以上の確保（`len >= 4096` を page align、小ファイルは従来の 8 B
    密配置）で、ファイルオフセット→extent→backing offset を解決し、
    `read_mapping_page` の backing page を `vmf->page` として直接 PTE に
-   map する（`rustfs_direct_fault`）。実装は page-aligned、単一 extent の
+   map する（`tmpdskfs_direct_fault`）。実装は page-aligned、単一 extent の
    完全ページのみ。部分末尾・非整列・multi-extent/hole・writable mapping は
    `generic_file_mmap`/`filemap_fault` の通常 folio 経路へ fallback。
    engine write/truncate 時は `unmap_mapping_range` で direct PTE を消す。
@@ -1701,16 +1701,16 @@ run `50656758090`（同一 runner、2 reps）。multi4 は既存 stripe のみ�
   writable mmap の msync 前後、multi/cpu/mem/direct/mmap_direct/memvfs の
   各 backend smoke を通過。
 
-### 17.4 最終同一 runner 評価（改善前 RustFS / 最新 RustFS / ext4 / tmpfs + Core Engine 単体）
+### 17.4 最終同一 runner 評価（改善前 tmpdskfs / 最新 tmpdskfs / ext4 / tmpfs + Core Engine 単体）
 
 run `50661333066`（AMD EPYC 9V74、4 vCPU、15 GiB、同一 runner・同一条件。
-`rustfs_old` = `f24fded`、`rustfs` = 最新 `ee64a38`、ext4/tmpfs を各 suite で
+`tmpdskfs_old` = `f24fded`、`tmpdskfs` = 最新 `ee64a38`、ext4/tmpfs を各 suite で
 シャッフル。micro/read は 2 reps、scale/memory/backend は 1 rep、mmap 2 reps、
 workloads 2 reps。エラーなし）。
 
 **通常操作（4 KiB、`micro-ops.csv`、mean ns / cycles per op）**
 
-| op | rustfs_old | rustfs (latest) | ext4 | tmpfs |
+| op | tmpdskfs_old | tmpdskfs (latest) | ext4 | tmpfs |
 |---|---:|---:|---:|---:|
 | create | 9,367 (24,227 c) | **9,116 (23,580 c)** | 20,606 (53,406 c) | 8,155 (21,088 c) |
 | open | 2,677 | 2,672 | 2,681 | 2,608 |
@@ -1721,7 +1721,7 @@ workloads 2 reps。エラーなし）。
 | readdir | 20,497 | **18,195** | 50,132 | 49,801 |
 | stat | 1,758 | 1,812 | 1,847 | 1,748 |
 
-- 4 KiB 通常操作は最新 RustFS が old を create/rename/unlink/readdir で
+- 4 KiB 通常操作は最新 tmpdskfs が old を create/rename/unlink/readdir で
   1–11% 上回り、open/read/write/stat は同等〜数 % の範囲。ext4 比では
   create 2.3×/rename 5.0×/unlink 3.7×/readdir 2.8×/read 1.5×速い。
   CPU cycles/op も create 23.6k vs old 24.2k、write 4.73k vs 4.87k と
@@ -1736,7 +1736,7 @@ workloads 2 reps。エラーなし）。
 
 **ファイル数スケール 100k（`scale.csv`、mean ns/op）**
 
-| op | rustfs_old | rustfs | ext4 | tmpfs |
+| op | tmpdskfs_old | tmpdskfs | ext4 | tmpfs |
 |---|---:|---:|---:|---:|
 | create | 7,520 | **7,475** | 26,490 | 8,215 |
 | stat | 1,804 | 1,816 | 1,811 | 1,810 |
@@ -1752,7 +1752,7 @@ workloads 2 reps。エラーなし）。
 
 **メモリ予算（1 rep、`memory-runs.csv`）と物理 I/O・ディスク効率（`disk.csv`）**
 
-| limit | rustfs_old | rustfs | ext4 | tmpfs |
+| limit | tmpdskfs_old | tmpdskfs | ext4 | tmpfs |
 |---|---:|---:|---:|---:|
 | 128M 完走秒 | 2.87 | 4.84 | 18.54 | OOM (rc 137) |
 | 256M | 4.62 | 5.82 | 21.98 | 0.51 |
@@ -1777,7 +1777,7 @@ workloads 2 reps。エラーなし）。
 
 **実 CI workload（`workloads.csv`、2 reps 中央値・全 24/24 成功）**
 
-| workload | rustfs_old | rustfs | ext4 | tmpfs |
+| workload | tmpdskfs_old | tmpdskfs | ext4 | tmpfs |
 |---|---:|---:|---:|---:|
 | npm ci (s) | 1.14 | 1.21 | 1.12 | 1.10 |
 | pnpm install (s) | 0.56 | **0.15** | 0.18 | 0.11 |
@@ -1796,7 +1796,7 @@ workloads 2 reps。エラーなし）。
 
 **mmap と backend 最終値**
 
-- mmap（`mmap.csv`、128×64 KiB、2 reps）: rustfs は cold 1,894 / warm 329
+- mmap（`mmap.csv`、128×64 KiB、2 reps）: tmpdskfs は cold 1,894 / warm 329
   ns/page、msync 30,716、write_touch 1,559。old は 1,901 / 332 / 34,072 /
   1,541 で、最新は msync が約 10% 改善し他は同等。ext4 は 198 / 170 / 65,778
   / 529、tmpfs は 313 / 276 / 27.6 / 993。
@@ -1903,7 +1903,7 @@ h ^= h>>33`）を追加した。`hash_avalanches_short_shared_prefix_names` 回�
   `VM_MIXEDMAP`、neighbor は backing cache が uptodate の場合のみ、cold 時の
   追加 I/O なし）。
 - writable: normal mount で backing page を直接 mapping し
-  `rustfs_direct_page_mkwrite` を追加。clone の MAP_SHARED writable は generic
+  `tmpdskfs_direct_page_mkwrite` を追加。clone の MAP_SHARED writable は generic
   folio fallback を維持して COW を保全。partial last page/unaligned/
   multi-extent/hole は従来 folio 経路。
 - vfs-probe `50668530370` 成功: writable mmap 中の engine write + fsync の
@@ -1952,7 +1952,7 @@ run の §18.4。値は old→new（ns/op、lookup は ins/op・cycles/op）。
 
 ### 18.3 VFS 経由の最終評価（suite 内は同一 runner・同一条件）
 
-各 suite は 4 FS（`rustfs_old` = `f24fded`、最新 `584559b`、ext4、tmpfs）を
+各 suite は 4 FS（`tmpdskfs_old` = `f24fded`、最新 `584559b`、ext4、tmpfs）を
 同じ runner 上でシャッフル比較した。VFS-suite の runner は suite 間で異なる:
 final `50668702815`（AMD EPYC 7763）は micro/read/scale と memory の完了
 54/60 runs を採用した。final の memory step が 20 分 timeout で打ち切られ、
@@ -1966,45 +1966,45 @@ workflow `d8f5008` で standalone 各 job が old モジュールを build す�
 **メモリ予算（`memory-runs.csv` / `memory-ops.csv` / `memory-breakdown.csv`、EPYC 7763、4 threads×50k×4 KiB）**
 
 final `50668702815` の memory step は 60 runs 中 54 runs 完了（各 fs×limit
-3〜5 reps）。残りは 20 分の step timeout で、うち `rustfs_old` 128M の 1 反復が
+3〜5 reps）。残りは 20 分の step timeout で、うち `tmpdskfs_old` 128M の 1 反復が
 15 分以上進行停止して timeout を誘発した（同 cell の他 3 反復は 1.2〜1.4 s で
-成功）。new rustfs は 128M を 5/5 完走。下記は完了した 54 runs の中央値で、
+成功）。new tmpdskfs は 128M を 5/5 完走。下記は完了した 54 runs の中央値で、
 5 反復専用の再実行 job は同 suite の長時間化で採用しなかった（滞留原因は
 cgroup reclaim と旧モジュールのどちらか未確定、次ラウンドの単離項目）。
 
 | limit | fs | success | elapsed s median (min–max) | peak MB |
 |---|---|---:|---|---:|
-| 128M | rustfs_old | 3/3 (+1滞留) | 1.36 (1.19–1.39) | 128.0 |
-| 128M | rustfs | **5/5** | **1.28** (1.23–1.35) | 128.0 |
+| 128M | tmpdskfs_old | 3/3 (+1滞留) | 1.36 (1.19–1.39) | 128.0 |
+| 128M | tmpdskfs | **5/5** | **1.28** (1.23–1.35) | 128.0 |
 | 128M | ext4 | 4/4 | 14.55 (12.58–15.32) | 128.0 |
 | 128M | tmpfs | **0/5 OOM** | — (rc 137) | — |
-| 256M | rustfs_old | 5/5 | 1.24 (1.20–1.29) | 256.0 |
-| 256M | rustfs | 5/5 | **1.20** (1.14–1.27) | 256.0 |
+| 256M | tmpdskfs_old | 5/5 | 1.24 (1.20–1.29) | 256.0 |
+| 256M | tmpdskfs | 5/5 | **1.20** (1.14–1.27) | 256.0 |
 | 256M | ext4 | 5/5 | 15.22 (10.66–16.03) | 256.0 |
 | 256M | tmpfs | 5/5 | 0.62 (0.61–0.74) | 246.8 |
-| 512M | rustfs_old | 5/5 | 0.80 (0.78–0.81) | 263.8 |
-| 512M | rustfs | 4/4 | 0.80 (0.79–0.83) | 262.2 |
+| 512M | tmpdskfs_old | 5/5 | 0.80 (0.78–0.81) | 263.8 |
+| 512M | tmpdskfs | 4/4 | 0.80 (0.79–0.83) | 262.2 |
 | 512M | ext4 | 4/4 | 6.62 (6.57–6.64) | 428.0 |
 | 512M | tmpfs | 4/4 | 0.61 (0.61–0.62) | 246.9 |
 
-- **低メモリ完走**: new/old RustFS は 128M でも完了し、new は 5/5 完走・old は
-  3/3 完了と 1 滞留。tmpfs は 128M で 5/5 OOM、ext4 は 128M で 14.6 s（RustFS
-  の約 11×）かかる。512M では RustFS の peak 262 MB（old 264）、ext4 428 MB、
-  tmpfs 247 MB で、RustFS は ext4 より peak が小さい。
+- **低メモリ完走**: new/old tmpdskfs は 128M でも完了し、new は 5/5 完走・old は
+  3/3 完了と 1 滞留。tmpfs は 128M で 5/5 OOM、ext4 は 128M で 14.6 s（tmpdskfs
+  の約 11×）かかる。512M では tmpdskfs の peak 262 MB（old 264）、ext4 428 MB、
+  tmpfs 247 MB で、tmpdskfs は ext4 より peak が小さい。
 - **操作時間**（`memory-ops.csv`、ns/op）: 512M で read は new 2,067 / old
   2,085 / ext4 3,242 / tmpfs 1,568、create 22.0/22.9 µs（ext4 423 µs）、
   unlink 6.08/5.96 µs、rename 7.57/7.41 µs。256M は new/old create 38.6 µs、
   read 15.8/24.0 µs、unlink 6.1/6.1 µs、rename 7.65/7.66 µs。128M は
   create 39.7/45.1 µs、read 26.4/24.3 µs、unlink 6.37/6.24 µs、rename
   7.63/7.55 µs。低メモリでは ext4 が create 708–777 µs・read 289–304 µs と
-  大きく劣化するのに対し、RustFS は old/new 同等で明確な退行なし。
-- 内訳（512M、`memory-breakdown.csv`）: rustfs file 200,012 KB + kernel
+  大きく劣化するのに対し、tmpdskfs は old/new 同等で明確な退行なし。
+- 内訳（512M、`memory-breakdown.csv`）: tmpdskfs file 200,012 KB + kernel
   65,070 + anon 2,654、old file 200,012 + kernel 66,460。128M は file
   70,112 + kernel 58,072（reclaim で file cache が縮む）。
 
 **通常操作（4 KiB、`micro-ops.csv`、EPYC 7763、2 reps 平均、ns/op）**
 
-| op | rustfs_old | rustfs | ext4 | tmpfs |
+| op | tmpdskfs_old | tmpdskfs | ext4 | tmpfs |
 |---|---:|---:|---:|---:|
 | create | 10,998 | 11,015 | 26,034 | 9,467 |
 | open | 2,990 | 2,966 | 3,078 | 2,954 |
@@ -2026,7 +2026,7 @@ read path（`read.csv`）は large_warm_preopen 3.13→3.15 ms、small_warm_preo
 
 **ファイル数スケール（`scale.csv`、EPYC 7763、1 rep、ns/op）**
 
-| files | op | rustfs_old | rustfs | ext4 | tmpfs |
+| files | op | tmpdskfs_old | tmpdskfs | ext4 | tmpfs |
 |---:|---|---:|---:|---:|---:|
 | 100k | create | 8,503 | 8,402 | 32,708 | 9,421 |
 | 100k | read | 1,063 | 1,095 | 2,031 | 916 |
@@ -2045,7 +2045,7 @@ read path（`read.csv`）は large_warm_preopen 3.13→3.15 ms、small_warm_preo
 
 **ディスク効率（`disk.csv`、EPYC 9V74、2 reps 中央値）**
 
-- RustFS old/new は同一: small64（50k×64 B）fs_alloc 3,203,072 B（1.001×）、
+- tmpdskfs old/new は同一: small64（50k×64 B）fs_alloc 3,203,072 B（1.001×）、
   physical writes 11.74/11.80 MB（3.668/3.686×）、small4k（20k×4 KiB）
   81,920,000 B（1.0×）/90.45 MB（1.104×）、large64m 67,108,864 B（1.0×）/
   71.44/71.70 MB（1.065/1.068×）。メタデータ変更による alloc 増なし。
@@ -2055,14 +2055,14 @@ read path（`read.csv`）は large_warm_preopen 3.13→3.15 ms、small_warm_preo
 
 **既定 mmap（`mmap.csv`、EPYC 9V74、2 reps、128×64 KiB）**
 
-- RustFS old/new: cold 1,820/1,856 ns/page、warm 209/231、write_touch
+- tmpdskfs old/new: cold 1,820/1,856 ns/page、warm 209/231、write_touch
   1,439/1,536、write_msync 29.1/51.8 µs/page。既定 mmap 経路は本ラウンド
   未変更で、msync の差は host writeback 状態の揺れと判断する（前ラウンド
   は 34.1→30.7 µs）。ext4 152/129/524/100,231、tmpfs 215/196/922/28。
 
 **実 CI workload（`workloads.csv`、EPYC 9V74、2 reps、全 24/24 成功）**
 
-| workload | rustfs_old | rustfs | ext4 | tmpfs |
+| workload | tmpdskfs_old | tmpdskfs | ext4 | tmpfs |
 |---|---:|---:|---:|---:|
 | npm ci (s) | 1.15 | 1.16 | 1.12 | 1.13 |
 | pnpm install (s) | 0.55 | **0.17** | 0.17 | 0.11 |
@@ -2133,7 +2133,7 @@ name_arena_bytes は n=200k で npm 2,016,024 B、pnpm 2,077,392 B、cargo
   +1.9〜3.6%（packed は不変で -19〜-21%）で、adaptive 化は行わず既定
   fixed16・packed は低メモリ候補の 2 点を維持する。
 - **Miri/CI**: `Node`/`Child` の padding 初期化と clone test 設定で Miri
-  失敗を解消し、local/CI とも `kfs-engine`+`kfs-engine-kernel` の通常テスト・
+  失敗を解消し、local/CI とも `tmpdskfs-engine`+`tmpdskfs-engine-kernel` の通常テスト・
   Z3・TLA+・Miri・fuzz smoke が成功（`50668528224`）。vfs-probe は mmap_direct
   の writable/truncate/COW clone を含め成功（`50668530370`）。
 - **mmap_direct** は read-only の fault-around/writable direct/COW clone
@@ -2173,7 +2173,7 @@ memory new `50709740373` Xeon 6975P-C、vfs-probe `50709737480`）による。
 | Direct mmap（page-aligned dense extent を backing page に直接 PTE map、read-only fault-around、writable `page_mkwrite`、clone writable は folio fallback） | **性能改善実証済み（既定）** | `mmap_direct` option を廃止し通常ファイルは常に direct vm_ops。cold 2,096→253 ns/page、warm 277→231、write_msync 36.0→25.2 µs/page。partial/unaligned/multi-extent/hole/clone shared writable は folio 経路を維持 |
 | Chunk allocator の `GFP_NOFS` と engine lock 外の backing I/O | **本質的（reclaim 安全）** | 128M 時の direct reclaim 相互待ちを除去。lock 内は snapshot/commit のみ |
 | Lock 統合（`ns_lookup_iget`、create_file の mode/aux/open、write_commit の size、release_inode の data release+close、truncate の size） | **性能改善実証済み** | lookup 2→1、unlink 3→2、create/write_new は 2（VFS lookup+create / snapshot+commit）。不要な lock 往復を削除 |
-| gated counters / `rustfs_file_hist`・mmap stats / path_probe / insn_audit / memrun 隔離 | **評価・計測用** | 通常経路は `rustfs_stats_enabled=0` で atomic を触らない。製品判断には使わない |
+| gated counters / `tmpdskfs_file_hist`・mmap stats / path_probe / insn_audit / memrun 隔離 | **評価・計測用** | 通常経路は `tmpdskfs_stats_enabled=0` で atomic を触らない。製品判断には使わない |
 | LRU `BlockStore`、backend trait/vtable、multi2/4/8/16、cpu 所有、mem/memvfs/block/direct backend、`cache=evict`、bounce buffer/temp alloc 実装 | **不要（削除）** | 製品経路から削除。shared crate 内の旧 backend/block/pool は製品ビルドから import しない。bounce/temp 列は評価 CSV に 0 で残るだけ |
 | `build_dir` directory ingest、`priv_dir`、mount option `backend=`/`shards=`/`mem_storage=`/`mmap_direct=` | **不要（削除）** | tar ingest と通常 private backing に一本化。script/action の旧 option も削除 |
 | `Ctx.store`/`next_block`/`CtxStats`/`FileExtents.peak`/`kfs_trace`/cache-stat report | **不要（削除）** | 状態・レポートを削除。必要最小の計測だけ gated 残置 |
@@ -2216,7 +2216,7 @@ create の 2 callback）、backing I/O は各操作 0〜1 回。
 ### 19.3 mmap direct 既定化と正当性
 
 `mmap_direct=1` option と folio 既定分岐を削除し、通常ファイルの VMA は常に
-`rustfs_direct_vm_ops` を設定する。dense で page-aligned な extent だけが
+`tmpdskfs_direct_vm_ops` を設定する。dense で page-aligned な extent だけが
 backing page を直接 map し、partial last page / unaligned / multi-extent /
 hole / clone shared writable は従来 folio 経路へ fallback する。read-only
 fault-around は uptodate な隣接 backing page のみを map し、cold page の
@@ -2227,12 +2227,12 @@ vfs-probe `50709737480`（commit `daf4ba0`）および `50712066525`（最終
 隣接ファイルの隔離、truncate 中の mapping、unlink 後の mapping 寿命、
 並行 write + mmap read、writable mmap と engine write/fsync の可視性、
 COW clone の分離と base sha256 不変、COW allocation failure をすべて成功。
-`run.sh` の通常テストと `cargo test -p kfs-engine -p kfs-engine-kernel` も
+`run.sh` の通常テストと `cargo test -p tmpdskfs-engine -p tmpdskfs-engine-kernel` も
 継続成功。mmap 数値は 19.5 に示す。
 
 ### 19.4 低メモリ・128 MiB 滞留の単離と隔離
 
-- **new RustFS**: `GFP_NOFS` chunk alloc と lock 外 backing I/O 化（`daf4ba0`）後、
+- **new tmpdskfs**: `GFP_NOFS` chunk alloc と lock 外 backing I/O 化（`daf4ba0`）後、
   128M を 10/10 成功（`50709740373`、Xeon 6975P-C、0.70〜0.87 s）、final
   でも 128/256/512M を各 5/5 成功。以前の 128M timeout は
   `pgscan_direct` 増加を伴う lock 内 reclaim と整合し、修正後は再現しない。
@@ -2244,36 +2244,36 @@ COW clone の分離と base sha256 不変、COW allocation failure をすべて�
 - **隔離設計**: `memrun.sh` は cell ごとに独立 cgroup と timeout（既定 60 s）、
   timeout 時に `cgroup.kill` 後 **待ち続けず** 124 で返し、stack dump は
   task ごとに有界化。suite は cell ごとに独立 mountpoint/image を使い、
-  timeout/OOM を区別して記録し、module が残った場合は rustfs 系 cell だけを
+  timeout/OOM を区別して記録し、module が残った場合は tmpdskfs 系 cell だけを
   明示的に skip（rc=125）して ext4/tmpfs を継続する。timeout 時に残った
   module が後続 cell を `File exists` で汚染しない。final artifact はこの
   修正前の分類で tmpfs 128M の OOM kill（signal 9）を `timeouts.log` に
   記録したが、`cells/*.time` は signal 9・peak なしで OOM と判定できる。
   さらに harness/sampler を cgroup 外（workload のみ cgroup 内）へ移し、
   OOM kill で harness が死なず分類できることを `50712594583`（tmpfs 128M
-  oom_kill=3・`memory cell oom-killed`、rustfs 128M 成功）で確認した。
+  oom_kill=3・`memory cell oom-killed`、tmpdskfs 128M 成功）で確認した。
   final の memory peak は旧 harness が同じ cgroup にいた分だけ数 MB 上振れ
-  し得る（RustFS に不利な保守的値）。
+  し得る（tmpdskfs に不利な保守的値）。
 
 final memory（Xeon 8573C、5 rep、`memory-runs.csv` / `memory-ops.csv` /
 `memory-breakdown.csv`）:
 
 | fs | 128M | 256M | 512M | 512M peak |
 |---|---|---|---|---|
-| rustfs | **5/5 2.29 s** | **5/5 1.72 s** | **5/5 1.08 s** | **269 MB**（file 200 + kernel 64） |
+| tmpdskfs | **5/5 2.29 s** | **5/5 1.72 s** | **5/5 1.08 s** | **269 MB**（file 200 + kernel 64） |
 | ext4 | 5/5 11.29 s | 5/5 11.41 s | 5/5 6.56 s | 504 MB（file 421 + kernel 79） |
 | tmpfs | **OOM 5/5** | 5/5 0.40 s | 5/5 0.40 s | 255 MB（shmem 200 + kernel 49） |
 
-128M では rustfs が ext4 より 4.9× 速く完走、tmpfs は全滅。256/512M では
-tmpfs が速く、rustfs は 512M で ext4 より peak を 47% 削減しつつ 6.0× 速い。
-tmpfs 比では 512M peak +5%、時間は 2.7×。rustfs の tight 128/256M は
+128M では tmpdskfs が ext4 より 4.9× 速く完走、tmpfs は全滅。256/512M では
+tmpfs が速く、tmpdskfs は 512M で ext4 より peak を 47% 削減しつつ 6.0× 速い。
+tmpfs 比では 512M peak +5%、時間は 2.7×。tmpdskfs の tight 128/256M は
 memory limit ちょうどまで使い切るが完走する。
 
 ### 19.5 最終同一 runner 評価（Xeon 8573C、old `f24fded` vs new、ext4/tmpfs）
 
 **micro（4 KiB、10k ops、2 rep median、ns/op）**
 
-| op | rustfs_old | rustfs | ext4 | tmpfs |
+| op | tmpdskfs_old | tmpdskfs | ext4 | tmpfs |
 |---|---:|---:|---:|---:|
 | create | 5,335 | 5,293 | 12,110 | 4,561 |
 | open | 1,369 | 1,390 | 1,554 | 1,453 |
@@ -2284,33 +2284,33 @@ memory limit ちょうどまで使い切るが完走する。
 | unlink | 2,249 | **2,148** | 6,823 | 3,222 |
 | readdir | 18,992 | **16,786** | 42,021 | 48,439 |
 
-RustFS は ext4 比で create 2.3×、rename 5.3×、unlink 3.2×、readdir 2.5×
+tmpdskfs は ext4 比で create 2.3×、rename 5.3×、unlink 3.2×、readdir 2.5×
 速い。tmpfs との差は create 1.16×、rename 同等、unlink 1.50×、readdir 2.9×。
 old 比は readdir -12%、unlink -4.5%、rename -2%、他は ±2% 以内。
 
-**scale（1M files、256 dirs、1 rep）**: rustfs create 3,761 ns（old 4,037、
+**scale（1M files、256 dirs、1 rep）**: tmpdskfs create 3,761 ns（old 4,037、
 ext4 40,343、tmpfs 4,728）、readdir 89.4 ns/entry（old 130.1、ext4 219.5、
-tmpfs 322.5）。大量ファイルでも RustFS は ext4 より create 10.7×、readdir
+tmpfs 322.5）。大量ファイルでも tmpdskfs は ext4 より create 10.7×、readdir
 2.5× 速い。
 
-**workloads（2 rep、median s）**: pnpm rustfs **0.18**（old 0.48、ext4 0.60、
+**workloads（2 rep、median s）**: pnpm tmpdskfs **0.18**（old 0.48、ext4 0.60、
 tmpfs 0.14）、npm 1.33（old 1.32、ext4 1.77、tmpfs 1.31）、cargo 18.76
 （old 19.12、ext4 20.26、tmpfs 18.43）。cargo peak 1.261 GB（old 1.284、
 ext4 1.231、tmpfs 0.915）。pnpm は range fsync 修正が old 比 -62% として
 再現。npm/cargo は old と同等〜微改善で、cargo は tmpfs 比 +25% メモリ。
 
-**mmap（2 rep、ns/page）**: cold rustfs **252.6**（old 2,095.7、ext4 122.8、
+**mmap（2 rep、ns/page）**: cold tmpdskfs **252.6**（old 2,095.7、ext4 122.8、
 tmpfs 246.5）、warm 231.5（old 277.4、ext4 126.5、tmpfs 219.8）、
 write_msync 25,220（old 35,955、ext4 68,393、tmpfs 22.9）、write_touch 1,411
 （old 1,415、ext4 424、tmpfs 1,017）。direct mmap 既定化で cold は old 比
 -88%（8.3×）、warm -17%、msync -30%。ext4 は still cold/warm が速く、
 tmpfs は msync が速い。
 
-**disk（2 rep、logical write に対する比）**: rustfs small64 alloc 1.001× /
+**disk（2 rep、logical write に対する比）**: tmpdskfs small64 alloc 1.001× /
 write 1.191×、small4k 1.000×/1.002×、large64m 1.000×/1.002×。old は
 1.001×/1.036×、1.000×/1.002×、1.000×/1.002×。ext4 は small64 alloc 64.4×、
 tmpfs は backing なし。small64 の write 倍率は writeback 状態の影響で、
-alloc 倍率は rustfs/old とも 1.00× で ext4 の inode 表 64× を回避。
+alloc 倍率は tmpdskfs/old とも 1.00× で ext4 の inode 表 64× を回避。
 
 **backend（1 rep、single=既定 direct mmap vs ext4/tmpfs）**: 64 KiB mmap
 cold 246.2（ext4 121.6、tmpfs 256.8）、warm 240.0（119.5、219.8）、
@@ -2381,11 +2381,11 @@ namespace size 更新・dense allocator・共有 extent arena には触れない
 |---|---:|---:|---:|---|
 | ホスト ext4 `same_inode` pwrite | 1,873 ns | 7,659 ns | **6,838 ns** | — |
 | ホスト ext4 `diff_inode` pwrite | 1,859 ns | 3,062 ns | **2,467 ns** | — |
-| RustFS `diff_inode_write` | 2,038 ns | 7,251 ns | **6,937 ns** | locks 1/op、contended 3、wait 計 **1.7 µs** |
+| tmpdskfs `diff_inode_write` | 2,038 ns | 7,251 ns | **6,937 ns** | locks 1/op、contended 3、wait 計 **1.7 µs** |
 | ext4 `diff_inode_write` | 1,784 ns | 2,691 ns | 3,204 ns | — |
 | tmpfs `diff_inode_write` | 2,728 ns | 3,832 ns | 3,629 ns | — |
 
-T16 の RustFS はホストの **same-inode pwrite 6.84 µs とほぼ一致**し、Core lock の
+T16 の tmpdskfs はホストの **same-inode pwrite 6.84 µs とほぼ一致**し、Core lock の
 待ちは 1,600 ops 合計 1.7 µs（1 op あたり約 1 ns）だった。したがって
 独立ファイル write の並列性能は Core global lock ではなく、single backing
 inode に対するホスト FS の buffered write inode lock（ext4 の `inode_lock`）
@@ -2394,28 +2394,28 @@ inode に対するホスト FS の buffered write inode lock（ext4 の `inode_l
 反するため採用しなかった。共有状態を減らす代わりに、以下で不要な仕事を削除した。
 
 - **atomic_open（R3/VFS adapter）**: Core に VFS 固有フラグを持ち込まず、
-  `rustfs_ns_lookup_or_create_file` が 1 lock で「既存名の lookup+stat+aux+open」
+  `tmpdskfs_ns_lookup_or_create_file` が 1 lock で「既存名の lookup+stat+aux+open」
   または「新規 regular file の create+handle+meta」を行い、C 側は `created`
   と metadata だけを見て `O_EXCL`/open を処理する。負 lookup + create の
   lock 2→1、検索 2→1 になり、`path-ops.csv` の create は **locks=1** と
   なった（round 7 は 2）。`atomic_open` は hashed negative dentry と
   in-lookup dentry を区別して `d_instantiate` / `d_splice_alias` を使う。
-  並列 create（`diff_dir_create` T16）は RustFS **3.63 µs**、ext4 9.32 µs、
+  並列 create（`diff_dir_create` T16）は tmpdskfs **3.63 µs**、ext4 9.32 µs、
   tmpfs 3.58 µs、locks 1/op（contended 532、wait 計 367 µs）。
 - **空 mapping の `unmap_mapping_range` 省略**: direct mmap は backing page を
-  直接 map しており、RustFS inode の folio cache は fallback 経路だけが持つ。
+  直接 map しており、tmpdskfs inode の folio cache は fallback 経路だけが持つ。
   書き込み後に inode mapping が空なら unmap 対象の cached folio はないため、
   `mapping_empty()` のとき unmap を呼ばない（fallback folio がある場合のみ
   従来どおり invalidate/unmap）。毎 write の mapping interval-tree lock を
   不要にした。
 - **deferred-release kthread の遅延生成**: 通常の CI/Agent mount は
-  `rustfs_defer_release=0` で同期 release のため、module init で kthread を
+  `tmpdskfs_defer_release=0` で同期 release のため、module init で kthread を
   作らない。最初に deferred Clear を使う mount でだけ生成する。
 
-静的命令数（`insn-audit.txt`）は `rustfs_atomic_open` 191/43/23、
-`rustfs_ns_lookup_or_create_file` 280/68/36、`rustfs_write_iter` 115/35/17、
-`rustfs_read_iter` 65/16/5、`rustfs_write_prepare` 281/88/65、
-`rustfs_write_commit` 1022/268/133。理想経路との差分は create の別 lookup が
+静的命令数（`insn-audit.txt`）は `tmpdskfs_atomic_open` 191/43/23、
+`tmpdskfs_ns_lookup_or_create_file` 280/68/36、`tmpdskfs_write_iter` 115/35/17、
+`tmpdskfs_read_iter` 65/16/5、`tmpdskfs_write_prepare` 281/88/65、
+`tmpdskfs_write_commit` 1022/268/133。理想経路との差分は create の別 lookup が
 消えた一方、unlink の 2 lock（unlink+evict）と write_new の 2 lock
 （snapshot+commit）は VFS lifecycle / lock 外 backing I/O のため残る。
 
@@ -2430,12 +2430,12 @@ rename/churn を 1〜2 桁改善し断片化を抑えた O(1) のスロット再
 `longrun-churn.csv` / `longrun-npm.csv`）。
 
 1. **synthetic churn**: 1 mount 内で 5,000 files × 4 KiB の create→unlink を
-   5 cycle 反復。live logical は unlink 後 0 だが RustFS の backing は
+   5 cycle 反復。live logical は unlink 後 0 だが tmpdskfs の backing は
    **1 cycle ごとに 20.48 MB 増加**し、5 cycle で 20.5→102.4 MB。ext4 は
    内部使用量が 20.64→0.16 MB に戻り（loop image 本体のホスト割当は別）、
-   tmpfs は 0。RustFS は累積書込量に比例して backing が伸びる。
+   tmpfs は 0。tmpdskfs は累積書込量に比例して backing が伸びる。
 2. **real npm ci 反復**: 同じ mount の workspace で `npm ci` → `rm node_modules`
-   を 3 cycle 反復（live workspace 77.36 MB 一定）。RustFS の backing は
+   を 3 cycle 反復（live workspace 77.36 MB 一定）。tmpdskfs の backing は
    83.36→166.66→249.96 MB（**+83.3 MB/cycle**）、ext4 の内部使用量は
    89.25 MB 一定（loop image のホスト割当は 161.8→283.7 MB）、tmpfs は
    backing 0。cycle 時間は 853/861/856 ms で FS 間差はほぼなし。
@@ -2456,39 +2456,39 @@ destroy/recreate（一括回収）でリセットする方針とし、個別回�
 `old` は `f24fded`。`errors.log` は空、全 suite 成功。memory は 3 rep、
 その他 2 rep（scale 1 rep）。絶対値は runner 内比較のみ有効。
 
-- **速度（4 KiB、ns/op）**: RustFS create 3,735 / rename 1,902 / unlink 1,643 /
+- **速度（4 KiB、ns/op）**: tmpdskfs create 3,735 / rename 1,902 / unlink 1,643 /
   readdir 11,601 / read 880 / write 1,105 / stat 806。ext4 は
   8,690 / 10,976 / 4,830 / 29,393 / 1,099 / 1,172 / 910、tmpfs は
-  3,080 / 1,782 / 2,155 / 38,089 / 826 / 824 / 771。RustFS は ext4 比で
+  3,080 / 1,782 / 2,155 / 38,089 / 826 / 824 / 771。tmpdskfs は ext4 比で
   create 2.3×、rename 5.8×、unlink 2.9×、readdir 2.5× 速く、tmpfs 比では
-  rename 同等・unlink 1.3× 速い。`cycles_per_op` は RustFS create 9,984、
+  rename 同等・unlink 1.3× 速い。`cycles_per_op` は tmpdskfs create 9,984、
   readdir 31,225、rename 5,040、write 2,891。
-- **scale 1M files**: RustFS create 2.68 µs（ext4 27.8、tmpfs 3.19）、
+- **scale 1M files**: tmpdskfs create 2.68 µs（ext4 27.8、tmpfs 3.19）、
   read 423 ns（2,610 / 561）、rename 2.48 µs（27.4 / 2.31）、unlink
   2.00 µs（15.7 / 2.46）、readdir 58.2 ns/entry（143.7 / 335.4）。
-- **memory（cgroup budget、3 rep）**: RustFS 128/256/512M は各 3/3、
+- **memory（cgroup budget、3 rep）**: tmpdskfs 128/256/512M は各 3/3、
   0.72/0.73/0.62 s、4G 0.44 s、4G peak **268.3 MB**（file 200.0 MB、
   kernel 62.9 MB、slab 62.6 MB）。ext4 は 128/256/512M 5.35/10.17/5.74 s、
   4G 0.86 s、4G peak 295.7 MB（file 220.6 + kernel 72.2）。tmpfs は 128M が
-  OOM 3/3、256/512/4G 0.30 s、4G peak 253.6 MB。512M で RustFS は
+  OOM 3/3、256/512/4G 0.30 s、4G peak 253.6 MB。512M で tmpdskfs は
   limit を超えず ext4 より peak -42%、4G でも ext4 比 -9%・tmpfs 比 +6%。
-- **実 workload（2 rep、median）**: pnpm RustFS **0.14 s**（old 0.20、
+- **実 workload（2 rep、median）**: pnpm tmpdskfs **0.14 s**（old 0.20、
   ext4 0.18、tmpfs 0.10）、npm 0.91（old 0.88、ext4 0.96、tmpfs 0.88）、
   cargo 14.29（old 14.32、ext4 14.94、tmpfs 13.97）。CPU は user で
   pnpm 0.08 s（ext4 0.07、tmpfs 0.06）、npm 1.14（1.12、1.11）、cargo 33.50
-  （33.68、33.28）で FS 差は小さい。cargo peak は RustFS 1.262 GB vs
+  （33.68、33.28）で FS 差は小さい。cargo peak は tmpdskfs 1.262 GB vs
   ext4 1.188、tmpfs 0.902 GB。
-- **disk（2 rep）**: RustFS small64 alloc 1.001×、small4k/large64m 1.000×、
+- **disk（2 rep）**: tmpdskfs small64 alloc 1.001×、small4k/large64m 1.000×、
   write 倍率は 1.048/1.002/1.002（old 1.052/1.003/1.002）。ext4 small64
   alloc 64.4×、tmpfs は backing なし。
-- **mmap（2 rep、ns/page）**: RustFS cold 164.6（old 1,498.7、ext4 101.9、
+- **mmap（2 rep、ns/page）**: tmpdskfs cold 164.6（old 1,498.7、ext4 101.9、
   tmpfs 165.0）、warm 156.4（old 117.6、ext4 76.7、tmpfs 133.1）、
   write_msync 8,132（old 6,371、ext4 26,494、tmpfs 11.8）、write_touch 894
   （old 779、ext4 303、tmpfs 639）。direct mmap 既定化は round 7 から継続。
-- **生成・初期化・破棄（lifecycle、2 rep、ms）**: RustFS は image 1.0、
+- **生成・初期化・破棄（lifecycle、2 rep、ms）**: tmpdskfs は image 1.0、
   mount 1.5、populate 24.0、export 4.0、destroy 6.0、total 38.0。ext4 は
   6.5 / 4.5 / 36.5 / 6.0 / 31.0 / 86.5、tmpfs は 0 / 1.5 / 25.0 / 4.0 / 5.5 /
-  37.5。module load は 3 ms（1 回）。RustFS は mkfs 不要・mount/破棄が軽く、
+  37.5。module load は 3 ms（1 回）。tmpdskfs は mkfs 不要・mount/破棄が軽く、
   populate は ext4 より約 2/3。tmpfs と total 同等。
 - **backend isolation（1 rep）**: single peak write 74.7 MB（ext4 143.0、
   tmpfs 72.8）、8 MiB mmap write の disk write 11.69 MB（ext4 17.56、
@@ -2507,10 +2507,10 @@ destroy/recreate（一括回収）でリセットする方針とし、個別回�
 
 `fs-body-eval` の workloads job を **x86_64/arm64 マトリクス**にし、
 実際の npm ci / pnpm install / cargo build+test を各 FS で計測するようにした。
-x86_64 は最終 run の上表どおり 24/24 成功（RustFS/old/ext4/tmpfs）。
+x86_64 は最終 run の上表どおり 24/24 成功（tmpdskfs/old/ext4/tmpfs）。
 
-arm64 では RustFS の **write(2) 経路がカーネルをハングさせる既存問題**が
-再現し、arm64 の RustFS 実 workload は完走できなかった。今回の切り分けで
+arm64 では tmpdskfs の **write(2) 経路がカーネルをハングさせる既存問題**が
+再現し、arm64 の tmpdskfs 実 workload は完走できなかった。今回の切り分けで
 分かったこと: arm64 でも module の insmod、mount、mkdir/rmdir、lookup
 （negative 含む）、create-only（touch）、truncate、open+O_TRUNC は成功する。
 一方、既存/新規 regular file への write syscall で hung する。module の
@@ -2521,12 +2521,12 @@ relocation（`-Z plt=yes` の arm64 無効化）と deferred-release kthread の
 カーネル hang として切り分け中で、x86_64 の結果には影響しない。同じ matrix で
 arm64（Neoverse-N2）の ext4/tmpfs 実 workload を取得した（2 rep、全 2/2 成功、
 `workloads-arm64.csv`）: npm ext4 1.56 s / tmpfs 1.26 s、pnpm 0.48 / 0.11 s、
-cargo 20.20 / 18.52 s。arm64 の RustFS 実 workload は上記 write hang のため
+cargo 20.20 / 18.52 s。arm64 の tmpdskfs 実 workload は上記 write hang のため
 未達（blocker 記録）。
 
 追記: この arm64 write hang は §21 で Rust の x18 使用とカーネル C の
 shadow call stack (SCS) の ABI 不一致と特定し、`-Z fixed-x18` で解消した。
-arm64 の RustFS を含む実 workload と通常操作・メモリ・ディスク評価は
+arm64 の tmpdskfs を含む実 workload と通常操作・メモリ・ディスク評価は
 §21.3、ディスク上限・ENOSPC 検証は §21.4 を参照。
 
 ### 20.5 判断・残る制約
@@ -2543,7 +2543,7 @@ arm64 の RustFS を含む実 workload と通常操作・メモリ・ディス�
   書込（churn 20.5 MB/cycle、npm 83.3 MB/cycle）はホスト FS の容量/クォータ
   まで伸びるため（固定の内部上限なし、§21.4）、個別回収ではなく workspace
   destroy/recreate でリセットする。
-- **制約**: arm64 RustFS の write hang は §21 で解消。物理 block device
+- **制約**: arm64 tmpdskfs の write hang は §21 で解消。物理 block device
   未評価（loop のみ）、x86 HW PMU なし、arm64 PMU は前ラウンドの
   L1D/cycles/instructions のみ、arm64 の micro cycles は bench の x86 TSC
   依存で 0（CPU 時間は workloads/memory の user/sys を参照）。最終 x86 run は
@@ -2561,7 +2561,7 @@ arm64 で regular file への write(2) が返らず runner の CPU が応答し�
 問題を、対象関数を絞った kprobe/ftrace と逆アセンブリで特定した。x86_64 の
 write 経路は正常で、arm64 だけの ABI 問題だった。
 
-- 症状: `rustfs_write_iter` 入口 → `kfs_lock` → `write_prepare` 内の
+- 症状: `tmpdskfs_write_iter` 入口 → `kfs_lock` → `write_prepare` 内の
   `kfs_stat_extent` 入口までは trace に出るが、その後の `write_commit` /
   backing write / `kfs_unlock` には到達しない。プロセスは `R (running)`、
   `wchan=0`、別 CPU からの sysrq-l NMI/IPI にも応答せず、ファイルサイズは 0 の
@@ -2570,13 +2570,13 @@ write 経路は正常で、arm64 だけの ABI 問題だった。
 - 逆アセンブリ: arm64 カーネル C は `CONFIG_SHADOW_CALL_STACK` 用に
   `paciasp; str x30, [x18], #8; ... ldr x30, [x18, #-8]!; autiasp` を全 C
   関数の prologue/epilogue に置き、**x18 を SCS ポインタとして常時保持**する
-  （`rustfs_write_iter`、`rustfs_write_iter_direct`、`kfs_lock` など）。
+  （`tmpdskfs_write_iter`、`tmpdskfs_write_iter_direct`、`kfs_lock` など）。
   一方 `aarch64-unknown-none` 向け Rust オブジェクトは x18 を予約せず、
   caller-saved の汎用レジスタとして使っていた。たとえば
-  `rustfs_write_prepare` は `mov w18, w25` で `max` を保持し、`lookup_ctx` /
+  `tmpdskfs_write_prepare` は `mov w18, w25` で `max` を保持し、`lookup_ctx` /
   `Segments::next` も x18 をスクラッチに使う。ベース arm64 Rust オブジェクト
-  には x18/w18 が 224 箇所あった（`rustfs_write_prepare` の frame は
-  `sub sp, sp, #0xf0`、C 側 `rustfs_write_iter_direct` は 16 B 整列の
+  には x18/w18 が 224 箇所あった（`tmpdskfs_write_prepare` の frame は
+  `sub sp, sp, #0xf0`、C 側 `tmpdskfs_write_iter_direct` は 16 B 整列の
   frame）。Rust → C の呼び出しや C への復帰時に x18 が壊れ、次の C
   prologue/epilogue の SCS アクセスが fault、EL1 exception が再帰して
   割り込みを隠したまま CPU が固まる。マーカー挿入試験で結果が
@@ -2602,7 +2602,7 @@ write 経路は正常で、arm64 だけの ABI 問題だった。
 |---|---|---|---|
 | C ABI / FFI 引数 | SysV ABI。`ctx,h,pos,len,doffs,lens` を 6 レジスタ、`is_new,max,count` を stack 渡し。Rust `write_prepare` は `sub $0xa8`（6 push 後、ローカル 168 B）で `0xe0/0xe8/0xf0(%rsp)` から 3 引数を読む | AAPCS64。`ctx,h,pos,len,doffs,lens,is_new,max` を x0–x7、9 番目 `count` を `[sp]` 渡し。Rust は `sub sp,#0xf0` 後 `[sp,#0xf0]` から読む。C 側も `str x0,[sp]` で渡す | 引数順・型（u32/u64/ポインタ）は一致。C プロトタイプと Rust 定義に不一致なし。arm64 の 9 番目 stack 引数も正しく一致 |
 | レジスタ制約 / 特別 ABI | SCS なし。`-Z plt=yes`、SSE/AVX 無効化 | カーネル C は x18 を SCS ポインタに使用（`str x30,[x18],#8` / `ldr x30,[x18,#-8]!`）。Rust の既定 x18 使用が唯一の不一致だった → `-Z fixed-x18` で予約 | 修正後は C/Rust とも x18 を触らない。`-Z plt=yes` は arm64 で無効のまま |
-| スタック使用量 | Rust `write_prepare` ローカル 168 B + callee-save 48 B。C `rustfs_write_iter` 128 B（disasm `sub sp,#0x80`） | Rust `write_prepare` frame 240 B（`sub sp,#0xf0`）、`lookup_ctx`/`next` 各 32 B。C `write_iter` 128 B。C `write_iter_direct` は 1,232 B（3 配列 64 要素）で kernel の frame 警告対象だが 16 KiB stack に対して余裕 | 両者ともスタックオーバーフローなし。arm64 の 9 引数は Rust が callee-save を stack に保存してから読む |
+| スタック使用量 | Rust `write_prepare` ローカル 168 B + callee-save 48 B。C `tmpdskfs_write_iter` 128 B（disasm `sub sp,#0x80`） | Rust `write_prepare` frame 240 B（`sub sp,#0xf0`）、`lookup_ctx`/`next` 各 32 B。C `write_iter` 128 B。C `write_iter_direct` は 1,232 B（3 配列 64 要素）で kernel の frame 警告対象だが 16 KiB stack に対して余裕 | 両者ともスタックオーバーフローなし。arm64 の 9 引数は Rust が callee-save を stack に保存してから読む |
 | atomic / barrier | Rust hot path に lock/xadd/cmpxchg/rdtsc なし。C の per-ctx mutex / atomic64 が排他 | Rust hot path に ldadd/ldxr/stxr/cas/dmb なし。C の kernel mutex / atomic64 / 16 B 整列ロックが排他 | atomic 実装差による write hang ではない。`cycles_per_op=0` は bench が x86 TSC のみのため（arm64 は CPU 時間を workloads/memory で計測） |
 | alignment / FP・SIMD | 8 B 整列の u64 配列・ポインタ渡し、`-msse,-avx` 相当の Rust feature 無効化 | SP 16 B 整列（frame 0xf0 / C 0x540 とも 16 の倍数）、8 B 整列の u64 配列。FP/SIMD/HFA 引数なし、`-C target-feature=-neon` | 境界の整列・浮動小数点 ABI 問題なし。Rust の配列・ポインタは C と同一レイアウトで書き込む |
 | fault 時の挙動 | 正常に ENOSPC / 部分 write を返す | 修正前は x18 破壊による C prologue の SCS fault が例外再帰し、割り込み不能で CPU hang | x18 予約後、arm64 も通常の write / ENOSPC 返却へ復帰 |
@@ -2618,7 +2618,7 @@ ext4/tmpfs 比を見る。
 
 **通常操作（4 KiB、ns/op、2 reps 中央値）**
 
-| op | ext4 | tmpfs | RustFS | RustFS / ext4 | RustFS / tmpfs |
+| op | ext4 | tmpfs | tmpdskfs | tmpdskfs / ext4 | tmpdskfs / tmpfs |
 |---|---:|---:|---:|---:|---:|
 | create | 10,962 | 4,929 | 5,858 | 0.53× | 1.19× |
 | rename | 10,323 | 3,079 | 2,858 | 0.28× | 0.93× |
@@ -2628,16 +2628,16 @@ ext4/tmpfs 比を見る。
 | write | 1,646 | 1,068 | 1,448 | 0.88× | 1.36× |
 | stat | 1,054 | 1,044 | 1,023 | 0.97× | 0.98× |
 
-arm64 の RustFS は x86 と同じく metadata 系（create/rename/unlink/readdir）が
+arm64 の tmpdskfs は x86 と同じく metadata 系（create/rename/unlink/readdir）が
 ext4 より大幅に速く、通常 read/write は ext4 並みで tmpfs より少し遅い。
 64 B〜16 MiB のサイズ別・T1–T16 並列の全値は `micro-sizes-arm64.csv` /
 `micro-conc-arm64.csv`。read の large cold は ext4 34.5 ms / tmpfs 1.81 ms /
-RustFS 69.4 ms、large warm は 1.07 / 1.74 / 0.64 ms、small warm preopen は
+tmpdskfs 69.4 ms、large warm は 1.07 / 1.74 / 0.64 ms、small warm preopen は
 1.26 / 1.27 / 0.94 µs（`read-arm64.csv`）。
 
 **メモリ予算（cgroup、2 reps、200 MB working set）**
 
-| limit | ext4 | tmpfs | RustFS |
+| limit | ext4 | tmpfs | tmpdskfs |
 |---|---:|---:|---:|
 | 128M | 11.12 s (2/2), peak 131.1 MB | OOM 0/2 | 3.01 s (2/2), peak 131.1 MB |
 | 256M | 13.68 s, peak 262.1 MB | 0.33 s, peak 253.7 MB | 2.48 s, peak 262.1 MB |
@@ -2645,19 +2645,19 @@ RustFS 69.4 ms、large warm は 1.07 / 1.74 / 0.64 ms、small warm preopen は
 | 1G | 1.61 s, peak 439.8 MB | 0.33 s, peak 253.3 MB | 0.68 s, peak 269.0 MB |
 | 4G | 0.90 s, peak 298.8 MB | 0.33 s, peak 253.3 MB | 0.52 s, peak 268.5 MB |
 
-RustFS は 128/256M でも完走し、512M 以上では 0.52–0.96 s と tmpfs に次ぐ。
+tmpdskfs は 128/256M でも完走し、512M 以上では 0.52–0.96 s と tmpfs に次ぐ。
 4G peak は ext4 より 10% 低く tmpfs より 6% 高い（ファイル 200.0 + kernel
 64.3 + slab 63.9 MB、`memory-breakdown-arm64.csv`）。同じ 200 MB 処理の
-CPU user/sys は RustFS 0.12/1.35–1.79 s、ext4 0.11–0.15/2.37–3.40 s、tmpfs
-0.11–0.12/0.95–0.98 s で、RustFS は ext4 より sys が少ない。
+CPU user/sys は tmpdskfs 0.12/1.35–1.79 s、ext4 0.11–0.15/2.37–3.40 s、tmpfs
+0.11–0.12/0.95–0.98 s で、tmpdskfs は ext4 より sys が少ない。
 
 **ディスク消費・書き込み増幅（2 reps）**
 
-RustFS は small64（50k×64 B）で allocation 1.001× / write 1.046×
+tmpdskfs は small64（50k×64 B）で allocation 1.001× / write 1.046×
 （3.35 MB 物理 write）、small4k（20k×4 KiB）で 1.000× / 1.003×、large64m
 （64 MiB）で 1.000× / 1.002×。ext4 は small64 で allocation 64.4× /
 write 76.5×（244.9 MB / logical 3.2 MB）、tmpfs は 64× の RAM 使用で
-バッキング書込みなし。RustFS の disk 上限・ENOSPC の実測は §21.4。
+バッキング書込みなし。tmpdskfs の disk 上限・ENOSPC の実測は §21.4。
 
 **実 CI workload（2 reps、18/18 成功、median）**
 
@@ -2665,25 +2665,25 @@ write 76.5×（244.9 MB / logical 3.2 MB）、tmpfs は 64× の RAM 使用で
 |---|---|---:|---:|---:|---:|
 | npm ci | ext4 | 1.60 | 1.29 | 0.56 | 290.3 |
 | | tmpfs | 1.27 | 1.32 | 0.48 | 283.5 |
-| | RustFS | 1.29 | 1.33 | 0.52 | 278.3 |
+| | tmpdskfs | 1.29 | 1.33 | 0.52 | 278.3 |
 | pnpm install | ext4 | 0.50 | 0.05 | 0.22 | 195.3 |
 | | tmpfs | 0.11 | 0.06 | 0.15 | 189.2 |
-| | RustFS | 0.16 | 0.07 | 0.23 | 178.4 |
+| | tmpdskfs | 0.16 | 0.07 | 0.23 | 178.4 |
 | cargo clone/build/test | ext4 | 20.38 | 36.89 | 7.51 | 1,479.8 |
 | | tmpfs | 18.97 | 37.08 | 7.42 | 1,226.9 |
-| | RustFS | 25.17 | 37.02 | 14.81 | 1,706.6 |
+| | tmpdskfs | 25.17 | 37.02 | 14.81 | 1,706.6 |
 
-RustFS は pnpm が ext4 の 0.32×、npm が 0.81×で、cargo は ext4 より
+tmpdskfs は pnpm が ext4 の 0.32×、npm が 0.81×で、cargo は ext4 より
 1.23×遅く sys が 2×、peak が +15% だった（clean build 13.22 vs 10.50/10.41 s、
 incremental 4.02 vs 1.50/1.65 s、test 7.70 vs 6.72/6.68 s、
-`workloads-steps-arm64.csv`）。x86 final では RustFS cargo 14.29 s が
+`workloads-steps-arm64.csv`）。x86 final では tmpdskfs cargo 14.29 s が
 ext4 14.94 / tmpfs 13.97 s と同等だったので、arm64 の cargo 残差は
 今回解消しておらず、新しい機構を足さず制約として記録する。lifecycle
-（2 reps、ms、median）は RustFS total 129.5（image 2.0 / mount 4.0 /
+（2 reps、ms、median）は tmpdskfs total 129.5（image 2.0 / mount 4.0 /
 populate 43.5 / export 6.0 / destroy 71.5）vs ext4 170.0、tmpfs 65.0
 （`lifecycle-arm64.csv`。sync/umount の影響を含むため suite 内比較のみ）。
 
-x86_64 final（`50731095168`）の 4 KiB RustFS は create 3.73 µs / rename
+x86_64 final（`50731095168`）の 4 KiB tmpdskfs は create 3.73 µs / rename
 1.90 / unlink 1.64 / readdir 11.6 / read 0.88 / write 1.10、workloads pnpm
 0.14 s / npm 0.91 / cargo 14.29、memory 4G peak 268.3 MB、disk small64
 alloc 1.001×。arm64 でも同じ「metadata は ext4 より速く、大 workload は
@@ -2692,7 +2692,7 @@ tmpfs/ext4 と同等〜やや遅い」傾向だが、arch を跨いだ絶対値�
 
 ### 21.4 ディスク使用量の上限・ENOSPC の正当性・長時間 Agent の再生成条件
 
-**上限の実体**: RustFS の単一 data backing file は dense bump allocation で
+**上限の実体**: tmpdskfs の単一 data backing file は dense bump allocation で
 書き込みに応じて EOF を伸ばすため、`truncate -s 8G` で作ったファイルサイズは
 ハード上限ではない。内部に容量クォータ/残量管理はなく、物理的な上限は
 backing file を置くホスト FS の空き容量・プロジェクトクォータ・VM ディスク
@@ -2722,11 +2722,11 @@ destroy/recreate するか、ホスト側 quota で上限を設定する。
    旧ファイルは見えない（workspace destroy/recreate = 一括回収）。個別
    unlink/GC は追加していない。
 
-**長時間 Agent がデータを失わずに再生成する条件**: RustFS の通常 mount は
+**長時間 Agent がデータを失わずに再生成する条件**: tmpdskfs の通常 mount は
 metadata が揮発で、データも backing file のみに存在する。ENOSPC 後は unlink
 しても容量が戻らないため、長時間 Agent の workspace をリセットする場合は
 「消して再生成」が成立するデータだけを置く。具体的には、(a) 一意な成果物・
-ユーザデータ・未 push の変更は reset 前に RustFS 外の永続ストレージ/git/
+ユーザデータ・未 push の変更は reset 前に tmpdskfs 外の永続ストレージ/git/
 artifact に保存済みである、(b) ソース・lockfile・入力と外部キャッシュ
 （npm/pnpm/cargo store 等）が保持され、reset 後に同じ手順で再生成できる、
 (c) ENOSPC で部分書き込みになったファイルは成功扱いせず、reset 後に削除して
@@ -2736,14 +2736,14 @@ artifact に保存済みである、(b) ソース・lockfile・入力と外部�
 全体を捨てるためこの条件を満たす。長時間 Agent でも、永続データを外に
 退避し、再生成可能な作業ツリーだけを workspace destroy/recreate でリセット
 すれば、累積書込でホスト上限に近づいた状態から容量を全量回収できる。
-逆に RustFS だけを唯一の永続保存先にする運用は、destroy で全データを失う
+逆に tmpdskfs だけを唯一の永続保存先にする運用は、destroy で全データを失う
 ため禁止する（クラッシュ復旧・世代管理も要求しない既存方針のまま）。
 
 - **削除・不採用**: arm64 診断用の一時 workflow (`arm64-diag.yml`)、
   `diag_*.py`/`diag_*.sh` は原因特定後に削除。x18 修正以外の新機構、GC、
   shard、容量管理モジュールは追加していない。ENOSPC は「ホスト上限で
   partial/ENOSPC を正しく返し、壊さず、destroy で全量回収」を検証した。
-- **残制約**: arm64 の cargo RustFS は sys/peak が高く ext4/tmpfs より遅い
+- **残制約**: arm64 の cargo tmpdskfs は sys/peak が高く ext4/tmpfs より遅い
   （原因の深掘りは未実施）。arm64 micro の cycles は 0（bench の x86 TSC
   依存）。物理 block device は未評価、x86 HW PMU なし。arm64 vfs-probe は
   `50756322705` で ENOSPC 含め成功し、x86_64 も同 run で成功。
@@ -2756,7 +2756,7 @@ artifact に保存済みである、(b) ソース・lockfile・入力と外部�
 `cargo_diag.sh` で clean build / incremental build / test を cgroup 化し、
 strace 詳細（`-yy`）で write 先ファイルとオフセットを追った。
 
-- **CPU・メモリ**: user CPU は RustFS と ext4 で同等、minor fault は同等、
+- **CPU・メモリ**: user CPU は tmpdskfs と ext4 で同等、minor fault は同等、
   `pgscan_direct` / `workingset_refault_file` は 0、mmap fallback の folio
   counters は 0 だった。CPU 演算や再利用・ページ回収の差ではない。
 - **write 先**: cargo/link が書く `.../target/debug/build/ripgrep/*/out/rg`
@@ -2795,22 +2795,22 @@ ENOSPC/一括回収、clone/COW/lifecycle を含む）。
 
 ### 22.3 修正後の arm64 cargo 分解（run `50769649328`、Neoverse-N2、4 vCPU、3 reps）
 
-`cargo_diag.sh` の timing（RUN_MODES=timing detail、ext4/tmpfs/RustFS）では、
+`cargo_diag.sh` の timing（RUN_MODES=timing detail、ext4/tmpfs/tmpdskfs）では、
 3 反復の中央値が次のようになった（同一 runner 内比較）。
 
 | fs | clean build ms | incremental ms | test ms | total ms | user s | sys s |
 |---|---:|---:|---:|---:|---:|---:|
 | ext4 | 10,885 | 1,531 | 6,843 | 19,258 | 37.01 | 7.43 |
 | tmpfs | 10,601 | 1,477 | 6,575 | 18,636 | 36.16 | 7.21 |
-| RustFS | 10,705 | 1,740 | 6,825 | **19,217** | 35.95 | **8.16** |
+| tmpdskfs | 10,705 | 1,740 | 6,825 | **19,217** | 35.95 | **8.16** |
 
-RustFS は ext4 と total で 1.00×（19.22 vs 19.26 s）、sys 差も +0.73 s に
+tmpdskfs は ext4 と total で 1.00×（19.22 vs 19.26 s）、sys 差も +0.73 s に
 縮まり、cargo 残差は解消した。strace detail の `out/rg` write は
 `total_write_s` 2.111→1.151 s、`out/rg` 自体は 1.205→0.571 s、quintile
 （µs/write）は 19.1/31.0/43.7/63.4/80.0 → 17.3/19.7/21.8/25.0/28.6 と
 線形係数が大きく低下した（strace の追跡 overhead を含む値）。mmap suite は
 同じ job で arm64 の 3 FS を 2 reps 実行し、cold/warm read は
-RustFS 約 378/372 ns/page、write_touch 1,305 ns/page、write_msync
+tmpdskfs 約 378/372 ns/page、write_touch 1,305 ns/page、write_msync
 20,001 ns/page（ext4 57,779、tmpfs 24 ns/page）。結果は
 `results/fs-body/cargo-diag-arm64.csv` と `results/fs-body/mmap-arm64.csv` に保存した。
 
@@ -2828,48 +2828,48 @@ RustFS 約 378/372 ns/page、write_touch 1,305 ns/page、write_msync
 
 | arch | fs | create | rename | unlink | readdir | read | write |
 |---|---|---:|---:|---:|---:|---:|---:|
-| x86_64 | RustFS | 8,495 | 4,411 | 3,344 | 17,835 | 1,034 | 1,351 |
+| x86_64 | tmpdskfs | 8,495 | 4,411 | 3,344 | 17,835 | 1,034 | 1,351 |
 | x86_64 | ext4 | 19,805 | 23,011 | 12,511 | 49,873 | 1,729 | 1,935 |
 | x86_64 | tmpfs | 7,637 | 4,936 | 5,637 | 56,641 | 838 | 774 |
-| arm64 | RustFS | 4,206 | 2,205 | 1,591 | 8,795 | 964 | 966 |
+| arm64 | tmpdskfs | 4,206 | 2,205 | 1,591 | 8,795 | 964 | 966 |
 | arm64 | ext4 | 8,096 | 7,766 | 5,496 | 30,825 | 1,210 | 1,215 |
 | arm64 | tmpfs | 3,451 | 2,325 | 2,457 | 26,160 | 950 | 825 |
 
-RustFS は両 arch で create/rename/unlink/readdir が ext4 より速く、read/write は
-ext4 並み、tmpfs より少し遅い。large read は x86 RustFS cold 15.2–16.5 ms /
+tmpdskfs は両 arch で create/rename/unlink/readdir が ext4 より速く、read/write は
+ext4 並み、tmpfs より少し遅い。large read は x86 tmpdskfs cold 15.2–16.5 ms /
 warm 0.34 ms（ext4 cold 13.8–15.4 / warm 0.42 ms、tmpfs cold 0.87–0.89 / warm
-0.88 ms）、arm64 RustFS cold 10.7–10.8 ms / warm 0.46–0.47 ms（ext4 cold 10.6 /
+0.88 ms）、arm64 tmpdskfs cold 10.7–10.8 ms / warm 0.46–0.47 ms（ext4 cold 10.6 /
 warm 0.63–0.67 ms、tmpfs cold 1.4 / warm 1.4 ms）。詳細は `read*.csv`。
 
 **CPU・実 CI workload（2 reps 中央値）**
 
 | arch | fs | npm s | pnpm s | cargo s | cargo user/sys s | cargo peak GB |
 |---|---|---:|---:|---:|---:|---:|
-| x86_64 | RustFS | 0.94 | 0.15 | 14.43 | 31.59 / 6.88 | 1.252 |
+| x86_64 | tmpdskfs | 0.94 | 0.15 | 14.43 | 31.59 / 6.88 | 1.252 |
 | x86_64 | ext4 | 1.44 | 0.68 | 15.38 | 29.86 / 6.29 | 1.186 |
 | x86_64 | tmpfs | 0.94 | 0.13 | 13.80 | 30.52 / 6.37 | 0.909 |
-| arm64 | RustFS | 0.72 | 0.11 | 12.03 | 22.54 / 4.73 | 1.725 |
+| arm64 | tmpdskfs | 0.72 | 0.11 | 12.03 | 22.54 / 4.73 | 1.725 |
 | arm64 | ext4 | 1.08 | 0.50 | 12.77 | 22.35 / 4.45 | 1.732 |
 | arm64 | tmpfs | 0.72 | 0.08 | 11.59 | 22.34 / 4.18 | 1.400 |
 
-arm64 RustFS cargo は ext4 より速く（12.03 vs 12.77 s）、tmpfs 比 1.04×。
-clean/incremental/test は RustFS 6.60/1.24/4.03 s（ext4 6.49/1.08/3.93 s、
-tmpfs 6.37/1.14/3.91 s）。x86 RustFS も ext4 比 0.94×、tmpfs 比 1.05×。
+arm64 tmpdskfs cargo は ext4 より速く（12.03 vs 12.77 s）、tmpfs 比 1.04×。
+clean/incremental/test は tmpdskfs 6.60/1.24/4.03 s（ext4 6.49/1.08/3.93 s、
+tmpfs 6.37/1.14/3.91 s）。x86 tmpdskfs も ext4 比 0.94×、tmpfs 比 1.05×。
 cargo peak は x86 で ext4 +5.6%、tmpfs +37.7%、arm64 で ext4 −0.4%、tmpfs +23.2%。
 
 **メモリ予算（cgroup、2 reps）とディスク使用量**
 
 | arch | fs | 4G elapsed s | 4G user/sys s | 4G peak MB | small64 alloc×/write× | small4k alloc×/write× | large64m alloc×/write× |
 |---|---|---:|---:|---:|---:|---:|---:|
-| x86_64 | RustFS | 0.56 | 0.12 / 1.56 | 267.9 | 1.001 / 1.051 | 1.000 / 1.002 | 1.000 / 1.002 |
+| x86_64 | tmpdskfs | 0.56 | 0.12 / 1.56 | 267.9 | 1.001 / 1.051 | 1.000 / 1.002 | 1.000 / 1.002 |
 | x86_64 | ext4 | 1.50 | 0.14 / 4.61 | 295.8 | 64.419 / 72.585 | 1.010 / 1.076 | 1.000 / 1.003 |
 | x86_64 | tmpfs | 0.46 | 0.11 / 1.43 | 252.1 | 64.000 / 0.040 | 1.000 / 0.001 | 1.000 / 0.002 |
-| arm64 | RustFS | 0.41 | 0.08 / 1.11 | 269.9 | 1.001 / 1.044 | 1.000 / 1.002 | 1.000 / 1.002 |
+| arm64 | tmpdskfs | 0.41 | 0.08 / 1.11 | 269.9 | 1.001 / 1.044 | 1.000 / 1.002 | 1.000 / 1.002 |
 | arm64 | ext4 | 0.70 | 0.09 / 1.91 | 296.4 | 64.419 / 72.592 | 1.010 / 1.076 | 1.000 / 1.004 |
 | arm64 | tmpfs | 0.27 | 0.09 / 0.77 | 254.6 | 64.000 / 0.035 | 1.000 / 0.001 | 1.000 / 0.002 |
 
-両 arch で RustFS は 128/256/512M/1G/4G すべて成功（tmpfs 128M は OOM 2/2）、
-4G peak は ext4 より約 10% 低く tmpfs より約 6% 高い。RustFS の small64 は
+両 arch で tmpdskfs は 128/256/512M/1G/4G すべて成功（tmpfs 128M は OOM 2/2）、
+4G peak は ext4 より約 10% 低く tmpfs より約 6% 高い。tmpdskfs の small64 は
 allocation 1.001× / write 1.044–1.051× で、ext4 の 64× allocation / 72× write
 を避けている。tmpfs は backing write なし。
 
@@ -2877,29 +2877,29 @@ allocation 1.001× / write 1.044–1.051× で、ext4 の 64× allocation / 72×
 
 | arch | fs | total | image | mount | populate | export | destroy |
 |---|---|---:|---:|---:|---:|---:|---:|
-| x86_64 | RustFS | 115.0 | 2.0 | 4.0 | 58.5 | 7.0 | 42.5 |
+| x86_64 | tmpdskfs | 115.0 | 2.0 | 4.0 | 58.5 | 7.0 | 42.5 |
 | x86_64 | ext4 | 198.0 | 17.0 | 6.0 | 86.5 | 7.0 | 79.5 |
 | x86_64 | tmpfs | 82.5 | 1.0 | 2.5 | 60.5 | 6.0 | 11.0 |
-| arm64 | RustFS | 69.0 | 1.0 | 1.0 | 30.5 | 3.5 | 31.0 |
+| arm64 | tmpdskfs | 69.0 | 1.0 | 1.0 | 30.5 | 3.5 | 31.0 |
 | arm64 | ext4 | 116.0 | 12.0 | 4.0 | 42.0 | 4.0 | 52.5 |
 | arm64 | tmpfs | 43.0 | 0.0 | 1.0 | 31.0 | 3.0 | 5.5 |
 
-RustFS lifecycle total は x86 で ext4 の 0.58×、arm64 で 0.59×。tmpfs は
+tmpdskfs lifecycle total は x86 で ext4 の 0.58×、arm64 で 0.59×。tmpfs は
 backing がなく破棄が最も軽い。
 
 ### 22.5 Core Engine の OS/CPU 独立性と Linux 制約の境界
 
-Core Engine（`experiments/rust-fs/crates/kfs-engine` と `kfs-engine-kernel`）は
+Core Engine（`experiments/rust-fs/crates/tmpdskfs-engine` と `tmpdskfs-engine-kernel`）は
 `no_std` の generic storage として OS/CPU 固有分岐を持たない。`rust-engine`
 workflow に次の境界ガードを追加し、run `50769638594`（commit `8bfb76f`、
 HEAD と Core コード同一）が success した。
 
 ```
 rustup target add x86_64-unknown-none aarch64-unknown-none
-cargo check -p kfs-engine -p kfs-engine-kernel --lib --target x86_64-unknown-none
-cargo check -p kfs-engine -p kfs-engine-kernel --lib --target aarch64-unknown-none
+cargo check -p tmpdskfs-engine -p tmpdskfs-engine-kernel --lib --target x86_64-unknown-none
+cargo check -p tmpdskfs-engine -p tmpdskfs-engine-kernel --lib --target aarch64-unknown-none
 grep -RInE 'target_os|target_arch|cfg\((unix|linux|windows)|core::arch|asm!' \
-  crates/kfs-engine/src crates/kfs-engine-kernel/src   # 0 hits でなければ失敗
+  crates/tmpdskfs-engine/src crates/tmpdskfs-engine-kernel/src   # 0 hits でなければ失敗
 ```
 
 - **Core**: extent / namespace / extent store は generic trait と chunk 単位の
@@ -2938,7 +2938,7 @@ Engine の OS/CPU 非依存、OS 固有処理の Adapter 閉じ込めを維持�
 3. 高並列 write の不要な直列化の除去
 
 これ以外の性能改善や、実 CI / Agent で効果が見込めない機構は追加しない。
-GitHub Actions の動作確認（`rustfs-action.yml`、第三者 `use.yml`）は mount /
+GitHub Actions の動作確認（`tmpdskfs-action.yml`、第三者 `use.yml`）は mount /
 fallback / prebuilt / `findmnt` / データ I/O だけを検証し、時間で合否を決めない。
 導入性能は別 workflow `action-intro-perf.yml`（run `50801125893`、x86_64/arm64
 各 3 shard）で評価し、`target_ms=1000` を維持する。製品制御の

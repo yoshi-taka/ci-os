@@ -1,7 +1,7 @@
 name: lifecycle-sweep
 
 # Workspace lifecycle sweep (0 / 10k / 100k / 1M files) plus reference-lifetime
-# and rollback tests for rustfs_probe. Needs root for insmod/mount/umount.
+# and rollback tests for tmpdskfs. Needs root for insmod/mount/umount.
 on:
   workflow_dispatch:
     inputs:

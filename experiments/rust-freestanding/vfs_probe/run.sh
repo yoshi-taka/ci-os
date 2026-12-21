@@ -5,8 +5,8 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 OUT="${1:-$HERE/vfs-probe-results}"
-MNT="${MNT:-/tmp/rustfs-mnt}"
-RIMG=/tmp/rustfs-backing.img
+MNT="${MNT:-/tmp/tmpdskfs-mnt}"
+RIMG=/tmp/tmpdskfs-backing.img
 
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
 dmesg -c > /dev/null 2>&1 || true
@@ -47,7 +47,7 @@ run_mode() {
 	local pid t0 t1 w r
 	shift
 	stamp "== $label: insmod =="
-	insmod "$HERE/rustfs_probe.ko" "$@" &
+	insmod "$HERE/tmpdskfs.ko" "$@" &
 	pid=$!
 	for _ in $(seq 1 90); do
 		kill -0 "$pid" 2>/dev/null || break
@@ -64,8 +64,8 @@ run_mode() {
 	stamp "== $label: mount =="
 	rm -f "$RIMG"
 	truncate -s 256M "$RIMG"
-	timeout 60 mount -t rustfs "$RIMG" "$MNT" || {
-		rmmod rustfs_probe
+	timeout 60 mount -t tmpdskfs "$RIMG" "$MNT" || {
+		rmmod tmpdskfs
 		fail "mount $label"
 	}
 
@@ -228,14 +228,14 @@ run_mode() {
 	cmp /tmp/wm-expected "$MNT/wm" || fail "$label mmap file after drop"
 	rm -f /tmp/wm-expected
 	stamp "== $label: big file =="
-	dd if=/dev/urandom of=/tmp/rustfs-big bs=4096 count=256 status=none
+	dd if=/dev/urandom of=/tmp/tmpdskfs-big bs=4096 count=256 status=none
 	t0=$(date +%s%N)
-	cp /tmp/rustfs-big "$MNT/huge" || fail "$label write huge"
+	cp /tmp/tmpdskfs-big "$MNT/huge" || fail "$label write huge"
 	t1=$(date +%s%N)
 	w=$(((t1 - t0) / 1000000))
 	stamp "== $label: cp huge done (${w}ms) =="
 	t0=$(date +%s%N)
-	cmp /tmp/rustfs-big "$MNT/huge" || fail "$label cmp huge"
+	cmp /tmp/tmpdskfs-big "$MNT/huge" || fail "$label cmp huge"
 	t1=$(date +%s%N)
 	r=$(((t1 - t0) / 1000000))
 	stamp "== $label: cmp huge done (${r}ms) =="
@@ -406,8 +406,8 @@ run_mode() {
 	stamp "== $label: sendfile =="
 	python3 - "$MNT/sf-dst" <<-'PY' || fail "$label sendfile"
 		import os, sys
-		src = "/tmp/rustfs-send-src"
-		back = "/tmp/rustfs-send-back"
+		src = "/tmp/tmpdskfs-send-src"
+		back = "/tmp/tmpdskfs-send-back"
 		with open(src, "wb") as f:
 		    f.write(bytes((i * 17 + 3) % 251 for i in range(65536)))
 		with open(src, "rb") as s, open(sys.argv[1], "wb") as d:
@@ -417,18 +417,18 @@ run_mode() {
 		    expect = f.read()
 		with open(sys.argv[1], "rb") as f:
 		    got = f.read()
-		assert got == expect, "sendfile into RustFS"
+		assert got == expect, "sendfile into tmpdskfs"
 		with open(sys.argv[1], "rb") as s, open(back, "wb") as d:
 		    n = os.sendfile(d.fileno(), s.fileno(), 4096, 32768)
 		    assert n == 32768, n
 		with open(back, "rb") as f:
 		    got = f.read()
-		assert got == expect[4096:4096 + 32768], "sendfile out of RustFS"
+		assert got == expect[4096:4096 + 32768], "sendfile out of tmpdskfs"
 		os.unlink(src)
 		os.unlink(back)
 	PY
 	printf '%s,%d,%d\n' "$label" "$w" "$r" >> "$CSV"
-	rm -f /tmp/rustfs-big
+	rm -f /tmp/tmpdskfs-big
 	stamp "== $label: unlink =="
 	# Concurrent creates/writes/unlinks in a shared directory.
 	for c in 1 2 3 4 5 6 7 8; do
@@ -446,7 +446,7 @@ run_mode() {
 	stamp "== $label: umount =="
 	timeout 120 umount "$MNT" || fail "$label umount"
 	stamp "== $label: rmmod =="
-	timeout 120 rmmod rustfs_probe || fail "$label rmmod"
+	timeout 120 rmmod tmpdskfs || fail "$label rmmod"
 	rm -f "$RIMG"
 }
 
@@ -456,15 +456,15 @@ run_mode direct
 # Checkpoint: mount 1 creates and saves. Later mounts are clones: they see the
 # saved state, may change it privately, and never write the base back.
 stamp "== checkpoint: mount 1 (create) =="
-CIMG=/tmp/rustfs-ckpt.img
-CKBACK=/tmp/rustfs-ckpt-backing.img
+CIMG=/tmp/tmpdskfs-ckpt.img
+CKBACK=/tmp/tmpdskfs-ckpt-backing.img
 rm -f "$CIMG" "$CKBACK"
 truncate -s 256M "$CKBACK"
-insmod "$HERE/rustfs_probe.ko" rustfs_checkpoint="$CIMG" || fail "checkpoint insmod"
+insmod "$HERE/tmpdskfs.ko" tmpdskfs_checkpoint="$CIMG" || fail "checkpoint insmod"
 # Build the image directly from a directory through a tar stream: no VFS
 # inode/dentry is created per source entry.
-BSRC=/tmp/rustfs-build-src
-BTAR=/tmp/rustfs-build.tar
+BSRC=/tmp/tmpdskfs-build-src
+BTAR=/tmp/tmpdskfs-build.tar
 rm -rf "$BSRC" "$BTAR"
 mkdir -p "$BSRC/d/e" || fail "checkpoint mkdir"
 printf 'hello checkpoint\n' > "$BSRC/d/e/f" || fail "checkpoint write f"
@@ -480,7 +480,7 @@ with open(sys.argv[2], "wb") as f:
     f.write(b"mm-base\n" + b"m" * (65536 - 8))
 PY
 tar -cf "$BTAR" -C "$BSRC" . || fail "checkpoint tar"
-mount -t rustfs -o build="$BTAR" "$CKBACK" "$MNT" || fail "checkpoint mount1"
+mount -t tmpdskfs -o build="$BTAR" "$CKBACK" "$MNT" || fail "checkpoint mount1"
 BIGSUM=$(sha256sum "$MNT/big" | cut -d' ' -f1)
 MMSUM=$(sha256sum "$MNT/mm" | cut -d' ' -f1)
 [ "$(cat "$MNT/s")" = "hello checkpoint" ] || fail "checkpoint pre-read"
@@ -489,7 +489,7 @@ rm -rf "$BSRC" "$BTAR"
 [ -s "$CIMG" ] || fail "checkpoint file not written"
 stamp "== checkpoint: mount 2 (clone, private changes) =="
 CKHASH=$(sha256sum "$CIMG" | cut -d' ' -f1)
-mount -t rustfs "$CKBACK" "$MNT" || fail "checkpoint mount2"
+mount -t tmpdskfs "$CKBACK" "$MNT" || fail "checkpoint mount2"
 [ "$(cat "$MNT/d/e/f")" = "hello checkpoint" ] || fail "checkpoint restored content"
 [ "$(cat "$MNT/s")" = "hello checkpoint" ] || fail "checkpoint restored symlink"
 [ "$(stat -c %a "$MNT/g")" = 640 ] || fail "checkpoint restored mode"
@@ -502,7 +502,7 @@ printf 'new\n' > "$MNT/new" || fail "checkpoint create"
 umount "$MNT" || fail "checkpoint umount2"
 [ "$(sha256sum "$CIMG" | cut -d' ' -f1)" = "$CKHASH" ] || fail "checkpoint image changed by clone"
 stamp "== checkpoint: mount 3 (verify isolation) =="
-mount -t rustfs "$CKBACK" "$MNT" || fail "checkpoint mount3"
+mount -t tmpdskfs "$CKBACK" "$MNT" || fail "checkpoint mount3"
 [ "$(cat "$MNT/d/e/f")" = "hello checkpoint" ] || fail "checkpoint base content changed"
 [ -e "$MNT/g2" ] || fail "checkpoint base entry deleted"
 [ ! -e "$MNT/new" ] || fail "checkpoint clone entry leaked"
@@ -514,17 +514,17 @@ CLONES=${CLONES:-4}
 [ "$CLONES" -ge 4 ] || fail "CLONES must be >= 4"
 CKBACKSUM=$(sha256sum "$CKBACK" | cut -d' ' -f1)
 stamp "== clone: $CLONES simultaneous mounts =="
-CMNT=/tmp/rustfs-clones
+CMNT=/tmp/tmpdskfs-clones
 rm -rf "$CMNT"
 mkdir -p "$CMNT"
 for i in $(seq 0 $((CLONES - 1))); do
 	mkdir -p "$CMNT/$i"
-	mount -t rustfs "$CKBACK" "$CMNT/$i" || fail "clone mount $i"
+	mount -t tmpdskfs "$CKBACK" "$CMNT/$i" || fail "clone mount $i"
 done
 # The context table is fixed: one past it must fail the mount, not crash.
 if [ "$CLONES" -ge 64 ]; then
 	mkdir -p "$CMNT/overflow"
-	if mount -t rustfs "$CKBACK" "$CMNT/overflow" 2> /dev/null; then
+	if mount -t tmpdskfs "$CKBACK" "$CMNT/overflow" 2> /dev/null; then
 		umount "$CMNT/overflow"
 		fail "ctx overflow mount succeeded"
 	fi
@@ -638,40 +638,40 @@ fi
 [ "$(sha256sum "$CKBACK" | cut -d' ' -f1)" = "$CKBACKSUM" ] || fail "base backing changed"
 rm -rf "$CMNT"
 stamp "== lifecycle: deferred clear/release =="
-LP=/sys/module/rustfs_probe/parameters
-echo 1 > "$LP/rustfs_defer_release" || fail "lifecycle defer"
-echo 1000 > "$LP/rustfs_release_delay_ms" || fail "lifecycle delay"
+LP=/sys/module/tmpdskfs/parameters
+echo 1 > "$LP/tmpdskfs_defer_release" || fail "lifecycle defer"
+echo 1000 > "$LP/tmpdskfs_release_delay_ms" || fail "lifecycle delay"
 mkdir -p "$CMNT/l0" "$CMNT/l1"
 t0=$(date +%s%N)
-mount -t rustfs "$CKBACK" "$CMNT/l0" || fail "lifecycle mount0"
+mount -t tmpdskfs "$CKBACK" "$CMNT/l0" || fail "lifecycle mount0"
 t1=$(date +%s%N)
 echo "from-a" > "$CMNT/l0/secret" || fail "lifecycle write a"
 umount "$CMNT/l0" || fail "lifecycle clear0"
 t2=$(date +%s%N)
-[ "$(cat "$LP/rustfs_release_pending")" -ge 1 ] || fail "lifecycle not pending"
+[ "$(cat "$LP/tmpdskfs_release_pending")" -ge 1 ] || fail "lifecycle not pending"
 # A new workspace is usable while the old one is only logically cleared, and
 # the cleared workspace's private data is not visible in it.
-mount -t rustfs "$CKBACK" "$CMNT/l1" || fail "lifecycle mount1"
+mount -t tmpdskfs "$CKBACK" "$CMNT/l1" || fail "lifecycle mount1"
 [ ! -e "$CMNT/l1/secret" ] || fail "lifecycle data leaked"
 echo "from-b" > "$CMNT/l1/secret" || fail "lifecycle write b"
 [ "$(cat "$CMNT/l1/secret")" = from-b ] || fail "lifecycle data aliased"
 umount "$CMNT/l1" || fail "lifecycle clear1"
-[ "$(cat "$LP/rustfs_release_pending")" -ge 2 ] || fail "lifecycle pending growth"
+[ "$(cat "$LP/tmpdskfs_release_pending")" -ge 2 ] || fail "lifecycle pending growth"
 sleep 4
-[ "$(cat "$LP/rustfs_release_pending")" = 0 ] || fail "lifecycle release stuck"
-total=$(cat "$LP/rustfs_release_total_ns")
+[ "$(cat "$LP/tmpdskfs_release_pending")" = 0 ] || fail "lifecycle release stuck"
+total=$(cat "$LP/tmpdskfs_release_total_ns")
 echo "lifecycle allocate_ms=$(( (t1 - t0) / 1000000 )) clear_ms=$(( (t2 - t1) / 1000000 )) release_total_ns=$total"
 if compgen -G "$CKBACK.priv.*" > /dev/null; then
 	fail "lifecycle private backing left after release"
 fi
-echo 0 > "$LP/rustfs_defer_release"
-echo 0 > "$LP/rustfs_release_delay_ms"
+echo 0 > "$LP/tmpdskfs_defer_release"
+echo 0 > "$LP/tmpdskfs_release_delay_ms"
 
 stamp "== lifecycle: repeated allocate/clear =="
 CYCLES=${LIFE_CYCLES:-100}
-CSV=/tmp/rustfs-life.csv
+CSV=/tmp/tmpdskfs-life.csv
 : > "$CSV"
-echo 1 > "$LP/rustfs_defer_release"
+echo 1 > "$LP/tmpdskfs_defer_release"
 maxpending=0
 maxpriv=0
 fails=0
@@ -679,7 +679,7 @@ for i in $(seq 1 "$CYCLES"); do
 	d=$CMNT/r$((i % 8))
 	mkdir -p "$d"
 	t0=$(date +%s%N)
-	if ! mount -t rustfs "$CKBACK" "$d" 2> /dev/null; then
+	if ! mount -t tmpdskfs "$CKBACK" "$d" 2> /dev/null; then
 		fails=$((fails + 1))
 		continue
 	fi
@@ -687,16 +687,16 @@ for i in $(seq 1 "$CYCLES"); do
 	umount "$d" || fail "lifecycle repeat clear"
 	t2=$(date +%s%N)
 	echo "$(( (t1 - t0) / 1000 )),$(( (t2 - t1) / 1000 ))" >> "$CSV"
-	p=$(cat "$LP/rustfs_release_pending")
+	p=$(cat "$LP/tmpdskfs_release_pending")
 	[ "$p" -gt "$maxpending" ] && maxpending=$p
 	s=$(stat -c %s "$CKBACK".priv.* 2> /dev/null | awk '{s += $1} END {print s + 0}')
 	[ "$s" -gt "$maxpriv" ] && maxpriv=$s
 done
 for _ in $(seq 1 600); do
-	[ "$(cat "$LP/rustfs_release_pending")" = 0 ] && break
+	[ "$(cat "$LP/tmpdskfs_release_pending")" = 0 ] && break
 	sleep 0.05
 done
-[ "$(cat "$LP/rustfs_release_pending")" = 0 ] || fail "lifecycle repeat release stuck"
+[ "$(cat "$LP/tmpdskfs_release_pending")" = 0 ] || fail "lifecycle repeat release stuck"
 cut -d, -f1 "$CSV" > /tmp/alloc.us
 cut -d, -f2 "$CSV" > /tmp/clear.us
 pct() { sort -n "$1" | awk -v p="$2" '{v[NR] = $1} END { i = int((NR * p + 99) / 100); if (i < 1) i = 1; if (i > NR) i = NR; print v[i] }'; }
@@ -707,38 +707,38 @@ echo "lifecycle sustainable workspaces/sec ~ $per_sec"
 # Allocate faster than Release: deferred slots are bounded by the ctx table,
 # so the excess shows up as mount failures, not unbounded memory.
 stamp "== lifecycle: backlog beyond release capacity =="
-echo 50 > "$LP/rustfs_release_delay_ms"
+echo 50 > "$LP/tmpdskfs_release_delay_ms"
 backfails=0
 for i in $(seq 1 200); do
 	d=$CMNT/b$((i % 8))
 	mkdir -p "$d"
-	if ! mount -t rustfs "$CKBACK" "$d" 2> /dev/null; then
+	if ! mount -t tmpdskfs "$CKBACK" "$d" 2> /dev/null; then
 		backfails=$((backfails + 1))
 		continue
 	fi
 	umount "$d" || fail "lifecycle backlog clear"
 done
-bp=$(cat "$LP/rustfs_release_pending")
+bp=$(cat "$LP/tmpdskfs_release_pending")
 echo "lifecycle backlog mounts=200 fails=$backfails pending=$bp"
-echo 0 > "$LP/rustfs_release_delay_ms"
+echo 0 > "$LP/tmpdskfs_release_delay_ms"
 for _ in $(seq 1 600); do
-	[ "$(cat "$LP/rustfs_release_pending")" = 0 ] && break
+	[ "$(cat "$LP/tmpdskfs_release_pending")" = 0 ] && break
 	sleep 0.05
 done
-[ "$(cat "$LP/rustfs_release_pending")" = 0 ] || fail "lifecycle backlog stuck"
-echo 0 > "$LP/rustfs_defer_release"
-rmmod rustfs_probe || fail "checkpoint rmmod"
+[ "$(cat "$LP/tmpdskfs_release_pending")" = 0 ] || fail "lifecycle backlog stuck"
+echo 0 > "$LP/tmpdskfs_defer_release"
+rmmod tmpdskfs || fail "checkpoint rmmod"
 rm -f "$CIMG" "$CKBACK"
 
 stamp "== direct mmap (default): write/truncate/COW clone consistency =="
-DCK=/tmp/rustfs-direct-ckpt.img
-DBACK=/tmp/rustfs-direct-backing.img
-DCL=/tmp/rustfs-direct-clone2
+DCK=/tmp/tmpdskfs-direct-ckpt.img
+DBACK=/tmp/tmpdskfs-direct-backing.img
+DCL=/tmp/tmpdskfs-direct-clone2
 rm -rf "$DCL"; mkdir -p "$DCL"
 rm -f "$DCK" "$DBACK" "$DBACK".priv.*
 truncate -s 128M "$DBACK"
-insmod "$HERE/rustfs_probe.ko" rustfs_checkpoint="$DCK" || fail "direct ckpt insmod"
-mount -t rustfs "$DBACK" "$MNT" || fail "direct base mount"
+insmod "$HERE/tmpdskfs.ko" tmpdskfs_checkpoint="$DCK" || fail "direct ckpt insmod"
+mount -t tmpdskfs "$DBACK" "$MNT" || fail "direct base mount"
 python3 - "$MNT/data" <<'PY' || fail "direct base io"
 import mmap, os, sys
 p = sys.argv[1]
@@ -763,8 +763,8 @@ assert got[32768:] == b"\0" * (65536 - 32768)
 PY
 umount "$MNT" || fail "direct base umount"
 DBACKSUM=$(sha256sum "$DBACK" | cut -d' ' -f1)
-mount -t rustfs "$DBACK" "$MNT" || fail "direct clone1 mount"
-mount -t rustfs "$DBACK" "$DCL" || fail "direct clone2 mount"
+mount -t tmpdskfs "$DBACK" "$MNT" || fail "direct clone1 mount"
+mount -t tmpdskfs "$DBACK" "$DCL" || fail "direct clone2 mount"
 python3 - "$MNT/data" "$DCL/data" <<'PY' || fail "direct clone cow"
 import mmap, os, sys
 p1, p2 = sys.argv[1:]
@@ -802,22 +802,22 @@ PY
 [ "$(sha256sum "$DBACK" | cut -d' ' -f1)" = "$DBACKSUM" ] || fail "direct clone modified base backing"
 umount "$DCL" || fail "direct clone2 umount"
 umount "$MNT" || fail "direct clone1 umount"
-rmmod rustfs_probe || fail "direct ckpt rmmod"
+rmmod tmpdskfs || fail "direct ckpt rmmod"
 rm -f "$DCK" "$DBACK" "$DBACK".priv.*
 rm -rf "$DCL"
 
 # COW allocation failure: with the private backing full, one overwrite must
 # fail and the old base data must still read back unchanged.
 stamp "== COW failure: private backing full =="
-SMALL=/tmp/rustfs-small
+SMALL=/tmp/tmpdskfs-small
 umount "$SMALL" 2>/dev/null || true
 rm -rf "$SMALL"
 mkdir -p "$SMALL"
 mount -t tmpfs -o size=2m tmpfs "$SMALL" || fail "small tmpfs mount"
 SMBACK=$SMALL/backing.img
 SMCKPT=$SMALL/ckpt.img
-insmod "$HERE/rustfs_probe.ko" rustfs_checkpoint="$SMCKPT" || fail "small insmod"
-mount -t rustfs "$SMBACK" "$MNT" || fail "small mount1"
+insmod "$HERE/tmpdskfs.ko" tmpdskfs_checkpoint="$SMCKPT" || fail "small insmod"
+mount -t tmpdskfs "$SMBACK" "$MNT" || fail "small mount1"
 python3 - "$MNT/keep" <<'PY' || fail "small keep write"
 import sys
 with open(sys.argv[1], "wb") as f:
@@ -825,7 +825,7 @@ with open(sys.argv[1], "wb") as f:
 PY
 KEEPSUM=$(sha256sum "$MNT/keep" | cut -d' ' -f1)
 umount "$MNT" || fail "small umount1"
-mount -t rustfs "$SMBACK" "$MNT" || fail "small clone mount"
+mount -t tmpdskfs "$SMBACK" "$MNT" || fail "small clone mount"
 # Fill the private backing (how far it gets is not the point).
 dd if=/dev/zero of="$MNT/fill" bs=64k count=64 status=none 2> /dev/null || true
 if python3 - "$MNT/keep" <<'PY'
@@ -839,7 +839,7 @@ then
 fi
 [ "$(sha256sum "$MNT/keep" | cut -d' ' -f1)" = "$KEEPSUM" ] || fail "COW failure lost data"
 umount "$MNT" || fail "small umount2"
-rmmod rustfs_probe || fail "small rmmod"
+rmmod tmpdskfs || fail "small rmmod"
 umount "$SMALL" || fail "small tmpfs umount"
 
 # Normal writer ENOSPC: a small host tmpfs is the physical upper bound for
@@ -847,13 +847,13 @@ umount "$SMALL" || fail "small tmpfs umount"
 # with ENOSPC without corrupting committed data, and workspace destroy/delete
 # (unmount + remove backing) must reclaim the space so a fresh mount works.
 stamp "== normal writer ENOSPC and bulk reclaim =="
-NORM=/tmp/rustfs-enospc-host
+NORM=/tmp/tmpdskfs-enospc-host
 umount "$NORM" 2>/dev/null || true
 rm -rf "$NORM"
 mkdir -p "$NORM"
 mount -t tmpfs -o size=4m tmpfs "$NORM" || fail "enospc tmpfs mount"
-insmod "$HERE/rustfs_probe.ko" || fail "enospc insmod"
-mount -t rustfs "$NORM/backing.img" "$MNT" || fail "enospc mount"
+insmod "$HERE/tmpdskfs.ko" || fail "enospc insmod"
+mount -t tmpdskfs "$NORM/backing.img" "$MNT" || fail "enospc mount"
 python3 - "$MNT" "$NORM" <<'PY' || fail "normal writer ENOSPC"
 import errno, hashlib, os, sys
 root, host = sys.argv[1], sys.argv[2]
@@ -916,7 +916,7 @@ assert backing.st_size <= limit, (backing.st_size, limit)
 PY
 umount "$MNT" || fail "enospc umount"
 rm -f "$NORM/backing.img"
-mount -t rustfs "$NORM/backing.img" "$MNT" || fail "enospc recreate mount"
+mount -t tmpdskfs "$NORM/backing.img" "$MNT" || fail "enospc recreate mount"
 python3 - "$MNT" <<'PY' || fail "normal writer forward progress after reclaim"
 import os, sys
 root = sys.argv[1]
@@ -928,14 +928,14 @@ with open(os.path.join(root, "fresh"), "rb") as f:
     assert f.read() == payload
 PY
 umount "$MNT" || fail "enospc remount umount"
-rmmod rustfs_probe || fail "enospc rmmod"
+rmmod tmpdskfs || fail "enospc rmmod"
 umount "$NORM" || fail "enospc host tmpfs umount"
 rm -rf "$NORM"
 
 stamp "== storage backends: multi/cpu/mem/block =="
 be_check() { # label
 	local label=$1 dir
-	dir=/tmp/rustfs-be-work
+	dir=/tmp/tmpdskfs-be-work
 	rm -rf "$dir"; mkdir -p "$dir"
 	python3 - "$MNT" <<'PY' || fail "backend $label io"
 import mmap, os, sys
@@ -1013,10 +1013,10 @@ os.unlink(os.path.join(root, "b.bin"))
 PY
 	rm -rf "$dir"
 }
-rm -f /tmp/rustfs-be.img /tmp/rustfs-be.img.b*
-insmod "$HERE/rustfs_probe.ko" || fail "be insmod"
-truncate -s 64M /tmp/rustfs-be.img
-mount -t rustfs /tmp/rustfs-be.img "$MNT" || fail "be mount"
+rm -f /tmp/tmpdskfs-be.img /tmp/tmpdskfs-be.img.b*
+insmod "$HERE/tmpdskfs.ko" || fail "be insmod"
+truncate -s 64M /tmp/tmpdskfs-be.img
+mount -t tmpdskfs /tmp/tmpdskfs-be.img "$MNT" || fail "be mount"
 be_check single
 python3 - "$MNT" <<'PY' || fail "mmap direct isolation/concurrency"
 import mmap, os, sys, threading
@@ -1121,10 +1121,10 @@ os.unlink(b_path)
 os.unlink(c_path)
 PY
 umount "$MNT" || fail "be umount"
-rmmod rustfs_probe || fail "be rmmod"
-rm -f /tmp/rustfs-be.img /tmp/rustfs-be.img.b*
+rmmod tmpdskfs || fail "be rmmod"
+rm -f /tmp/tmpdskfs-be.img /tmp/tmpdskfs-be.img.b*
 
-dmesg | grep -E "rustfs" | tee "$OUT/dmesg.txt"
+dmesg | grep -E "tmpdskfs" | tee "$OUT/dmesg.txt"
 grep -E 'WARNING:|BUG:|Oops|general protection|Unable to handle' "$OUT/dmesg.txt" \
 	> "$OUT/kernel-errors.txt" || true
 if [ -s "$OUT/kernel-errors.txt" ]; then
@@ -1132,4 +1132,4 @@ if [ -s "$OUT/kernel-errors.txt" ]; then
 	cat "$OUT/kernel-errors.txt"
 	exit 1
 fi
-echo "RUSTFS_VFS_OK"
+echo "TMPDSKFS_VFS_OK"

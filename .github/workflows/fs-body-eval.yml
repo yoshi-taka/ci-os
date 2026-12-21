@@ -1,7 +1,7 @@
 name: fs-body-eval
 
 # FS-body evaluation (normal writer mount, no checkpoint/clone) for ext4,
-# tmpfs and RustFS. Each job compares the three filesystems on one runner.
+# tmpfs and tmpdskfs. Each job compares the three filesystems on one runner.
 # Results are labeled FS-body, separate from Action/workspace lifecycle claims.
 on:
   workflow_dispatch:
@@ -20,9 +20,9 @@ on:
         default: "timing strace"
       cargo_diag_timing_fs:
         description: "filesystems for cargo diag timing cells"
-        default: "ext4 tmpfs rustfs"
+        default: "ext4 tmpfs tmpdskfs"
       cargo_diag_src_dir:
-        description: "optional tmpfs mount dir for RustFS backing source in cargo diag"
+        description: "optional tmpfs mount dir for tmpdskfs backing source in cargo diag"
         default: ""
       pnpm_reps:
         description: "repetitions for the pnpm syscall/counter probe"
@@ -38,7 +38,7 @@ on:
         default: "0"
       workload_fs:
         description: "space separated fs/configs for workloads (e.g. 'single multi4 ext4 tmpfs')"
-        default: "ext4 tmpfs rustfs"
+        default: "ext4 tmpfs tmpdskfs"
       backend_cfgs:
         description: "space separated configs for backend suite (empty=script default)"
         default: ""
@@ -53,7 +53,7 @@ on:
         default: "2"
       memory_fs:
         description: "space separated filesystems for memory suite"
-        default: "rustfs_old rustfs ext4 tmpfs"
+        default: "tmpdskfs_old tmpdskfs ext4 tmpfs"
       scale_n:
         description: "file counts for the scale suite"
         default: "1000 10000 100000 1000000"
@@ -259,15 +259,15 @@ jobs:
           sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
           make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
           cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
-          OLD="$RUNNER_TEMP/rustfs-old"
+          OLD="$RUNNER_TEMP/tmpdskfs-old"
           git worktree add --detach "$OLD" "${{ inputs.old_ref || 'f24fded' }}"
           make -j"$(nproc)" -C "$OLD/experiments/rust-freestanding/vfs_probe"
-          cp "$OLD/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" "$RUNNER_TEMP/rustfs_old.ko"
+          cp "$OLD/experiments/rust-freestanding/vfs_probe/tmpdskfs.ko" "$RUNNER_TEMP/tmpdskfs_old.ko"
       - name: run memory budget matrix
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" \
-            "RUSTFS_KO_OLD=$RUNNER_TEMP/rustfs_old.ko" \
-            "FS_LIST=${{ inputs.memory_fs || 'rustfs_old rustfs ext4 tmpfs' }}" \
+            "TMPDSKFS_KO_OLD=$RUNNER_TEMP/tmpdskfs_old.ko" \
+            "FS_LIST=${{ inputs.memory_fs || 'tmpdskfs_old tmpdskfs ext4 tmpfs' }}" \
             "MEM_LIMITS=${{ inputs.memory_limits || '128M 256M 512M' }}" \
             SEED="${{ inputs.seed || '1' }}" \
             MEM_REPS="${{ inputs.memory_reps || '2' }}" \
@@ -303,15 +303,15 @@ jobs:
           sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
           make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
           cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
-          OLD="$RUNNER_TEMP/rustfs-old"
+          OLD="$RUNNER_TEMP/tmpdskfs-old"
           git worktree add --detach "$OLD" "${{ inputs.old_ref || 'f24fded' }}"
           make -j"$(nproc)" -C "$OLD/experiments/rust-freestanding/vfs_probe"
-          cp "$OLD/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" "$RUNNER_TEMP/rustfs_old.ko"
+          cp "$OLD/experiments/rust-freestanding/vfs_probe/tmpdskfs.ko" "$RUNNER_TEMP/tmpdskfs_old.ko"
       - name: run disk footprint/IO
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" \
-            "RUSTFS_KO_OLD=$RUNNER_TEMP/rustfs_old.ko" \
-            "FS_LIST=rustfs_old rustfs ext4 tmpfs" \
+            "TMPDSKFS_KO_OLD=$RUNNER_TEMP/tmpdskfs_old.ko" \
+            "FS_LIST=tmpdskfs_old tmpdskfs ext4 tmpfs" \
             SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '3' }}" \
             bash experiments/bench/fs_body_eval.sh disk fs-body-disk
           sudo chown -R "$(id -u):$(id -g)" fs-body-disk || true
@@ -346,7 +346,7 @@ jobs:
       - name: run image/mount/populate/export/destroy lifecycle
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" \
-            "FS_LIST=${{ inputs.workload_fs || 'ext4 tmpfs rustfs' }}" \
+            "FS_LIST=${{ inputs.workload_fs || 'ext4 tmpfs tmpdskfs' }}" \
             SEED="${{ inputs.seed || '1' }}" LIFE_REPS="${{ inputs.reps || '3' }}" \
             bash experiments/bench/fs_body_eval.sh lifecycle fs-body-lifecycle || true
           sudo chown -R "$(id -u):$(id -g)" fs-body-lifecycle || true
@@ -386,7 +386,7 @@ jobs:
       - name: run repeated churn and real npm-ci cycles
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            "FS_LIST=${{ inputs.workload_fs || 'ext4 tmpfs rustfs' }}" \
+            "FS_LIST=${{ inputs.workload_fs || 'ext4 tmpfs tmpdskfs' }}" \
             SEED="${{ inputs.seed || '1' }}" LONGRUN_REPS="${{ inputs.reps || '2' }}" \
             LONGRUN_NPM=1 bash experiments/bench/fs_body_eval.sh longrun fs-body-longrun || true
           sudo chown -R "$(id -u):$(id -g)" fs-body-longrun || true
@@ -443,19 +443,19 @@ jobs:
           make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
           cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
           if [ "${{ matrix.arch }}" = x86_64 ]; then
-            OLD="$RUNNER_TEMP/rustfs-old"
+            OLD="$RUNNER_TEMP/tmpdskfs-old"
             git worktree add --detach "$OLD" "${{ inputs.old_ref || 'f24fded' }}"
             make -j"$(nproc)" -C "$OLD/experiments/rust-freestanding/vfs_probe"
-            cp "$OLD/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" "$RUNNER_TEMP/rustfs_old.ko"
+            cp "$OLD/experiments/rust-freestanding/vfs_probe/tmpdskfs.ko" "$RUNNER_TEMP/tmpdskfs_old.ko"
           fi
 
       - name: run npm/pnpm/cargo workloads
         if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend pnpm-ab', 'workloads')
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            "RUSTFS_KO_OLD=$RUNNER_TEMP/rustfs_old.ko" \
+            "TMPDSKFS_KO_OLD=$RUNNER_TEMP/tmpdskfs_old.ko" \
             "WORKLOAD_MMAP_STATS=${{ inputs.workload_mmap_stats || '0' }}" \
-            "FS_LIST=${{ inputs.workload_fs || 'ext4 tmpfs rustfs' }}" \
+            "FS_LIST=${{ inputs.workload_fs || 'ext4 tmpfs tmpdskfs' }}" \
             SEED="${{ inputs.seed || '1' }}" \
             WORKLOAD_REPS="${{ inputs.workload_reps || '3' }}" \
             bash experiments/bench/fs_body_eval.sh workloads fs-body-workloads
@@ -503,10 +503,10 @@ jobs:
           cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_par experiments/bench/fs_body_par.c
           cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_mmap experiments/bench/fs_body_mmap.c
           cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_pwrite experiments/bench/fs_body_pwrite.c
-          OLD="$RUNNER_TEMP/rustfs-old"
+          OLD="$RUNNER_TEMP/tmpdskfs-old"
           git worktree add --detach "$OLD" "${{ inputs.old_ref || 'f24fded' }}"
           make -j"$(nproc)" -C "$OLD/experiments/rust-freestanding/vfs_probe"
-          cp "$OLD/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" "$RUNNER_TEMP/rustfs_old.ko"
+          cp "$OLD/experiments/rust-freestanding/vfs_probe/tmpdskfs.ko" "$RUNNER_TEMP/tmpdskfs_old.ko"
 
       - name: run parallel isolation suite
         if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend pnpm-ab', 'par')
@@ -520,8 +520,8 @@ jobs:
         if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend pnpm-ab', 'mmap')
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" \
-            "RUSTFS_KO_OLD=$RUNNER_TEMP/rustfs_old.ko" \
-            "FS_LIST=rustfs_old rustfs ext4 tmpfs" \
+            "TMPDSKFS_KO_OLD=$RUNNER_TEMP/tmpdskfs_old.ko" \
+            "FS_LIST=tmpdskfs_old tmpdskfs ext4 tmpfs" \
             SEED="${{ inputs.seed || '1' }}" \
             MMAP_REPS="${{ inputs.reps || '3' }}" \
             bash experiments/bench/fs_body_eval.sh mmap fs-body-isolation
@@ -600,15 +600,15 @@ jobs:
           sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
           sudo env "PATH=$PATH" npm install -g pnpm
           make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
-          OLD="$RUNNER_TEMP/rustfs-old"
+          OLD="$RUNNER_TEMP/tmpdskfs-old"
           git worktree add --detach "$OLD" "${{ inputs.old_ref || 'f24fded' }}"
           make -j"$(nproc)" -C "$OLD/experiments/rust-freestanding/vfs_probe"
-          cp "$OLD/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" "$RUNNER_TEMP/rustfs_old.ko"
+          cp "$OLD/experiments/rust-freestanding/vfs_probe/tmpdskfs.ko" "$RUNNER_TEMP/tmpdskfs_old.ko"
           cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
       - name: run interleaved pnpm A/B
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            "RUSTFS_KO_OLD=$RUNNER_TEMP/rustfs_old.ko" \
+            "TMPDSKFS_KO_OLD=$RUNNER_TEMP/tmpdskfs_old.ko" \
             SEED="${{ inputs.seed || '1' }}" \
             PNPM_AB_REPS="${{ inputs.pnpm_ab_reps || '10' }}" \
             bash experiments/bench/fs_body_eval.sh pnpm-ab fs-body-pnpm-ab || true
@@ -641,53 +641,53 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: build current and old RustFS and benches
+      - name: build current and old tmpdskfs and benches
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq build-essential python3 time git ripgrep zstd util-linux strace
           sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
           sudo env "PATH=$PATH" npm install -g pnpm
           make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
-          OLD="$RUNNER_TEMP/rustfs-old"
+          OLD="$RUNNER_TEMP/tmpdskfs-old"
           git worktree add --detach "$OLD" "${{ inputs.old_ref || 'f24fded' }}"
           make -j"$(nproc)" -C "$OLD/experiments/rust-freestanding/vfs_probe"
-          cp "$OLD/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" "$RUNNER_TEMP/rustfs_old.ko"
+          cp "$OLD/experiments/rust-freestanding/vfs_probe/tmpdskfs.ko" "$RUNNER_TEMP/tmpdskfs_old.ko"
           for b in fs_body_bench fs_body_par fs_body_mmap fs_body_pwrite; do
             cc -O2 -pthread -Wall -Wextra -o "experiments/bench/$b" "experiments/bench/$b.c"
           done
           RUSTFLAGS='--cfg kernel_build' cargo build --release \
             --manifest-path experiments/rust-fs/Cargo.toml \
-            -p kfs-engine-kernel --example ns_engine
+            -p tmpdskfs-engine-kernel --example ns_engine
       - name: final micro
         continue-on-error: true
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            "RUSTFS_KO_OLD=$RUNNER_TEMP/rustfs_old.ko" \
-            "FS_LIST=rustfs_old rustfs ext4 tmpfs" \
+            "TMPDSKFS_KO_OLD=$RUNNER_TEMP/tmpdskfs_old.ko" \
+            "FS_LIST=tmpdskfs_old tmpdskfs ext4 tmpfs" \
             SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '2' }}" \
             timeout 900 bash experiments/bench/fs_body_eval.sh micro fs-body-final
       - name: final read
         continue-on-error: true
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            "RUSTFS_KO_OLD=$RUNNER_TEMP/rustfs_old.ko" \
-            "FS_LIST=rustfs_old rustfs ext4 tmpfs" \
+            "TMPDSKFS_KO_OLD=$RUNNER_TEMP/tmpdskfs_old.ko" \
+            "FS_LIST=tmpdskfs_old tmpdskfs ext4 tmpfs" \
             SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '2' }}" \
             timeout 600 bash experiments/bench/fs_body_eval.sh read fs-body-final
       - name: final scale
         continue-on-error: true
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            "RUSTFS_KO_OLD=$RUNNER_TEMP/rustfs_old.ko" \
-            "FS_LIST=rustfs_old rustfs ext4 tmpfs" \
+            "TMPDSKFS_KO_OLD=$RUNNER_TEMP/tmpdskfs_old.ko" \
+            "FS_LIST=tmpdskfs_old tmpdskfs ext4 tmpfs" \
             SEED="${{ inputs.seed || '1' }}" SCALE_REPS=1 \
             timeout 1200 bash experiments/bench/fs_body_eval.sh scale fs-body-final
       - name: final memory
         continue-on-error: true
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            "RUSTFS_KO_OLD=$RUNNER_TEMP/rustfs_old.ko" \
-            "FS_LIST=${{ inputs.memory_fs || 'rustfs_old rustfs ext4 tmpfs' }}" \
+            "TMPDSKFS_KO_OLD=$RUNNER_TEMP/tmpdskfs_old.ko" \
+            "FS_LIST=${{ inputs.memory_fs || 'tmpdskfs_old tmpdskfs ext4 tmpfs' }}" \
             "MEM_LIMITS=${{ inputs.memory_limits || '128M 256M 512M 1G 4G' }}" \
             SEED="${{ inputs.seed || '1' }}" MEM_REPS="${{ inputs.memory_reps || '2' }}" \
             timeout 3000 bash experiments/bench/fs_body_eval.sh memory fs-body-final
@@ -695,16 +695,16 @@ jobs:
         continue-on-error: true
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            "RUSTFS_KO_OLD=$RUNNER_TEMP/rustfs_old.ko" \
-            "FS_LIST=rustfs_old rustfs ext4 tmpfs" \
+            "TMPDSKFS_KO_OLD=$RUNNER_TEMP/tmpdskfs_old.ko" \
+            "FS_LIST=tmpdskfs_old tmpdskfs ext4 tmpfs" \
             SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '2' }}" \
             timeout 1200 bash experiments/bench/fs_body_eval.sh disk fs-body-final
       - name: final workloads
         continue-on-error: true
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            "RUSTFS_KO_OLD=$RUNNER_TEMP/rustfs_old.ko" \
-            "FS_LIST=rustfs_old rustfs ext4 tmpfs" \
+            "TMPDSKFS_KO_OLD=$RUNNER_TEMP/tmpdskfs_old.ko" \
+            "FS_LIST=tmpdskfs_old tmpdskfs ext4 tmpfs" \
             SEED="${{ inputs.seed || '1' }}" WORKLOAD_REPS="${{ inputs.workload_reps || '2' }}" \
             WORKLOAD_MMAP_STATS=1 \
             timeout 1800 bash experiments/bench/fs_body_eval.sh workloads fs-body-final
@@ -712,15 +712,15 @@ jobs:
         continue-on-error: true
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            "RUSTFS_KO_OLD=$RUNNER_TEMP/rustfs_old.ko" \
-            "FS_LIST=rustfs_old rustfs ext4 tmpfs" \
+            "TMPDSKFS_KO_OLD=$RUNNER_TEMP/tmpdskfs_old.ko" \
+            "FS_LIST=tmpdskfs_old tmpdskfs ext4 tmpfs" \
             SEED="${{ inputs.seed || '1' }}" MMAP_REPS=2 \
             timeout 900 bash experiments/bench/fs_body_eval.sh mmap fs-body-final
       - name: final backend
         continue-on-error: true
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            "RUSTFS_KO_OLD=$RUNNER_TEMP/rustfs_old.ko" \
+            "TMPDSKFS_KO_OLD=$RUNNER_TEMP/tmpdskfs_old.ko" \
             "BACKEND_CFGS=single ext4 tmpfs" \
             "BACKEND_MMAP_READ_MEM=1" \
             SEED="${{ inputs.seed || '1' }}" BACKEND_REPS=1 \
@@ -729,22 +729,22 @@ jobs:
         continue-on-error: true
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" \
-            "RUSTFS_KO_OLD=$RUNNER_TEMP/rustfs_old.ko" \
-            "FS_LIST=rustfs_old rustfs ext4 tmpfs" \
+            "TMPDSKFS_KO_OLD=$RUNNER_TEMP/tmpdskfs_old.ko" \
+            "FS_LIST=tmpdskfs_old tmpdskfs ext4 tmpfs" \
             SEED="${{ inputs.seed || '1' }}" PAR_REPS="${{ inputs.reps || '2' }}" \
             timeout 1200 bash experiments/bench/fs_body_eval.sh par fs-body-final
       - name: final lifecycle
         continue-on-error: true
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" \
-            "FS_LIST=rustfs ext4 tmpfs" \
+            "FS_LIST=tmpdskfs ext4 tmpfs" \
             SEED="${{ inputs.seed || '1' }}" LIFE_REPS="${{ inputs.reps || '3' }}" \
             timeout 900 bash experiments/bench/fs_body_eval.sh lifecycle fs-body-final
       - name: final longrun
         continue-on-error: true
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            "FS_LIST=rustfs ext4 tmpfs" \
+            "FS_LIST=tmpdskfs ext4 tmpfs" \
             SEED="${{ inputs.seed || '1' }}" LONGRUN_REPS="${{ inputs.reps || '1' }}" \
             LONGRUN_NPM=1 timeout 1800 bash experiments/bench/fs_body_eval.sh longrun fs-body-final
       - name: final chown
@@ -767,11 +767,11 @@ jobs:
           done
       - name: run old Core Engine standalone bench (x86_64, same runner)
         run: |
-          OLD="$RUNNER_TEMP/kfs-engine-old"
+          OLD="$RUNNER_TEMP/tmpdskfs-engine-old"
           git worktree add --detach "$OLD" 4875b2e
           RUSTFLAGS='--cfg kernel_build' cargo build --release \
             --manifest-path "$OLD/experiments/rust-fs/Cargo.toml" \
-            -p kfs-engine-kernel --example ns_engine \
+            -p tmpdskfs-engine-kernel --example ns_engine \
             --target-dir "$RUNNER_TEMP/kfs-old-target"
           mkdir -p fs-body-final/engine-old
           BIN="$RUNNER_TEMP/kfs-old-target/release/examples/ns_engine"
@@ -810,7 +810,7 @@ jobs:
         run: |
           RUSTFLAGS='--cfg kernel_build' cargo build --release \
             --manifest-path experiments/rust-fs/Cargo.toml \
-            -p kfs-engine-kernel --example ns_engine
+            -p tmpdskfs-engine-kernel --example ns_engine
       - name: run real Core Engine layout bench
         run: |
           mkdir -p fs-body-engine/engine
@@ -836,7 +836,7 @@ jobs:
 
   arm64-cargodiag:
     # Explicit arm64 cargo decomposition job (suites=arm64-cargodiag):
-    # per-step CPU/cgroup memory, RustFS data/mmap counters, and strace -c -w
+    # per-step CPU/cgroup memory, tmpdskfs data/mmap counters, and strace -c -w
     # syscall attribution for clean build, incremental build, and test.
     if: contains(github.event.inputs.suites || '', 'arm64-cargodiag')
     name: fs-body-arm64-cargodiag
@@ -863,15 +863,15 @@ jobs:
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
             TIMING_REPS="${{ inputs.reps || '2' }}" STRACE_REPS=1 \
             DETAIL_REPS=1 RUN_MODES="${{ inputs.cargo_diag_modes || 'timing strace' }}" \
-            TIMING_FS="${{ inputs.cargo_diag_timing_fs || 'ext4 tmpfs rustfs' }}" \
-            RUSTFS_SRC_DIR="${{ inputs.cargo_diag_src_dir || '' }}" \
+            TIMING_FS="${{ inputs.cargo_diag_timing_fs || 'ext4 tmpfs tmpdskfs' }}" \
+            TMPDSKFS_SRC_DIR="${{ inputs.cargo_diag_src_dir || '' }}" \
             timeout -k 10 3000 bash experiments/bench/cargo_diag.sh cargo-diag-arm64
           sudo chown -R "$(id -u):$(id -g)" cargo-diag-arm64 || true
       - name: run arm64 mmap suite
         continue-on-error: true
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            "FS_LIST=ext4 tmpfs rustfs" SEED="${{ inputs.seed || '1' }}" MMAP_REPS=2 \
+            "FS_LIST=ext4 tmpfs tmpdskfs" SEED="${{ inputs.seed || '1' }}" MMAP_REPS=2 \
             timeout 900 bash experiments/bench/fs_body_eval.sh mmap fs-body-mmap-arm64
           sudo chown -R "$(id -u):$(id -g)" fs-body-mmap-arm64 || true
       - name: kernel log and upload
@@ -895,7 +895,7 @@ jobs:
   arm64-body:
     # Explicit arm64 full-body run (suites=arm64-body): normal ops, read,
     # cgroup memory budgets, disk footprint/write amp, and real CI workloads
-    # on ext4/tmpfs/RustFS in one Neoverse-N2 runner.
+    # on ext4/tmpfs/tmpdskfs in one Neoverse-N2 runner.
     if: contains(github.event.inputs.suites || '', 'arm64-body')
     name: fs-body-arm64-body
     runs-on: ubuntu-24.04-arm
@@ -925,11 +925,11 @@ jobs:
         continue-on-error: true
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            "FS_LIST=ext4 tmpfs rustfs" \
+            "FS_LIST=ext4 tmpfs tmpdskfs" \
             SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '2' }}" \
             timeout 1800 bash experiments/bench/fs_body_eval.sh micro fs-body-arm64
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            "FS_LIST=ext4 tmpfs rustfs" \
+            "FS_LIST=ext4 tmpfs tmpdskfs" \
             SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '2' }}" \
             timeout 1200 bash experiments/bench/fs_body_eval.sh read fs-body-arm64
           sudo chown -R "$(id -u):$(id -g)" fs-body-arm64 || true
@@ -937,7 +937,7 @@ jobs:
         continue-on-error: true
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            "FS_LIST=ext4 tmpfs rustfs" \
+            "FS_LIST=ext4 tmpfs tmpdskfs" \
             "MEM_LIMITS=${{ inputs.memory_limits || '128M 256M 512M 1G 4G' }}" \
             SEED="${{ inputs.seed || '1' }}" MEM_REPS="${{ inputs.memory_reps || '2' }}" \
             timeout 2400 bash experiments/bench/fs_body_eval.sh memory fs-body-arm64
@@ -946,7 +946,7 @@ jobs:
         continue-on-error: true
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            "FS_LIST=ext4 tmpfs rustfs" \
+            "FS_LIST=ext4 tmpfs tmpdskfs" \
             SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '2' }}" \
             timeout 1800 bash experiments/bench/fs_body_eval.sh disk fs-body-arm64
           sudo chown -R "$(id -u):$(id -g)" fs-body-arm64 || true
@@ -954,7 +954,7 @@ jobs:
         continue-on-error: true
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            "FS_LIST=ext4 tmpfs rustfs" \
+            "FS_LIST=ext4 tmpfs tmpdskfs" \
             SEED="${{ inputs.seed || '1' }}" WORKLOAD_REPS="${{ inputs.workload_reps || '2' }}" \
             timeout 2400 bash experiments/bench/fs_body_eval.sh workloads fs-body-arm64
           sudo chown -R "$(id -u):$(id -g)" fs-body-arm64 || true
@@ -962,7 +962,7 @@ jobs:
         continue-on-error: true
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            "FS_LIST=ext4 tmpfs rustfs" \
+            "FS_LIST=ext4 tmpfs tmpdskfs" \
             SEED="${{ inputs.seed || '1' }}" LIFE_REPS="${{ inputs.reps || '2' }}" \
             timeout 600 bash experiments/bench/fs_body_eval.sh lifecycle fs-body-arm64
           sudo chown -R "$(id -u):$(id -g)" fs-body-arm64 || true
@@ -980,7 +980,7 @@ jobs:
   x86-body:
     # Explicit x86 full-body run (suites=x86-body): normal ops, read,
     # cgroup memory budgets, disk footprint/write amp, and real CI workloads
-    # on ext4/tmpfs/RustFS in one same x86_64 runner.
+    # on ext4/tmpfs/tmpdskfs in one same x86_64 runner.
     if: contains(github.event.inputs.suites || '', 'x86-body')
     name: fs-body-x86-body
     runs-on: ubuntu-24.04
@@ -1010,11 +1010,11 @@ jobs:
         continue-on-error: true
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            "FS_LIST=ext4 tmpfs rustfs" \
+            "FS_LIST=ext4 tmpfs tmpdskfs" \
             SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '2' }}" \
             timeout 1800 bash experiments/bench/fs_body_eval.sh micro fs-body-x86
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            "FS_LIST=ext4 tmpfs rustfs" \
+            "FS_LIST=ext4 tmpfs tmpdskfs" \
             SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '2' }}" \
             timeout 1200 bash experiments/bench/fs_body_eval.sh read fs-body-x86
           sudo chown -R "$(id -u):$(id -g)" fs-body-x86 || true
@@ -1022,7 +1022,7 @@ jobs:
         continue-on-error: true
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            "FS_LIST=ext4 tmpfs rustfs" \
+            "FS_LIST=ext4 tmpfs tmpdskfs" \
             "MEM_LIMITS=${{ inputs.memory_limits || '128M 256M 512M 1G 4G' }}" \
             SEED="${{ inputs.seed || '1' }}" MEM_REPS="${{ inputs.memory_reps || '2' }}" \
             timeout 2400 bash experiments/bench/fs_body_eval.sh memory fs-body-x86
@@ -1031,7 +1031,7 @@ jobs:
         continue-on-error: true
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            "FS_LIST=ext4 tmpfs rustfs" \
+            "FS_LIST=ext4 tmpfs tmpdskfs" \
             SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '2' }}" \
             timeout 1800 bash experiments/bench/fs_body_eval.sh disk fs-body-x86
           sudo chown -R "$(id -u):$(id -g)" fs-body-x86 || true
@@ -1039,7 +1039,7 @@ jobs:
         continue-on-error: true
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            "FS_LIST=ext4 tmpfs rustfs" \
+            "FS_LIST=ext4 tmpfs tmpdskfs" \
             SEED="${{ inputs.seed || '1' }}" WORKLOAD_REPS="${{ inputs.workload_reps || '2' }}" \
             timeout 2400 bash experiments/bench/fs_body_eval.sh workloads fs-body-x86
           sudo chown -R "$(id -u):$(id -g)" fs-body-x86 || true
@@ -1047,7 +1047,7 @@ jobs:
         continue-on-error: true
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            "FS_LIST=ext4 tmpfs rustfs" \
+            "FS_LIST=ext4 tmpfs tmpdskfs" \
             SEED="${{ inputs.seed || '1' }}" LIFE_REPS="${{ inputs.reps || '2' }}" \
             timeout 600 bash experiments/bench/fs_body_eval.sh lifecycle fs-body-x86
           sudo chown -R "$(id -u):$(id -g)" fs-body-x86 || true
@@ -1107,7 +1107,7 @@ jobs:
         run: |
           RUSTFLAGS='--cfg kernel_build' cargo build --release \
             --manifest-path experiments/rust-fs/Cargo.toml \
-            -p kfs-engine-kernel --example ns_pmu
+            -p tmpdskfs-engine-kernel --example ns_pmu
       - name: run independent engine PMU bench
         run: |
           mkdir -p arm64-pmu/engine
@@ -1141,7 +1141,7 @@ jobs:
         run: |
           RUSTFLAGS='--cfg kernel_build' cargo build --release \
             --manifest-path experiments/rust-fs/Cargo.toml \
-            -p kfs-engine-kernel --example ns_layouts
+            -p tmpdskfs-engine-kernel --example ns_layouts
           mkdir -p arm64-pmu/layouts
           BIN=experiments/rust-fs/target/release/examples/ns_layouts
           EVENTS="cycles,instructions,cache-references,cache-misses,L1-dcache-loads,L1-dcache-load-misses"
@@ -1158,7 +1158,7 @@ jobs:
         run: |
           RUSTFLAGS='--cfg kernel_build' cargo build --release \
             --manifest-path experiments/rust-fs/Cargo.toml \
-            -p kfs-engine-kernel --example ns_engine
+            -p tmpdskfs-engine-kernel --example ns_engine
           mkdir -p arm64-pmu/engine-layouts
           BIN=experiments/rust-fs/target/release/examples/ns_engine
           EVENTS="cycles,instructions,L1-dcache-loads,L1-dcache-load-misses"
@@ -1177,11 +1177,11 @@ jobs:
           cat arm64-pmu/engine-layouts/out-*.txt
       - name: build and run old Core Engine layout bench (same runner)
         run: |
-          OLD="$RUNNER_TEMP/kfs-engine-old"
+          OLD="$RUNNER_TEMP/tmpdskfs-engine-old"
           git worktree add --detach "$OLD" 4875b2e
           RUSTFLAGS='--cfg kernel_build' cargo build --release \
             --manifest-path "$OLD/experiments/rust-fs/Cargo.toml" \
-            -p kfs-engine-kernel --example ns_engine \
+            -p tmpdskfs-engine-kernel --example ns_engine \
             --target-dir "$RUNNER_TEMP/kfs-old-target"
           mkdir -p arm64-pmu/engine-layouts-old
           BIN="$RUNNER_TEMP/kfs-old-target/release/examples/ns_engine"

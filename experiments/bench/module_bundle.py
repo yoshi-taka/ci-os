@@ -2,14 +2,14 @@
 """Pack a kernel module with its sha256 and attestation into one *.bundle file.
 
 The bundle is gzip-compressed JSON:
-  format             "rustfs-module-bundle/1"
+  format             "tmpdskfs-module-bundle/1"
   name               original *.ko basename (attestation subject name)
   sha256             lowercase hex digest of the module bytes
   module_b64         base64 of the module bytes
   attestation_jsonl  offline-verifiable GitHub attestation bundle text
 
 The action verifies the module hash, modinfo compatibility (vermagic, name,
-rustfs_fs_rev) and the Sigstore attestation against the bundled module bytes;
+tmpdskfs_fs_rev) and the Sigstore attestation against the bundled module bytes;
 packing does not replace any verification step.
 """
 import argparse
@@ -20,7 +20,7 @@ import json
 import os
 import sys
 
-FORMAT = "rustfs-module-bundle/1"
+FORMAT = "tmpdskfs-module-bundle/1"
 
 
 def pack(ko, sha_path, attestation_path, out_path):

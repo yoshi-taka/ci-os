@@ -102,7 +102,7 @@ def main():
     rows = []
     for job in jobs:
         name = job["name"]
-        m = re.match(r"final-action-(x86_64|arm64)-(ext4|rustfs)-r(\d+)$", name)
+        m = re.match(r"final-action-(x86_64|arm64)-(ext4|tmpdskfs)-r(\d+)$", name)
         if not m:
             continue
         arch, fs, rep = m.groups()
@@ -182,7 +182,7 @@ def main():
             "job_elapsed_ms": job_ms,
             "set_up_job_ms": step_dur.get("Set up job", ""),
             "action_download_ms": action_download_ms,
-            "action_exec_ms": step_dur.get("mount RustFS workspace (public Action)", ""),
+            "action_exec_ms": step_dur.get("mount tmpdskfs workspace (public Action)", ""),
             "action_verify_ms": timings.get("verify", ""),
             "action_insmod_ms": timings.get("insmod", ""),
             "action_mount_ms": timings.get("mount", ""),
@@ -205,12 +205,12 @@ def main():
             "workspace_alloc_bytes": snap.get("workspace_du_allocated", ""),
             "backing_alloc_bytes": snap.get("backing_allocated", ""),
             "backing_apparent_bytes": snap.get("backing_apparent", ""),
-            "fs_alloc_bytes": snap.get("backing_allocated", "") if fs == "rustfs" else snap.get("workspace_du_allocated", ""),
+            "fs_alloc_bytes": snap.get("backing_allocated", "") if fs == "tmpdskfs" else snap.get("workspace_du_allocated", ""),
             "cgroup_peak_bytes": snap.get("cg_memory_peak", ""),
             "cgroup_oom_kill": None,
             "post_setup_node_ms": step_dur.get("Post setup node", ""),
             "post_checkout_ms": step_dur.get("Post checkout", ""),
-            "post_action_ms": step_dur.get("Post mount RustFS workspace (public Action)", ""),
+            "post_action_ms": step_dur.get("Post mount tmpdskfs workspace (public Action)", ""),
             "complete_job_ms": step_dur.get("Complete job", ""),
             "module_source": action.get("module_source", ""),
             "module_origin": action.get("module_origin", ""),
@@ -235,7 +235,7 @@ def main():
                 downloads.setdefault(job, []).append((t, body))
     for r in rows:
         ev = downloads.get(r["job"], [])
-        rfs = [i for i, (_, b) in enumerate(ev) if "Download action repository 'yoshi-taka/ci-os@instant-clone-kernel'" in b]
+        rfs = [i for i, (_, b) in enumerate(ev) if "Download action repository 'yoshi-taka/tmpdskfs@instant-clone-kernel'" in b]
         if rfs:
             i = rfs[0]
             t0 = ev[i][0]

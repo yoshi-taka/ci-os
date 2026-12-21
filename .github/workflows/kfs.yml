@@ -107,7 +107,7 @@ jobs:
         run: |
           args=()
           if [ "${{ matrix.arch }}" = x86_64 ]; then
-            args+=("RUSTFS_KO=$PWD/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko")
+            args+=("TMPDSKFS_KO=$PWD/experiments/rust-freestanding/vfs_probe/tmpdskfs.ko")
           fi
           sudo env "PATH=$PATH" "HOME=$HOME" MEM_LIMIT=1G "${args[@]}" \
             bash experiments/kfs/lifecycle.sh "lifecycle-${{ matrix.arch }}"

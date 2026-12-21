@@ -1,10 +1,10 @@
-# RustFS on GitHub Actions
+# tmpdskfs on GitHub Actions
 
 Status: experimental. Targets GitHub-hosted Linux runners (x86_64 and arm64).
 The current minimal implementation (OS-independent Core Engine, OS adapter,
 single backing, dense packing, sparse linear direct mapping, inline extent,
 bump allocation/bulk reclaim, direct mmap, fast Allocate/Clear) is fixed as
-release candidate `v0.1.0-rc3`. The action mounts one RustFS workspace per job.
+release candidate `v0.1.0-rc3`. The action mounts one tmpdskfs workspace per job.
 
 ## Usage
 
@@ -15,7 +15,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       # No Rust toolchain or kernel headers are needed for the prebuilt path.
-      - uses: yoshi-taka/ci-os@main
+      - uses: yoshi-taka/tmpdskfs@main
         id: ws
         with:
           mount-point: ${{ runner.temp }}/ws
@@ -41,24 +41,24 @@ The action prefers a kernel-matched prebuilt module and only builds from
 source when no verified module is available:
 
 1. `prebuilt-module` + `prebuilt-sha256`: the caller pins the exact bytes.
-   The hash, `vermagic` for `uname -r`, module name `rustfs_probe`, and
-   embedded FS revision (`rustfs_fs_rev`) are checked. The source-build path
+   The hash, `vermagic` for `uname -r`, module name `tmpdskfs`, and
+   embedded FS revision (`tmpdskfs_fs_rev`) are checked. The source-build path
    (headers, `rustc`, rustup target) is not touched. (`module-origin=explicit`.)
 2. Bundled module in the action repository: the action ships a single
    `.bundle` file per supported kernel/arch under
-   `.github/rustfs-action/modules/` (for the current supported kernels,
+   `.github/tmpdskfs-action/modules/` (for the current supported kernels,
    3 files, about 396-403 KB each). The bundle is one gzip-compressed JSON
    object containing the module bytes, its sha256 and the signed
    `.attestation.jsonl` text. The action decodes it, checks the module sha256,
-   checks `vermagic`/name/`rustfs_fs_rev` via `modinfo`, and runs the full
+   checks `vermagic`/name/`tmpdskfs_fs_rev` via `modinfo`, and runs the full
    offline Sigstore attestation verification (DSSE, Fulcio chain, workflow
    SAN, `github-hosted`, Rekor SET, subject digest) against the extracted
    module bytes. No release download or other network request is made on this
    path (`module-origin=bundled`, no `download_ms`).
 3. Automatic release fetch: when the action itself is from
-   `yoshi-taka/ci-os` and the bundled file does not match the running kernel,
+   `yoshi-taka/tmpdskfs` and the bundled file does not match the running kernel,
    it fetches the single
-   `rustfs_probe-<uname -r>-<arch>-r<rev>.bundle` asset from the `modules`
+   `tmpdskfs-<uname -r>-<arch>-r<rev>.bundle` asset from the `modules`
    release (one request; contains module, sha256 and attestation). It runs the
    same verification. If no `.bundle` asset exists (older release), it falls
    back to the legacy three assets (`.ko`, `.sha256`,
@@ -94,10 +94,10 @@ gzip JSON bundle.
 
 Behavioral verification and timing evaluation are separate:
 
-- Behavioral checks (`rustfs-action.yml` and the third-party
-  `yoshi-taka/ci-os-action-test` workflow) assert only that the workspace
+- Behavioral checks (`tmpdskfs-action.yml` and the third-party
+  `yoshi-taka/tmpdskfs-action-test` workflow) assert only that the workspace
   mounted with the expected source (`prebuilt` / `build` / `fallback`), that
-  `findmnt` reports `rustfs` for real mounts, that fallback preserves existing
+  `findmnt` reports `tmpdskfs` for real mounts, that fallback preserves existing
   data, and that files can be written/read. They do not fail on timing. The
   bundled jobs block GitHub release hosts after action acquisition, require
   `module-origin=bundled`, no `download_ms`, and check that the module is
@@ -139,10 +139,10 @@ Behavioral verification and timing evaluation are separate:
    the mount point, checkpoint and backing file, and resolves the module by
    the prebuilt/verified-release/source-build order above.
 2. Loads the module with `insmod` and mounts the workspace with
-   `mount -t rustfs`.
+   `mount -t tmpdskfs`.
 3. Hands the workspace root to the job user.
 4. A post step (always) unmounts only the exact path if it is still a
-   `rustfs` mount, then unloads the module.
+   `tmpdskfs` mount, then unloads the module.
 
 It never deletes or truncates the backing file, the checkpoint, or anything
 below the mount point. A non-empty mount point is refused (mounting over it
@@ -161,7 +161,7 @@ anything.
 
 ## Constraints
 
-- One RustFS workspace per job (the post step tracks one mount).
+- One tmpdskfs workspace per job (the post step tracks one mount).
 - `sudo` is required; GitHub-hosted runners provide it without a password.
 - Kernel headers and `rustc` are needed only when the source-build path runs.
 - All mounts use the one direct dense data path; there is no Rust-side LRU cache.
@@ -184,19 +184,19 @@ Tested on the GitHub-hosted `ubuntu-24.04` x86_64 runners (Linux 7.0 Azure
 and AWS kernels) and `ubuntu-24.04-arm` arm64 runners (Linux 7.0
 `7.0.0-1020-azure`). The action repository bundles attested single-file
 `.bundle` modules for these current kernels under
-`.github/rustfs-action/modules/` (x86_64 azure/aws and arm64 azure); the
+`.github/tmpdskfs-action/modules/` (x86_64 azure/aws and arm64 azure); the
 `modules` release also carries the same single `.bundle` distribution plus
 legacy `.ko` / `.sha256` / `.attestation.jsonl` assets for older action refs.
 Any kernel without a matching bundled/release module uses the source-build
 path when headers and `rustc` are available, and falls back otherwise.
 
-Third-party verification (`yoshi-taka/ci-os-action-test`, run `50859868936`,
+Third-party verification (`yoshi-taka/tmpdskfs-action-test`, run `50859868936`,
 15/15 jobs success) blocks GitHub release hosts after action acquisition and
 still mounts the prebuilt module from the action bundle without `rustc`,
 kernel headers, or the `gh` CLI on both architectures:
 `mounted=true fallback=false module-source=prebuilt module-origin=bundled`,
-no `download_ms`, actual `findmnt` fstype `rustfs`. The repository self-test
-(`rustfs-action.yml`, run `50859863852`, 10/10 success) includes the same
+no `download_ms`, actual `findmnt` fstype `tmpdskfs`. The repository self-test
+(`tmpdskfs-action.yml`, run `50859863852`, 10/10 success) includes the same
 blocked-network bundled checks for x86_64 and arm64, verifies one module load
 in the job and no reload after later workspace operations, and exercises the
 single release `.bundle` fallback path (one bundle request, download 349.5 ms /
@@ -208,11 +208,11 @@ azure/aws and arm64 azure `.bundle` assets alongside legacy assets.
 From `results/instant-clone/` and `research/instant-states.md` (GitHub-hosted
 runner, 4 vCPU, 16 GiB):
 
-- Workspace generation (10k files): 43 ms RustFS vs 7.4 s ext4 full copy vs
+- Workspace generation (10k files): 43 ms tmpdskfs vs 7.4 s ext4 full copy vs
   46 ms EROFS+OverlayFS. 64 workspaces mount in 177 ms.
-- Peak memory (10k files, W=16): 226 MiB RustFS, 355 MiB OverlayFS,
+- Peak memory (10k files, W=16): 226 MiB tmpdskfs, 355 MiB OverlayFS,
   1284 MiB ext4 copy. 64 workspaces complete under a 1 GiB cgroup.
-- Extra disk (10k files, W=16): 28 MiB RustFS, 60 MiB OverlayFS, 648 MiB
+- Extra disk (10k files, W=16): 28 MiB tmpdskfs, 60 MiB OverlayFS, 648 MiB
   ext4 copy.
 - Checkpoint image: 1.6 MB at 10k files, 14.6 MiB at 100k, 164 MiB at 1M.
 - Module build ~8-10 s, `insmod` 4-11 ms, mount 2-3 ms.
@@ -230,12 +230,12 @@ runner, 4 vCPU, 16 GiB):
   Action acquisition itself is platform/network-noisy and the action archive
   grew from 0.83 MB to 2.04 MB gzip with the three bundled modules.
 - 100k-file cache restore through the action (same runner, random order, 5
-  repeats, run `50621958898`): total p50 3.57 s RustFS vs 12.23 s ext4 (0.29x),
+  repeats, run `50621958898`): total p50 3.57 s tmpdskfs vs 12.23 s ext4 (0.29x),
   peak memory 1.29 GiB vs 2.91 GiB, image 15.3 MB vs 1.06 GB. OSS build/test
   is near parity/slightly faster overall; pnpm cold install is slower in its
   install phase (0.58 s vs 0.17 s) and shows no consistent total advantage.
 
-Build-heavy workloads are the weak case: at W=4 with ripgrep, RustFS peaked at
+Build-heavy workloads are the weak case: at W=4 with ripgrep, tmpdskfs peaked at
 3.5 GiB versus 2.3 GiB for OverlayFS because the private backing's page cache
 is charged to the job. The shared image itself is outside the cgroup
 (57 KiB for ripgrep, 164 MiB at 1M files).
@@ -250,7 +250,7 @@ is charged to the job. The shared image itself is outside the cgroup
   action's prebuilt path (pnpm cold install, cache restore, OSS build/test).
 - `experiments/bench/lifecycle_sweep.sh` + `lifecycle_refs.sh`: 0/10k/100k/1M
   lifecycle sweep and reference-lifetime tests.
-- `.github/workflows/rustfs-action.yml`: action self-test (behavior).
+- `.github/workflows/tmpdskfs-action.yml`: action self-test (behavior).
 - `.github/workflows/action-intro-perf.yml`: prebuilt introduction timing
   evaluation and <1 s target tracking.
 - `.github/workflows/module-release.yml`: multi-kernel attested module release.

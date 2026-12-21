@@ -4,7 +4,7 @@
 Reads runs/<label>/result.csv and the memrun timing file runs/<label>/<label>.time,
 writes summary.csv (one row per cycle, including cgroup peak/OOM and memrun
 user/sys) and aggregate.csv (per workload and filesystem), then prints a
-RustFS/EXT4 comparison with ratios.
+tmpdskfs/EXT4 comparison with ratios.
 
 Timing/disk/IO medians use successful cycles only (success_rate shows failures);
 if a group has no successful cycle those metric cells stay empty. Medians are
@@ -272,11 +272,11 @@ PRINT_ITEMS = [
 workloads = sorted({w for (w, _fs) in aggregates})
 for workload in workloads:
     ext = aggregates.get((workload, "ext4"))
-    rus = aggregates.get((workload, "rustfs"))
+    rus = aggregates.get((workload, "tmpdskfs"))
     if not ext and not rus:
         continue
     print(f"\n== workload: {workload} ==")
-    print(f"{'metric':<28} {'ext4':>14} {'rustfs':>14} {'rustfs/ext4':>14}")
+    print(f"{'metric':<28} {'ext4':>14} {'tmpdskfs':>14} {'tmpdskfs/ext4':>14}")
     for label, key in PRINT_ITEMS:
         ev = ext.get(key) if ext else None
         rv = rus.get(key) if rus else None
@@ -315,9 +315,9 @@ if failed:
 
 bad_module = [
     r for r in rows
-    if r.get("fs") == "rustfs" and r.get("module_source") != "prebuilt"
+    if r.get("fs") == "tmpdskfs" and r.get("module_source") != "prebuilt"
 ]
 if bad_module:
-    print(f"\nRustFS cycles not using module-source=prebuilt ({len(bad_module)}):")
+    print(f"\ntmpdskfs cycles not using module-source=prebuilt ({len(bad_module)}):")
     for r in bad_module:
         print(f"  {r.get('label', '')} module_source={r.get('module_source', '')!r}")

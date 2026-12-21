@@ -1,7 +1,7 @@
 name: extent-trace
 
-# Evaluation-only trace of real Cargo/linker file writes on RustFS. Builds the
-# VFS probe with --cfg rustfs_extent_trace, so the production module and
+# Evaluation-only trace of real Cargo/linker file writes on tmpdskfs. Builds the
+# VFS probe with --cfg tmpdskfs_extent_trace, so the production module and
 # FileData 40 B layout are untouched.
 on:
   workflow_dispatch:

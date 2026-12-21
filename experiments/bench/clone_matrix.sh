@@ -7,7 +7,7 @@
 # recorded per configuration.
 #
 # Must run as root. Usage: clone_matrix.sh [outdir]
-# Env: FILES CLONES PCTS PATTERNS METHODS MEM_LIMIT RUSTFS_KO
+# Env: FILES CLONES PCTS PATTERNS METHODS MEM_LIMIT TMPDSKFS_KO
 set -uo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -19,10 +19,10 @@ FILES=${FILES:-"10000"}
 CLONES=${CLONES:-"1 4"}
 PCTS=${PCTS:-"0 10"}
 PATTERNS=${PATTERNS:-"concentrated random"}
-METHODS=${METHODS:-"rustfs ext4-copy erofs-overlay reflink"}
-RUSTFS_KO=${RUSTFS_KO:-$ROOT/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko}
+METHODS=${METHODS:-"tmpdskfs ext4-copy erofs-overlay reflink"}
+TMPDSKFS_KO=${TMPDSKFS_KO:-$ROOT/experiments/rust-freestanding/vfs_probe/tmpdskfs.ko}
 EXT4_SIZE=${EXT4_SIZE:-32G}
-RUSTFS_BUILD=${RUSTFS_BUILD:-vfs}
+TMPDSKFS_BUILD=${TMPDSKFS_BUILD:-vfs}
 
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
 mkdir -p "$OUT" "$WORK"
@@ -89,69 +89,69 @@ drop_caches() {
 }
 
 # One checkpoint per (file count, build mode); the last listed mode is the one
-# later configurations mount. RUSTFS_BUILD may be "vfs tar".
-prepare_rustfs() {
+# later configurations mount. TMPDSKFS_BUILD may be "vfs tar".
+prepare_tmpdskfs() {
 	local n=$1 mode
 
-	for mode in ${RUSTFS_BUILD:-vfs}; do
-		prepare_rustfs_one "$n" "$mode" || return 1
+	for mode in ${TMPDSKFS_BUILD:-vfs}; do
+		prepare_tmpdskfs_one "$n" "$mode" || return 1
 	done
 }
 
-prepare_rustfs_one() {
+prepare_tmpdskfs_one() {
 	local n=$1 mode=$2
-	local ck=$WORK/rustfs-$n-$mode.ckpt
-	local back=$WORK/rustfs-$n-$mode.back
+	local ck=$WORK/tmpdskfs-$n-$mode.ckpt
+	local back=$WORK/tmpdskfs-$n-$mode.back
 	local tar=$WORK/src-$n.tar
 	local t0 t1 t2 t3
 
 	if [ -s "$ck" ]; then
-		cp "$ck" "$WORK/rustfs-$n.ckpt"
+		cp "$ck" "$WORK/tmpdskfs-$n.ckpt"
 		return 0
 	fi
-	echo "preparing rustfs checkpoint for $n files ($mode)" >&2
+	echo "preparing tmpdskfs checkpoint for $n files ($mode)" >&2
 	# The preparation mount is not measured; start each mode from a clean
 	# cache so the comparison is not decided by page cache warmth.
 	drop_caches
 	rm -f "$ck" "$back"
 	truncate -s 8G "$back"
-	insmod "$RUSTFS_KO" rustfs_checkpoint="$ck" || return 1
+	insmod "$TMPDSKFS_KO" tmpdskfs_checkpoint="$ck" || return 1
 	mkdir -p "$WORK/prep-mnt"
 	t0=$(now)
 	case $mode in
 	tar)
-		tar -cf "$tar" -C "$SRC" . || { rmmod rustfs_probe; return 1; }
+		tar -cf "$tar" -C "$SRC" . || { rmmod tmpdskfs; return 1; }
 		t1=$(now)
-		mount -t rustfs -o build="$tar" "$back" "$WORK/prep-mnt" || {
-			rmmod rustfs_probe
+		mount -t tmpdskfs -o build="$tar" "$back" "$WORK/prep-mnt" || {
+			rmmod tmpdskfs
 			return 1
 		}
 		t2=$(now)
-		echo "rustfs-tar,$n,$(( (t1 - t0) / 1000000 )),$(stat -c %s "$tar")" >> "$OUT/prepare.csv"
+		echo "tmpdskfs-tar,$n,$(( (t1 - t0) / 1000000 )),$(stat -c %s "$tar")" >> "$OUT/prepare.csv"
 		;;
 	dir)
 		echo "build_dir ingest was removed; use tar" >&2
-		rmmod rustfs_probe
+		rmmod tmpdskfs
 		return 1
 		;;
 	*)
-		mount -t rustfs "$back" "$WORK/prep-mnt" || { rmmod rustfs_probe; return 1; }
+		mount -t tmpdskfs "$back" "$WORK/prep-mnt" || { rmmod tmpdskfs; return 1; }
 		t1=$(now)
 		cp -a "$SRC/." "$WORK/prep-mnt/" || {
 			umount "$WORK/prep-mnt"
-			rmmod rustfs_probe
+			rmmod tmpdskfs
 			return 1
 		}
 		t2=$(now)
 		;;
 	esac
 	sync
-	umount "$WORK/prep-mnt" || { rmmod rustfs_probe; return 1; }
+	umount "$WORK/prep-mnt" || { rmmod tmpdskfs; return 1; }
 	t3=$(now)
-	rmmod rustfs_probe
-	echo "rustfs-prepare-$mode,$n,$(( (t2 - t0) / 1000000 )),$(stat -c %s "$ck")" >> "$OUT/prepare.csv"
-	echo "rustfs-save-$mode,$n,$(( (t3 - t2) / 1000000 )),$(stat -c %s "$ck")" >> "$OUT/prepare.csv"
-	cp "$ck" "$WORK/rustfs-$n.ckpt"
+	rmmod tmpdskfs
+	echo "tmpdskfs-prepare-$mode,$n,$(( (t2 - t0) / 1000000 )),$(stat -c %s "$ck")" >> "$OUT/prepare.csv"
+	echo "tmpdskfs-save-$mode,$n,$(( (t3 - t2) / 1000000 )),$(stat -c %s "$ck")" >> "$OUT/prepare.csv"
+	cp "$ck" "$WORK/tmpdskfs-$n.ckpt"
 }
 
 prepare_erofs() {
@@ -305,8 +305,8 @@ if [ "${1:-}" = "--one" ]; then
 	else
 		SRC=$WORK/src-$n
 	fi
-	CKPT=$WORK/rustfs-$n.ckpt
-	BACK=$WORK/rustfs-$n.back
+	CKPT=$WORK/tmpdskfs-$n.ckpt
+	BACK=$WORK/tmpdskfs-$n.back
 	EROFS=$WORK/erofs-$n.img
 	EXT4IMG=$WORK/ext4-$n.img
 	[ -d "$SRC" ] || { echo "missing source $SRC" >&2; exit 1; }
@@ -322,19 +322,19 @@ if [ "${1:-}" = "--one" ]; then
 	for d in "$VICTIM"/ovl/*; do
 		[ -d "$d" ] && umount "$d" 2> /dev/null || true
 	done
-	rmmod rustfs_probe 2> /dev/null || true
+	rmmod tmpdskfs 2> /dev/null || true
 	io0=$(io_snapshot)
 	setup0=$(now)
 	setup1=$(now)
 	gen0=$(now)
 	case $method in
-	rustfs)
-		insmod "$RUSTFS_KO" rustfs_checkpoint="$CKPT" || exit 1
+	tmpdskfs)
+		insmod "$TMPDSKFS_KO" tmpdskfs_checkpoint="$CKPT" || exit 1
 		setup1=$(now)
 		gen0=$(now)
 		for i in $(seq 1 "$w"); do
 			mkdir -p "$MNT/$i"
-			mount -t rustfs "$BACK" "$MNT/$i" || exit 1
+			mount -t tmpdskfs "$BACK" "$MNT/$i" || exit 1
 		done
 		;;
 	ext4-copy)
@@ -375,14 +375,14 @@ if [ "${1:-}" = "--one" ]; then
 	gen1=$(now)
 
 	case $method in
-	rustfs) roots=$(for i in $(seq 1 "$w"); do echo "$MNT/$i"; done) ;;
+	tmpdskfs) roots=$(for i in $(seq 1 "$w"); do echo "$MNT/$i"; done) ;;
 	ext4-copy) roots=$(for i in $(seq 1 "$w"); do echo "$MNT/ws$i"; done) ;;
 	erofs-overlay) roots=$(for i in $(seq 1 "$w"); do echo "$VICTIM/ovl/$i"; done) ;;
 	reflink) roots=$(for i in $(seq 1 "$w"); do echo "$VICTIM/ws$i"; done) ;;
 	esac
 
 	case $method in
-	rustfs) disk0=$(priv_bytes) ;;
+	tmpdskfs) disk0=$(priv_bytes) ;;
 	erofs-overlay) disk0=$(tree_bytes "$VICTIM/upper") ;;
 	ext4-copy) disk0=$(tree_bytes "$MNT") ;;
 	reflink) disk0=$(tree_bytes "$VICTIM") ;;
@@ -393,7 +393,7 @@ if [ "${1:-}" = "--one" ]; then
 	sync
 	sync1=$(now)
 	case $method in
-	rustfs) disk1=$(priv_bytes) ;;
+	tmpdskfs) disk1=$(priv_bytes) ;;
 	erofs-overlay) disk1=$(tree_bytes "$VICTIM/upper") ;;
 	ext4-copy) disk1=$(tree_bytes "$MNT") ;;
 	reflink) disk1=$(tree_bytes "$VICTIM") ;;
@@ -411,7 +411,7 @@ if [ "${1:-}" = "--one" ]; then
 	metric io_read_bytes "$io_read"
 	metric io_write_bytes "$io_write"
 	case $method in
-	rustfs) image=$(stat -c %s "$CKPT") ;;
+	tmpdskfs) image=$(stat -c %s "$CKPT") ;;
 	erofs-overlay) image=$(stat -c %s "$EROFS") ;;
 	*) image=0 ;;
 	esac
@@ -419,9 +419,9 @@ if [ "${1:-}" = "--one" ]; then
 
 	td0=$(now)
 	case $method in
-	rustfs)
+	tmpdskfs)
 		for i in $(seq 1 "$w"); do umount "$MNT/$i" || exit 1; done
-		rmmod rustfs_probe || exit 1
+		rmmod tmpdskfs || exit 1
 		;;
 	ext4-copy)
 		for i in $(seq 1 "$w"); do rm -rf "$MNT/ws$i"; done
@@ -460,10 +460,10 @@ for n in $FILES; do
 	prepare_src "$n" || exit 1
 	echo "src,$n,$(( ($(now) - t0) / 1000000 )),$(tree_bytes "$SRC")" >> "$OUT/prepare.csv"
 	case " $METHODS " in
-	*rustfs*)
+	*tmpdskfs*)
 		t0=$(now)
-		prepare_rustfs "$n" || exit 1
-		echo "rustfs-image,$n,$(( ($(now) - t0) / 1000000 )),$(stat -c %s "$WORK/rustfs-$n.ckpt")" >> "$OUT/prepare.csv"
+		prepare_tmpdskfs "$n" || exit 1
+		echo "tmpdskfs-image,$n,$(( ($(now) - t0) / 1000000 )),$(stat -c %s "$WORK/tmpdskfs-$n.ckpt")" >> "$OUT/prepare.csv"
 		;;
 	esac
 	case " $METHODS " in

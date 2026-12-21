@@ -63,7 +63,7 @@ Allocate/Clear, minimal VFS compatibility, and x86_64/arm64 correctness.
   files/dirs, sequential/random/append/mixed metadata, throughput, p50/p95/p99,
   CPU, lock wait, misses, disk I/O, memory, scaling efficiency, and real parallel
   builds/package installs/agent edits.
-- A/B each change independently against current RC, improved RustFS, ext4, and tmpfs
+- A/B each change independently against current RC, improved tmpdskfs, ext4, and tmpfs
   in the same runner with randomized order and repetitions. Reproduce important
   changes on multiple independent runners. Never regress small-file disk efficiency,
   low-memory completion, normal I/O, integrity, initialization/destruction, or total

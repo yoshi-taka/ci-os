@@ -1,0 +1,11 @@
+[package]
+name = "tmpdskfs-engine-kernel"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "tmpdskfs_engine_kernel"
+path = "src/lib.rs"
+
+[dependencies]
+tmpdskfs-engine = { path = "../tmpdskfs-engine" }

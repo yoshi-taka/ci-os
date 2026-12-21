@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Lifecycle benchmark: mount / artifact export / destroy for kfs, ext4,
-# tmpfs and (when RUSTFS_KO is set) the Rust FS.
+# tmpfs and (when TMPDSKFS_KO is set) the Rust FS.
 # Must run as root (insmod/mount). Usage: sudo bash lifecycle.sh [outdir] [reps]
 set -uo pipefail
 
@@ -9,7 +9,7 @@ KO="$HERE/kfs.ko"
 IMG="${KFS_IMG:-/tmp/kfs-life.img}"
 MNT="${KFS_MNT:-/tmp/kfs-life-mnt}"
 EXT4_IMG="${EXT4_IMG:-/tmp/ext4-life.img}"
-RUSTFS_IMG="${RUSTFS_IMG:-/tmp/rustfs-life.img}"
+TMPDSKFS_IMG="${TMPDSKFS_IMG:-/tmp/tmpdskfs-life.img}"
 EXT4_MNT="${EXT4_MNT:-/tmp/ext4-life-mnt}"
 TMPFS_MNT="${TMPFS_MNT:-/tmp/tmpfs-life-mnt}"
 OUT="${1:-$HERE/kfs-life-results}"
@@ -108,13 +108,13 @@ for rep in $(seq 1 "$REPS"); do
 	record tmpfs "$rep" "$t0" "$t1" "$t2" "$t3" "$t4"
 done
 
-if [ -n "${RUSTFS_KO:-}" ]; then
-	insmod "$RUSTFS_KO" ${RUSTFS_PARAMS:-rustfs_mem_blocks=0} || exit 1
+if [ -n "${TMPDSKFS_KO:-}" ]; then
+	insmod "$TMPDSKFS_KO" ${TMPDSKFS_PARAMS:-tmpdskfs_mem_blocks=0} || exit 1
 	for rep in $(seq 1 "$REPS"); do
-		rm -f "$RUSTFS_IMG"
-		truncate -s "${IMG_MB}M" "$RUSTFS_IMG"
+		rm -f "$TMPDSKFS_IMG"
+		truncate -s "${IMG_MB}M" "$TMPDSKFS_IMG"
 		t0=$(now_ms)
-		mount -t rustfs "$RUSTFS_IMG" "$MNT" || exit 1
+		mount -t tmpdskfs "$TMPDSKFS_IMG" "$MNT" || exit 1
 		t1=$(now_ms)
 		cp -a "$SRC/." "$MNT/"
 		t2=$(now_ms)
@@ -122,11 +122,11 @@ if [ -n "${RUSTFS_KO:-}" ]; then
 		t3=$(now_ms)
 		sync
 		umount "$MNT"
-		rm -f "$RUSTFS_IMG"
+		rm -f "$TMPDSKFS_IMG"
 		t4=$(now_ms)
-		record rustfs "$rep" "$t0" "$t1" "$t2" "$t3" "$t4"
+		record tmpdskfs "$rep" "$t0" "$t1" "$t2" "$t3" "$t4"
 	done
-	rmmod rustfs_probe
+	rmmod tmpdskfs
 fi
 
 rm -rf "$SRC"

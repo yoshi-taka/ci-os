@@ -11,14 +11,14 @@ ROOT=$(cd "$HERE/../.." && pwd)
 OUT=${1:-parallel-workloads}
 WORK=${PAR_WORK:-/tmp/parallel-work-$$}
 MNT="$WORK/mnt"
-IMG="$WORK/rustfs.img"
-KO=${RUSTFS_KO:-$ROOT/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko}
-KO_OLD=${RUSTFS_KO_OLD:-}
+IMG="$WORK/tmpdskfs.img"
+KO=${TMPDSKFS_KO:-$ROOT/experiments/rust-freestanding/vfs_probe/tmpdskfs.ko}
+KO_OLD=${TMPDSKFS_KO_OLD:-}
 SRC=${PAR_SRC:-$WORK/src}
 AGENT_SRC="$WORK/agent-src"
 CARGO_HOME_P=${CARGO_HOME:-$WORK/cargo-home}
 REPS=${PAR_REAL_REPS:-2}
-FS_LIST=${PAR_FS_LIST:-"rustfs_old rustfs ext4 tmpfs"}
+FS_LIST=${PAR_FS_LIST:-"tmpdskfs_old tmpdskfs ext4 tmpfs"}
 IMG_MB=${PAR_IMG_MB:-4096}
 
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
@@ -29,8 +29,8 @@ cleanup_mount() {
 	if mountpoint -q "$MNT" 2>/dev/null; then
 		timeout 120 umount "$MNT" || timeout 20 umount -l "$MNT" || true
 	fi
-	if [ -d /sys/module/rustfs_probe ]; then
-		timeout 60 rmmod rustfs_probe 2>/dev/null || true
+	if [ -d /sys/module/tmpdskfs ]; then
+		timeout 60 rmmod tmpdskfs 2>/dev/null || true
 	fi
 }
 trap 'cleanup_mount; rm -f "$IMG"' EXIT
@@ -40,12 +40,12 @@ mount_fs() { # fs
 	rm -rf "$MNT"; mkdir -p "$MNT"
 	local fs=$1
 	case "$fs" in
-	rustfs|rustfs_old)
+	tmpdskfs|tmpdskfs_old)
 		local mod="$KO"
-		[ "$fs" = rustfs_old ] && mod="$KO_OLD"
+		[ "$fs" = tmpdskfs_old ] && mod="$KO_OLD"
 		insmod "$mod" || return 1
 		rm -f "$IMG"; truncate -s "${IMG_MB}M" "$IMG" || return 1
-		mount -t rustfs "$IMG" "$MNT" || return 1
+		mount -t tmpdskfs "$IMG" "$MNT" || return 1
 		;;
 	ext4)
 		rm -f "$IMG"; truncate -s "${IMG_MB}M" "$IMG" || return 1

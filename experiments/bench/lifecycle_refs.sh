@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Reference-lifetime and rollback tests for rustfs_probe:
+# Reference-lifetime and rollback tests for tmpdskfs:
 #   open fd / dirty mmap / open dir fd across lazy umount, concurrent clone
 #   operations, failed-mount rollback, and module unload with a pending
 #   retired workspace.
 #
 # Must run as root (insmod/mount). Usage: lifecycle_refs.sh [outdir]
-# Env: WORK, RUSTFS_KO, WAIT_BOUND_S
+# Env: WORK, TMPDSKFS_KO, WAIT_BOUND_S
 set -uo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -14,12 +14,12 @@ OUT=${1:-$HERE/lifecycle-refs}
 
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
 dmesg -c > /dev/null 2>&1 || true
-KO=${RUSTFS_KO:-$ROOT/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko}
+KO=${TMPDSKFS_KO:-$ROOT/experiments/rust-freestanding/vfs_probe/tmpdskfs.ko}
 [ -f "$KO" ] || { echo "missing module $KO" >&2; exit 2; }
 
 mkdir -p "$OUT" || exit 2
 OUT=$(cd "$OUT" && pwd)
-WORK=${WORK:-/tmp/rustfs-lifecycle-refs}
+WORK=${WORK:-/tmp/tmpdskfs-lifecycle-refs}
 WAIT_BOUND_S=${WAIT_BOUND_S:-15}
 case "$WAIT_BOUND_S" in
 ''|*[!0-9]*) echo "WAIT_BOUND_S must be a non-negative integer" >&2; exit 2 ;;
@@ -62,7 +62,7 @@ M_DIRFD=$WORK/mnt/dirfd
 M_FAIL=$WORK/mnt/fail
 M_VALID=$WORK/mnt/valid
 M_SHUT=$WORK/mnt/shut
-LP=/sys/module/rustfs_probe/parameters
+LP=/sys/module/tmpdskfs/parameters
 BG_PIDS=()
 CKPT_SHA=
 LIVE_CTX_BASE=0
@@ -90,8 +90,8 @@ cleanup() {
 		timeout 10 umount "$d" > /dev/null 2>&1 || true
 	done
 	chattr -i "$WORK/mnt/rofs" 2>/dev/null || true
-	if [ -d /sys/module/rustfs_probe ]; then
-		timeout 30 rmmod rustfs_probe > /dev/null 2>&1 || true
+	if [ -d /sys/module/tmpdskfs ]; then
+		timeout 30 rmmod tmpdskfs > /dev/null 2>&1 || true
 	fi
 	dmesg > "$DMESG_FINAL" 2>/dev/null || true
 	if [ "$rc" -eq 0 ]; then
@@ -163,7 +163,7 @@ wait_release() {
 	deadline_ns=$(( $(now) + WAIT_BOUND_S * 1000000000 ))
 	i=0
 	while :; do
-		read -r p < "$LP/rustfs_release_pending" 2>/dev/null || p=0
+		read -r p < "$LP/tmpdskfs_release_pending" 2>/dev/null || p=0
 		p=${p:-0}
 		if [ "$p" = 0 ]; then
 			return 0
@@ -184,7 +184,7 @@ wait_pending_one() {
 	deadline_ns=$(( $(now) + WAIT_BOUND_S * 1000000000 ))
 	i=0
 	while :; do
-		read -r p < "$LP/rustfs_release_pending" 2>/dev/null || p=0
+		read -r p < "$LP/tmpdskfs_release_pending" 2>/dev/null || p=0
 		p=${p:-0}
 		if [ "$p" = 1 ]; then
 			return 0
@@ -204,15 +204,15 @@ wait_pending_one() {
 }
 
 set_delay() {
-	echo "$1" > "$LP/rustfs_release_delay_ms" || fail "set release_delay_ms=$1"
+	echo "$1" > "$LP/tmpdskfs_release_delay_ms" || fail "set release_delay_ms=$1"
 }
 
 assert_idle() {
 	local where=$1 p lc lk pf
-	read -r p < "$LP/rustfs_release_pending" 2>/dev/null || p=0
+	read -r p < "$LP/tmpdskfs_release_pending" 2>/dev/null || p=0
 	[ "${p:-0}" = 0 ] || fail "$where: release_pending=$p"
-	read -r lc < "$LP/rustfs_live_ctx" 2>/dev/null || lc=0
-	read -r lk < "$LP/rustfs_live_chunks" 2>/dev/null || lk=0
+	read -r lc < "$LP/tmpdskfs_live_ctx" 2>/dev/null || lc=0
+	read -r lk < "$LP/tmpdskfs_live_chunks" 2>/dev/null || lk=0
 	[ "${lc:-0}" = "$LIVE_CTX_BASE" ] || fail "$where: live_ctx=$lc baseline=$LIVE_CTX_BASE"
 	[ "${lk:-0}" = "$LIVE_CHUNKS_BASE" ] || fail "$where: live_chunks=$lk baseline=$LIVE_CHUNKS_BASE"
 	pf=$(priv_files)
@@ -228,25 +228,25 @@ assert_clean() {
 
 load_module() {
 	local ckpt=$1
-	if [ -d /sys/module/rustfs_probe ]; then
-		timeout 30 rmmod rustfs_probe || fail "rmmod before load"
+	if [ -d /sys/module/tmpdskfs ]; then
+		timeout 30 rmmod tmpdskfs || fail "rmmod before load"
 	fi
-	insmod "$KO" rustfs_checkpoint="$ckpt" || fail "insmod $ckpt"
-	LP=/sys/module/rustfs_probe/parameters
-	read -r LIVE_CTX_BASE < "$LP/rustfs_live_ctx" 2>/dev/null || LIVE_CTX_BASE=0
-	read -r LIVE_CHUNKS_BASE < "$LP/rustfs_live_chunks" 2>/dev/null || LIVE_CHUNKS_BASE=0
+	insmod "$KO" tmpdskfs_checkpoint="$ckpt" || fail "insmod $ckpt"
+	LP=/sys/module/tmpdskfs/parameters
+	read -r LIVE_CTX_BASE < "$LP/tmpdskfs_live_ctx" 2>/dev/null || LIVE_CTX_BASE=0
+	read -r LIVE_CHUNKS_BASE < "$LP/tmpdskfs_live_chunks" 2>/dev/null || LIVE_CHUNKS_BASE=0
 	LIVE_CTX_BASE=${LIVE_CTX_BASE:-0}
 	LIVE_CHUNKS_BASE=${LIVE_CHUNKS_BASE:-0}
 	[ "$LIVE_CTX_BASE" = 0 ] || fail "live_ctx baseline=$LIVE_CTX_BASE (expected 0)"
 	[ "$LIVE_CHUNKS_BASE" = 0 ] || fail "live_chunks baseline=$LIVE_CHUNKS_BASE (expected 0)"
-	echo 1 > "$LP/rustfs_defer_release" || fail "set rustfs_defer_release=1"
-	echo 0 > "$LP/rustfs_release_delay_ms" || fail "set rustfs_release_delay_ms=0"
+	echo 1 > "$LP/tmpdskfs_defer_release" || fail "set tmpdskfs_defer_release=1"
+	echo 0 > "$LP/tmpdskfs_release_delay_ms" || fail "set tmpdskfs_release_delay_ms=0"
 	wait_release
 }
 
 unload_module() {
-	timeout 30 rmmod rustfs_probe || fail "rmmod rustfs_probe"
-	[ ! -d /sys/module/rustfs_probe ] || fail "module still present after rmmod"
+	timeout 30 rmmod tmpdskfs || fail "rmmod tmpdskfs"
+	[ ! -d /sys/module/tmpdskfs ] || fail "module still present after rmmod"
 }
 
 # ---------------- checkpoint creation via tar ingest ----------------
@@ -276,10 +276,10 @@ with open(os.path.join(root, "shared.bin"), "wb") as f:
     f.write(b"shared-base\n")
 PY
 	timeout 300 tar -cf "$TAR" -C "$SRC" . || fail "tar source tree"
-	insmod "$KO" rustfs_checkpoint="$CKPT" || fail "insmod checkpoint creator"
-	timeout 300 mount -t rustfs -o build="$TAR" "$BACK" "$M_CK" || fail "checkpoint build mount"
+	insmod "$KO" tmpdskfs_checkpoint="$CKPT" || fail "insmod checkpoint creator"
+	timeout 300 mount -t tmpdskfs -o build="$TAR" "$BACK" "$M_CK" || fail "checkpoint build mount"
 	timeout 300 umount "$M_CK" || fail "checkpoint umount/save"
-	timeout 30 rmmod rustfs_probe || fail "rmmod checkpoint creator"
+	timeout 30 rmmod tmpdskfs || fail "rmmod checkpoint creator"
 	[ -s "$CKPT" ] || fail "checkpoint file missing or empty"
 	[ "$(stat -c %s "$CKPT")" -ge 32 ] || fail "checkpoint too small"
 	CKPT_SHA=$(sha256sum "$CKPT" | cut -d' ' -f1)
@@ -310,7 +310,7 @@ PY
 # ---------------- test 1: open file fd across lazy umount ----------------
 stamp "refs test 1: open file fd + lazy umount"
 load_module "$CKPT"
-timeout 120 mount -t rustfs "$BACK" "$M_FD" || fail "fd test mount"
+timeout 120 mount -t tmpdskfs "$BACK" "$M_FD" || fail "fd test mount"
 FD_READY=$WORK/fd.ready
 FD_GO=$WORK/fd.go
 FD_DONE=$WORK/fd.done
@@ -344,12 +344,12 @@ BG_PIDS+=("$FD_PID")
 wait_file "$FD_READY" 10
 timeout 30 umount -l "$M_FD" || fail "fd test lazy umount"
 sleep 0.1
-read -r pending < "$LP/rustfs_release_pending" 2>/dev/null || pending=0
+read -r pending < "$LP/tmpdskfs_release_pending" 2>/dev/null || pending=0
 [ "${pending:-0}" = 0 ] || fail "fd test: pending=$pending while fd held"
 [ "$(priv_files)" -ge 1 ] || fail "fd test: private backing disappeared while fd held"
 : > "$FD_GO"
 wait_file "$FD_DONE" 10
-read -r pending < "$LP/rustfs_release_pending" 2>/dev/null || pending=0
+read -r pending < "$LP/tmpdskfs_release_pending" 2>/dev/null || pending=0
 [ "${pending:-0}" = 0 ] || fail "fd test: pending=$pending after fd I/O"
 set_delay 1000
 : > "$FD_CLOSE"
@@ -359,7 +359,7 @@ wait_pending_one
 wait_release
 set_delay 0
 assert_clean "fd test after Release"
-timeout 120 mount -t rustfs "$BACK" "$M_FD" || fail "fd fresh mount"
+timeout 120 mount -t tmpdskfs "$BACK" "$M_FD" || fail "fd fresh mount"
 [ "$(cat "$M_FD/fd.bin")" = "fd-original" ] || fail "fd test: base fd.bin changed"
 timeout 120 umount "$M_FD" || fail "fd fresh umount"
 wait_release
@@ -371,7 +371,7 @@ stamp "refs test 1 OK: pending stayed 0 while fd held, then drained after close;
 # ---------------- test 2: dirty mmap + writeback across lazy umount ----------------
 stamp "refs test 2: dirty mmap + msync/writeback + lazy umount"
 load_module "$CKPT"
-timeout 120 mount -t rustfs "$BACK" "$M_MMAP" || fail "mmap test mount"
+timeout 120 mount -t tmpdskfs "$BACK" "$M_MMAP" || fail "mmap test mount"
 MM_READY=$WORK/mmap.ready
 MM_GO=$WORK/mmap.go
 MM_DONE=$WORK/mmap.done
@@ -409,7 +409,7 @@ BG_PIDS+=("$MM_PID")
 wait_file "$MM_READY" 10
 timeout 30 umount -l "$M_MMAP" || fail "mmap test lazy umount"
 sleep 0.1
-read -r pending < "$LP/rustfs_release_pending" 2>/dev/null || pending=0
+read -r pending < "$LP/tmpdskfs_release_pending" 2>/dev/null || pending=0
 [ "${pending:-0}" = 0 ] || fail "mmap test: pending=$pending while mapping alive"
 [ "$(priv_files)" -ge 1 ] || fail "mmap test: private backing disappeared while mapping alive"
 set_delay 1000
@@ -421,7 +421,7 @@ wait_pending_one
 wait_release
 set_delay 0
 assert_clean "mmap test after Release"
-timeout 120 mount -t rustfs "$BACK" "$M_MMAP" || fail "mmap fresh mount"
+timeout 120 mount -t tmpdskfs "$BACK" "$M_MMAP" || fail "mmap fresh mount"
 python3 - "$M_MMAP/mmap.bin" <<'PY' || fail "mmap test: base mmap.bin changed"
 import sys
 got = open(sys.argv[1], "rb").read()
@@ -437,8 +437,8 @@ stamp "refs test 2 OK: dirty mapping and msync/writeback survived lazy umount, b
 # ---------------- test 3a: concurrent clone operations during A clear/release ----------------
 stamp "refs test 3a: concurrent A clear/release while B churns"
 load_module "$CKPT"
-timeout 120 mount -t rustfs "$BACK" "$M_CONCA" || fail "conc A mount"
-timeout 120 mount -t rustfs "$BACK" "$M_CONCB" || fail "conc B mount"
+timeout 120 mount -t tmpdskfs "$BACK" "$M_CONCA" || fail "conc A mount"
+timeout 120 mount -t tmpdskfs "$BACK" "$M_CONCB" || fail "conc B mount"
 printf 'from-A\n' > "$M_CONCA/a-only" || fail "conc A write a-only"
 printf 'from-B\n' > "$M_CONCB/b-only" || fail "conc B write b-only"
 [ ! -e "$M_CONCB/a-only" ] || fail "conc: A file visible in B"
@@ -492,7 +492,7 @@ wait_pid "$CONC_PID" 20
 timeout 120 umount "$M_CONCB" || fail "conc B umount"
 wait_release
 assert_clean "conc after B release"
-timeout 120 mount -t rustfs "$BACK" "$M_CONCA" || fail "conc fresh mount"
+timeout 120 mount -t tmpdskfs "$BACK" "$M_CONCA" || fail "conc fresh mount"
 [ "$(cat "$M_CONCA/shared.bin")" = "shared-base" ] || fail "conc: base shared.bin changed"
 [ ! -e "$M_CONCA/a-only" ] && [ ! -e "$M_CONCA/b-only" ] || fail "conc: clone files leaked to fresh base"
 timeout 120 umount "$M_CONCA" || fail "conc fresh umount"
@@ -505,7 +505,7 @@ stamp "refs test 3a OK: B operations succeeded, A released cleanly, isolation he
 # ---------------- test 3b: open directory fd across lazy umount ----------------
 stamp "refs test 3b: open dir fd operations across lazy umount"
 load_module "$CKPT"
-timeout 120 mount -t rustfs "$BACK" "$M_DIRFD" || fail "dirfd test mount"
+timeout 120 mount -t tmpdskfs "$BACK" "$M_DIRFD" || fail "dirfd test mount"
 DF_READY=$WORK/dirfd.ready
 DF_GO=$WORK/dirfd.go
 DF_DONE=$WORK/dirfd.done
@@ -547,12 +547,12 @@ BG_PIDS+=("$DF_PID")
 wait_file "$DF_READY" 10
 timeout 30 umount -l "$M_DIRFD" || fail "dirfd test lazy umount"
 sleep 0.1
-read -r pending < "$LP/rustfs_release_pending" 2>/dev/null || pending=0
+read -r pending < "$LP/tmpdskfs_release_pending" 2>/dev/null || pending=0
 [ "${pending:-0}" = 0 ] || fail "dirfd test: pending=$pending while dirfd held"
 set_delay 1000
 : > "$DF_GO"
 wait_file "$DF_DONE" 10
-read -r pending < "$LP/rustfs_release_pending" 2>/dev/null || pending=0
+read -r pending < "$LP/tmpdskfs_release_pending" 2>/dev/null || pending=0
 [ "${pending:-0}" = 0 ] || fail "dirfd test: pending=$pending while dirfd operations ran"
 : > "$DF_CLOSE"
 wait_pid "$DF_PID" 10
@@ -560,7 +560,7 @@ wait_pending_one
 wait_release
 set_delay 0
 assert_clean "dirfd test after Release"
-timeout 120 mount -t rustfs "$BACK" "$M_DIRFD" || fail "dirfd fresh mount"
+timeout 120 mount -t tmpdskfs "$BACK" "$M_DIRFD" || fail "dirfd fresh mount"
 [ ! -e "$M_DIRFD/pkg/d0000/new-via-dir.bin" ] || fail "dirfd: private file leaked to base"
 [ ! -e "$M_DIRFD/pkg/d0000/before.bin" ] || fail "dirfd: before.bin leaked to base"
 [ -f "$M_DIRFD/pkg/d0000/f0000.bin" ] || fail "dirfd: base f0000.bin missing"
@@ -575,7 +575,7 @@ stamp "refs test 3b OK: dir_fd create/read/rename/unlink across lazy umount, bas
 stamp "refs test 4a: corrupt checkpoint (64-byte truncation), 20 failed clone mounts"
 load_module "$BAD64"
 for i in $(seq 1 20); do
-	if timeout 30 mount -t rustfs "$BACK" "$M_FAIL" 2>> "$EXPECTED_LOG"; then
+	if timeout 30 mount -t tmpdskfs "$BACK" "$M_FAIL" 2>> "$EXPECTED_LOG"; then
 		timeout 30 umount "$M_FAIL" 2>/dev/null || true
 		fail "corrupt checkpoint mount unexpectedly succeeded (attempt $i)"
 	fi
@@ -588,7 +588,7 @@ stamp "refs test 4a OK: 20/20 corrupt-checkpoint mounts failed and rolled back"
 stamp "refs test 4b: truncated checkpoint (<32 bytes), 5 failed clone mounts"
 load_module "$BAD16"
 for i in $(seq 1 5); do
-	if timeout 30 mount -t rustfs "$BACK" "$M_FAIL" 2>> "$EXPECTED_LOG"; then
+	if timeout 30 mount -t tmpdskfs "$BACK" "$M_FAIL" 2>> "$EXPECTED_LOG"; then
 		timeout 30 umount "$M_FAIL" 2>/dev/null || true
 		fail "truncated checkpoint mount unexpectedly succeeded (attempt $i)"
 	fi
@@ -601,14 +601,14 @@ stamp "refs test 4b OK: 5/5 truncated-checkpoint mounts failed and rolled back"
 stamp "refs test 4c: valid checkpoint loaded, 20 failed clones (missing backing), then valid clone"
 load_module "$CKPT"
 for i in $(seq 1 20); do
-	if timeout 30 mount -t rustfs "$WORK/missing-backing.img" "$M_FAIL" 2>> "$EXPECTED_LOG"; then
+	if timeout 30 mount -t tmpdskfs "$WORK/missing-backing.img" "$M_FAIL" 2>> "$EXPECTED_LOG"; then
 		timeout 30 umount "$M_FAIL" 2>/dev/null || true
 		fail "missing-backing clone mount unexpectedly succeeded (attempt $i)"
 	fi
 	assert_idle "missing-backing clone attempt $i"
 done
 assert_clean "after 20 failed clones with valid checkpoint"
-timeout 120 mount -t rustfs "$BACK" "$M_VALID" || fail "valid clone after failed mounts"
+timeout 120 mount -t tmpdskfs "$BACK" "$M_VALID" || fail "valid clone after failed mounts"
 [ "$(cat "$M_VALID/fd.bin")" = "fd-original" ] || fail "valid clone content after failed mounts"
 timeout 120 umount "$M_VALID" || fail "valid clone umount after failed mounts"
 wait_release
@@ -621,7 +621,7 @@ stamp "refs test 4d: invalid build tar, 5 failed mounts, then valid clone"
 rm -f "$BADBUILD_CKPT"
 load_module "$BADBUILD_CKPT"
 for i in $(seq 1 5); do
-	if timeout 60 mount -t rustfs -o build="$BADTAR" "$BACK" "$M_FAIL" 2>> "$EXPECTED_LOG"; then
+	if timeout 60 mount -t tmpdskfs -o build="$BADTAR" "$BACK" "$M_FAIL" 2>> "$EXPECTED_LOG"; then
 		timeout 30 umount "$M_FAIL" 2>/dev/null || true
 		fail "invalid build tar mount unexpectedly succeeded (attempt $i)"
 	fi
@@ -631,7 +631,7 @@ done
 unload_module
 check_dmesg
 load_module "$CKPT"
-timeout 120 mount -t rustfs "$BACK" "$M_VALID" || fail "valid clone after invalid build tar"
+timeout 120 mount -t tmpdskfs "$BACK" "$M_VALID" || fail "valid clone after invalid build tar"
 [ "$(cat "$M_VALID/fd.bin")" = "fd-original" ] || fail "valid clone content after invalid build tar"
 timeout 120 umount "$M_VALID" || fail "valid clone umount after invalid build tar"
 wait_release
@@ -644,23 +644,23 @@ stamp "refs test 4d OK: 5/5 invalid-build-tar mounts failed and rolled back"
 stamp "refs test 5: rmmod with pending retired workspace (delay=200ms)"
 load_module "$CKPT"
 set_delay 200
-timeout 120 mount -t rustfs "$BACK" "$M_SHUT" || fail "shutdown test mount"
+timeout 120 mount -t tmpdskfs "$BACK" "$M_SHUT" || fail "shutdown test mount"
 printf 'shutdown-pending\n' > "$M_SHUT/shut.txt" || fail "shutdown test write"
 timeout 120 umount "$M_SHUT" || fail "shutdown test umount"
-read -r pending < "$LP/rustfs_release_pending" 2>/dev/null || pending=0
+read -r pending < "$LP/tmpdskfs_release_pending" 2>/dev/null || pending=0
 [ "${pending:-0}" = 1 ] || fail "shutdown test: pending=$pending right after umount (expected 1)"
 [ "$(priv_files)" -ge 1 ] || fail "shutdown test: private backing removed before rmmod"
 t0=$(now)
-timeout 15 rmmod rustfs_probe || fail "rmmod with pending retired workspace hung/failed"
+timeout 15 rmmod tmpdskfs || fail "rmmod with pending retired workspace hung/failed"
 t1=$(now)
 rmmod_ms=$(( (t1 - t0) / 1000000 ))
-[ ! -d /sys/module/rustfs_probe ] || fail "module still loaded after rmmod"
+[ ! -d /sys/module/tmpdskfs ] || fail "module still loaded after rmmod"
 [ "$(priv_files)" = 0 ] || fail "shutdown test: private backing left after rmmod ($(priv_files) files)"
 check_dmesg
 stamp "refs test 5: rmmod drained retired workspace and unloaded in ${rmmod_ms}ms"
 
 load_module "$CKPT"
-timeout 120 mount -t rustfs "$BACK" "$M_SHUT" || fail "valid clone after shutdown/reload"
+timeout 120 mount -t tmpdskfs "$BACK" "$M_SHUT" || fail "valid clone after shutdown/reload"
 [ "$(cat "$M_SHUT/fd.bin")" = "fd-original" ] || fail "valid clone content after reload"
 timeout 120 umount "$M_SHUT" || fail "valid clone umount after reload"
 wait_release
@@ -678,13 +678,13 @@ mkdir -p "$ROFS" "$M_RO" || fail "mkdir rofs"
 truncate -s 16M "$ROFS/backing.img" || fail "truncate rofs backing"
 load_module "$CKPT"
 set_delay 0
-timeout 120 mount -t rustfs "$ROFS/backing.img" "$M_RO" || fail "release failure clone mount"
+timeout 120 mount -t tmpdskfs "$ROFS/backing.img" "$M_RO" || fail "release failure clone mount"
 printf 'release-failure\n' > "$M_RO/left-behind.txt" || fail "release failure write"
-read -r rel_before < "$LP/rustfs_release_total_ns" 2>/dev/null || rel_before=0
+read -r rel_before < "$LP/tmpdskfs_release_total_ns" 2>/dev/null || rel_before=0
 chattr +i "$ROFS" || fail "chattr +i rofs"
 timeout 120 umount "$M_RO" || { chattr -i "$ROFS" 2>/dev/null || true; fail "release failure umount (Clear)"; }
 wait_release
-read -r rel_after < "$LP/rustfs_release_total_ns" 2>/dev/null || rel_after=0
+read -r rel_after < "$LP/tmpdskfs_release_total_ns" 2>/dev/null || rel_after=0
 [ "${rel_after:-0}" != "${rel_before:-0}" ] || { chattr -i "$ROFS" 2>/dev/null || true; fail "release failure: Release did not run"; }
 assert_idle "release failure after Release"
 left=$(compgen -G "$ROFS/backing.img.priv.*" | wc -l | tr -d ' ')

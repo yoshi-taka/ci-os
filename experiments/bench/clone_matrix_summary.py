@@ -4,7 +4,7 @@
 Usage: clone_matrix_summary.py <summary.csv> [files] [pct] [pattern]
 
 Prints one markdown table per metric with methods as rows and workspace
-counts as columns, plus the RustFS ratio against each other method.
+counts as columns, plus the tmpdskfs ratio against each other method.
 """
 import csv
 import sys
@@ -87,21 +87,21 @@ def main():
                 v = value(data, (m, files, w, pct, pattern), metric)
                 cells.append(fmt(v, scale))
             print(f"| {m} | " + " | ".join(cells) + " |")
-        # Ratios: rustfs / method for this metric.
-        if "rustfs" in methods:
+        # Ratios: tmpdskfs / method for this metric.
+        if "tmpdskfs" in methods:
             print()
             for m in methods:
-                if m == "rustfs":
+                if m == "tmpdskfs":
                     continue
                 ratios = []
                 for w in works:
-                    a = value(data, ("rustfs", files, w, pct, pattern), metric)
+                    a = value(data, ("tmpdskfs", files, w, pct, pattern), metric)
                     b = value(data, (m, files, w, pct, pattern), metric)
                     if a is None or not b:
                         continue
                     ratios.append(f"w={w}: {a / b:.2f}x")
                 if ratios:
-                    print(f"- rustfs / {m}: " + ", ".join(ratios))
+                    print(f"- tmpdskfs / {m}: " + ", ".join(ratios))
         print()
     return 0
 

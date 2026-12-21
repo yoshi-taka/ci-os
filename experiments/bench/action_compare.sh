@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Real CI comparison of ext4 and RustFS on one runner.
+# Real CI comparison of ext4 and tmpdskfs on one runner.
 #
-# Every measured RustFS cycle mounts through the real action scripts
-# (.github/rustfs-action/main.js + post.js) with the automatic prebuilt-module
-# path (GITHUB_ACTION_REPOSITORY=yoshi-taka/ci-os, fresh RUNNER_TEMP per cycle).
+# Every measured tmpdskfs cycle mounts through the real action scripts
+# (.github/tmpdskfs-action/main.js + post.js) with the automatic prebuilt-module
+# path (GITHUB_ACTION_REPOSITORY=yoshi-taka/tmpdskfs, fresh RUNNER_TEMP per cycle).
 # A cycle is marked failed unless module-source=prebuilt and mounted=true.
 #
 # Workloads (same input for both filesystems, run inside the workspace):
@@ -16,16 +16,16 @@
 # Must run as root (memrun, insmod/mount, loop mounts).
 # Usage: bash action_compare.sh [outdir]
 # Env: REPS SEED WORKLOADS MEM_LIMIT N_FILES IMG_MB OSS_REPO OSS_COMMIT
-#      RUSTFS_KO GITHUB_TOKEN CELL_TIMEOUT WORK_TIMEOUT STEP_TIMEOUT
+#      TMPDSKFS_KO GITHUB_TOKEN CELL_TIMEOUT WORK_TIMEOUT STEP_TIMEOUT
 set -uo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 SELF="$HERE/$(basename "$0")"
-ACTION_MAIN="$ROOT/.github/rustfs-action/main.js"
-ACTION_POST="$ROOT/.github/rustfs-action/post.js"
+ACTION_MAIN="$ROOT/.github/tmpdskfs-action/main.js"
+ACTION_POST="$ROOT/.github/tmpdskfs-action/post.js"
 MEMRUN="$ROOT/experiments/kfs/memrun.sh"
-RUSTFS_KO=${RUSTFS_KO:-$ROOT/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko}
+TMPDSKFS_KO=${TMPDSKFS_KO:-$ROOT/experiments/rust-freestanding/vfs_probe/tmpdskfs.ko}
 
 now() { date +%s%N; }
 to_ms() { echo $(( ($2 - $1) / 1000000 )); }
@@ -173,7 +173,7 @@ if [ "${1:-}" = "--one" ]; then
 		T1=$(now)
 		setup_ms=$(to_ms "$T0" "$T1")
 		printf 'setup,%s,%s\n' "$setup_rc" "$setup_ms" >> "$STEPS"
-	elif [ "$fs" = rustfs ]; then
+	elif [ "$fs" = tmpdskfs ]; then
 		setup_rc=0
 		CKPT=""
 		if [ "$workload" = cache ]; then
@@ -185,7 +185,7 @@ if [ "${1:-}" = "--one" ]; then
 		: > "$GOUT"
 		E=(
 			"GITHUB_ACTION_PATH=$ROOT"
-			"GITHUB_ACTION_REPOSITORY=yoshi-taka/ci-os"
+			"GITHUB_ACTION_REPOSITORY=yoshi-taka/tmpdskfs"
 			"RUNNER_TEMP=$RTEMP"
 			"GITHUB_OUTPUT=$GOUT"
 			"INPUT_MOUNT-POINT=$WS"
@@ -211,7 +211,7 @@ if [ "${1:-}" = "--one" ]; then
 			module_source=$(output_get "$GOUT" module-source)
 			action_timings=$(output_get "$GOUT" timings)
 			if [ "$workload" = cache ]; then
-				# RustFS restores the tree during mount; report that component
+				# tmpdskfs restores the tree during mount; report that component
 				# alongside ext4's tar extract.
 				restore_ms=$(printf '%s' "$action_timings" | tr ';' '\n' |
 					awk -F= '$1 == "mount_ms" { printf "%.0f\n", $2; exit }')
@@ -221,7 +221,7 @@ if [ "${1:-}" = "--one" ]; then
 		if [ "$setup_rc" -eq 0 ]; then
 			if [ "$mounted_out" != "true" ] || [ "$fallback_out" = "true" ] ||
 				[ "$module_source" != "prebuilt" ]; then
-				echo "rustfs action did not mount via prebuilt: rc=$setup_rc mounted=$mounted_out fallback=$fallback_out module-source=$module_source" >&2
+				echo "tmpdskfs action did not mount via prebuilt: rc=$setup_rc mounted=$mounted_out fallback=$fallback_out module-source=$module_source" >&2
 				setup_rc=1
 			fi
 		fi
@@ -318,10 +318,10 @@ if [ "${1:-}" = "--one" ]; then
 		fi
 		rm -f "$IMG" || cleanup_rc=1
 		printf 'cleanup,%s,%s\n' "$cleanup_rc" "$(to_ms "$C0" "$(now)")" >> "$STEPS"
-	elif [ "$fs" = rustfs ]; then
+	elif [ "$fs" = tmpdskfs ]; then
 		CENV=(
 			"GITHUB_ACTION_PATH=$ROOT"
-			"GITHUB_ACTION_REPOSITORY=yoshi-taka/ci-os"
+			"GITHUB_ACTION_REPOSITORY=yoshi-taka/tmpdskfs"
 			"RUNNER_TEMP=$RTEMP"
 		)
 		timeout 180 env "${CENV[@]}" node "$ACTION_POST" > "$RD/action-post.log" 2>&1
@@ -331,9 +331,9 @@ if [ "${1:-}" = "--one" ]; then
 			timeout 30 umount "$WS" > /dev/null 2>&1 ||
 				timeout 30 umount -l "$WS" > /dev/null 2>&1 || true
 		fi
-		if grep -q '^rustfs_probe ' /proc/modules 2> /dev/null; then
+		if grep -q '^tmpdskfs ' /proc/modules 2> /dev/null; then
 			cleanup_rc=1
-			timeout 30 rmmod rustfs_probe > /dev/null 2>&1 || true
+			timeout 30 rmmod tmpdskfs > /dev/null 2>&1 || true
 		fi
 		rm -f "$CDIR/backing.img" "$CDIR"/backing.img.priv.* > /dev/null 2>&1 ||
 			cleanup_rc=1
@@ -419,9 +419,9 @@ case "$OSS_REF" in
 /*) ;;
 *) OSS_REF="$WORK_ROOT/$OSS_REF" ;;
 esac
-case "$RUSTFS_KO" in
+case "$TMPDSKFS_KO" in
 /*) ;;
-*) RUSTFS_KO="$ROOT/$RUSTFS_KO" ;;
+*) TMPDSKFS_KO="$ROOT/$TMPDSKFS_KO" ;;
 esac
 CARGO_HOME_WARM="$PREP/cargo-home"
 PREP_LOG="$OUT/prep.log"
@@ -483,7 +483,7 @@ JSON
 
 prepare_cache() {
 	has_workload cache || return 0
-	[ -f "$RUSTFS_KO" ] || { echo "missing local module $RUSTFS_KO (build it first)" >&2; return 1; }
+	[ -f "$TMPDSKFS_KO" ] || { echo "missing local module $TMPDSKFS_KO (build it first)" >&2; return 1; }
 	local prep_mnt="$PREP/cache-mnt"
 	local back="$PREP/cache-build.backing"
 
@@ -516,19 +516,19 @@ PY
 		umount "$prep_mnt" || return 1
 	fi
 	truncate -s "${IMG_MB}M" "$back" || return 1
-	rmmod rustfs_probe 2> /dev/null || true
-	insmod "$RUSTFS_KO" rustfs_checkpoint="$CACHE_CKPT" || return 1
-	if ! mount -t rustfs -o build="$CACHE_TAR" "$back" "$prep_mnt"; then
-		rmmod rustfs_probe 2> /dev/null || true
+	rmmod tmpdskfs 2> /dev/null || true
+	insmod "$TMPDSKFS_KO" tmpdskfs_checkpoint="$CACHE_CKPT" || return 1
+	if ! mount -t tmpdskfs -o build="$CACHE_TAR" "$back" "$prep_mnt"; then
+		rmmod tmpdskfs 2> /dev/null || true
 		return 1
 	fi
 	sync
 	if ! umount "$prep_mnt"; then
 		umount -l "$prep_mnt" 2> /dev/null || true
-		rmmod rustfs_probe 2> /dev/null || true
+		rmmod tmpdskfs 2> /dev/null || true
 		return 1
 	fi
-	rmmod rustfs_probe || return 1
+	rmmod tmpdskfs || return 1
 	[ -s "$CACHE_CKPT" ] || { echo "checkpoint was not written" >&2; return 1; }
 	rm -f "$back"
 	echo "cache tar=$(stat -c %s "$CACHE_TAR") bytes checkpoint=$(stat -c %s "$CACHE_CKPT") bytes files=$N_FILES"
@@ -584,10 +584,10 @@ run_prep() {
 
 cleanup_stray() { # <cycle-dir>
 	local cdir=$1 f mp
-	if [ -f "$cdir/runner-temp/rustfs-action-state.json" ] && [ -f "$ACTION_POST" ]; then
+	if [ -f "$cdir/runner-temp/tmpdskfs-action-state.json" ] && [ -f "$ACTION_POST" ]; then
 		timeout 180 env \
 			"GITHUB_ACTION_PATH=$ROOT" \
-			"GITHUB_ACTION_REPOSITORY=yoshi-taka/ci-os" \
+			"GITHUB_ACTION_REPOSITORY=yoshi-taka/tmpdskfs" \
 			"RUNNER_TEMP=$cdir/runner-temp" \
 			node "$ACTION_POST" > /dev/null 2>&1 || true
 	fi
@@ -603,9 +603,9 @@ cleanup_stray() { # <cycle-dir>
 				umount "$mp" 2> /dev/null || umount -l "$mp" 2> /dev/null || true
 			done
 	fi
-	if grep -q '^rustfs_probe ' /proc/modules 2> /dev/null; then
-		if ! grep -q ' rustfs ' /proc/mounts 2> /dev/null; then
-			rmmod rustfs_probe 2> /dev/null || true
+	if grep -q '^tmpdskfs ' /proc/modules 2> /dev/null; then
+		if ! grep -q ' tmpdskfs ' /proc/mounts 2> /dev/null; then
+			rmmod tmpdskfs 2> /dev/null || true
 		fi
 	fi
 	rm -rf "$cdir"
@@ -633,7 +633,7 @@ export OSS_COMMIT OSS_REF CARGO_HOME_WARM CACHE_TAR CACHE_CKPT PKG_JSON PNPM_LOC
 	echo "oss_repo=$OSS_REPO oss_commit=$OSS_COMMIT"
 	echo "cache_tar=$CACHE_TAR bytes=$(stat -c %s "$CACHE_TAR" 2> /dev/null || echo '')"
 	echo "cache_ckpt=$CACHE_CKPT bytes=$(stat -c %s "$CACHE_CKPT" 2> /dev/null || echo '')"
-	echo "rustfs_ko=$RUSTFS_KO sha256=$(sha256sum "$RUSTFS_KO" 2> /dev/null | cut -d' ' -f1)"
+	echo "tmpdskfs_ko=$TMPDSKFS_KO sha256=$(sha256sum "$TMPDSKFS_KO" 2> /dev/null | cut -d' ' -f1)"
 } > "$OUT/meta.txt" 2>&1
 
 # One randomized order across every (rep, workload, filesystem) cell.
@@ -642,7 +642,7 @@ import random, sys
 seed, reps = int(sys.argv[1]), int(sys.argv[2])
 workloads = sys.argv[3].split()
 runs = [(rep, w, fs) for rep in range(1, reps + 1)
-        for w in workloads for fs in ("ext4", "rustfs")]
+        for w in workloads for fs in ("ext4", "tmpdskfs")]
 random.Random(seed).shuffle(runs)
 for i, (rep, w, fs) in enumerate(runs, 1):
     print(i, rep, w, fs)

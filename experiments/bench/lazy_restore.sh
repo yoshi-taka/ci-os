@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Compare a full payload restore with a lazy, range-fetched backing.
 #
-# The RustFS checkpoint (metadata) is restored in both modes. In lazy mode the
+# The tmpdskfs checkpoint (metadata) is restored in both modes. In lazy mode the
 # backing file is served by lazyfs over HTTP Range from a local range server;
 # only the chunks a workload touches are transferred. The workload verifies
 # every byte it reads against the original source tree, so missing data can
 # never pass as zeros.
 #
 # Must run as root. Usage: lazy_restore.sh <full|lazy> [outdir]
-# Env: N_FILES, PREFETCH, LAZYFS (binary), RUSTFS_KO, PORT
+# Env: N_FILES, PREFETCH, LAZYFS (binary), TMPDSKFS_KO, PORT
 set -uo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -19,7 +19,7 @@ OUT=${2:-$WORK/out-$MODE}
 N=${N_FILES:-10000}
 PREFETCH=${PREFETCH:-0}
 LAZYFS=${LAZYFS:-$ROOT/experiments/rust-fs/target/release/lazyfs}
-RUSTFS_KO=${RUSTFS_KO:-$ROOT/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko}
+TMPDSKFS_KO=${TMPDSKFS_KO:-$ROOT/experiments/rust-freestanding/vfs_probe/tmpdskfs.ko}
 PORT=${PORT:-18080}
 SRC_DIR=${SRC_DIR:-}
 WORKLOAD=${WORKLOAD:-read}
@@ -70,11 +70,11 @@ PY
 prepare_ckpt() {
 	[ -s "$CKPT" ] && return
 	truncate -s 8G "$BACK"
-	insmod "$RUSTFS_KO" rustfs_checkpoint="$CKPT" || exit 1
+	insmod "$TMPDSKFS_KO" tmpdskfs_checkpoint="$CKPT" || exit 1
 	tar -cf "$WORK/src.tar" -C "$SRC" . || exit 1
-	mount -t rustfs -o build="$WORK/src.tar" "$BACK" "$MNT" || exit 1
+	mount -t tmpdskfs -o build="$WORK/src.tar" "$BACK" "$MNT" || exit 1
 	umount "$MNT" || exit 1
-	rmmod rustfs_probe || exit 1
+	rmmod tmpdskfs || exit 1
 }
 
 prepare_payload() {
@@ -148,12 +148,12 @@ case $MODE in
 full)
 	cp --sparse=always "$PAY" "$WORK/full.img"
 	SOURCE=$WORK/full.img
-	insmod "$RUSTFS_KO" rustfs_checkpoint="$CKPT" || exit 1
-	mount -t rustfs "$SOURCE" "$MNT" || exit 1
+	insmod "$TMPDSKFS_KO" tmpdskfs_checkpoint="$CKPT" || exit 1
+	mount -t tmpdskfs "$SOURCE" "$MNT" || exit 1
 	workload
 	rc=$?
 	umount "$MNT" || exit 1
-	rmmod rustfs_probe || exit 1
+	rmmod tmpdskfs || exit 1
 	;;
 lazy)
 	command -v "$LAZYFS" > /dev/null || { echo "lazyfs binary missing" >&2; exit 2; }
@@ -179,13 +179,13 @@ lazy)
 		sleep 0.1
 	done
 	[ -e "$LAZY/backing" ] || { echo "lazyfs did not mount" >&2; exit 1; }
-	insmod "$RUSTFS_KO" rustfs_checkpoint="$CKPT" || exit 1
+	insmod "$TMPDSKFS_KO" tmpdskfs_checkpoint="$CKPT" || exit 1
 	mkdir -p "$WORK/priv"
-	mount -t rustfs -o priv_dir="$WORK/priv" "$LAZY/backing" "$MNT" || exit 1
+	mount -t tmpdskfs -o priv_dir="$WORK/priv" "$LAZY/backing" "$MNT" || exit 1
 	workload
 	rc=$?
 	umount "$MNT" || exit 1
-	rmmod rustfs_probe || exit 1
+	rmmod tmpdskfs || exit 1
 	fusermount3 -u "$LAZY" 2> /dev/null || umount "$LAZY" 2> /dev/null || kill "$LPID" 2> /dev/null
 	if [ -n "$SRV" ]; then
 		kill "$SRV" 2> /dev/null

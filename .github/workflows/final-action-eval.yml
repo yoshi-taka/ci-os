@@ -1,8 +1,8 @@
 name: final-action-eval
 
 # Final public-Action CI comparison: default GitHub Actions ext4 workspace vs
-# a normal CI job mounting the RustFS workspace through `uses:`. No checkpoint,
-# clone or Lazy Restore is used. The standard job does not reference the RustFS
+# a normal CI job mounting the tmpdskfs workspace through `uses:`. No checkpoint,
+# clone or Lazy Restore is used. The standard job does not reference the tmpdskfs
 # action, so its acquisition is not charged to the standard condition. Each
 # matrix cell is one fresh GitHub-hosted runner; 5 repetitions per condition.
 on:
@@ -84,8 +84,8 @@ jobs:
           retention-days: 30
           if-no-files-found: warn
 
-  rustfs:
-    name: final-action-${{ matrix.arch }}-rustfs-r${{ matrix.rep }}
+  tmpdskfs:
+    name: final-action-${{ matrix.arch }}-tmpdskfs-r${{ matrix.rep }}
     strategy:
       fail-fast: false
       matrix:
@@ -103,9 +103,9 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
-      - name: mount RustFS workspace (public Action)
+      - name: mount tmpdskfs workspace (public Action)
         id: rfs
-        uses: yoshi-taka/ci-os@instant-clone-kernel
+        uses: yoshi-taka/tmpdskfs@instant-clone-kernel
         with:
           mount-point: ${{ github.workspace }}
           fallback: false
@@ -138,7 +138,7 @@ jobs:
       - name: snapshot after checkout
         run: |
           mkdir -p "$RUNNER_TEMP/final-action-eval"
-          bash "$GITHUB_WORKSPACE/experiments/bench/action_eval_snapshot.sh" after-checkout "$RUNNER_TEMP/final-action-eval" rustfs
+          bash "$GITHUB_WORKSPACE/experiments/bench/action_eval_snapshot.sh" after-checkout "$RUNNER_TEMP/final-action-eval" tmpdskfs
 
       - name: dependency install
         run: |
@@ -162,14 +162,14 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/final-action-eval"
           { uname -a; nproc; node --version; npm --version; } > "$RUNNER_TEMP/final-action-eval/env.txt"
-          bash "$GITHUB_WORKSPACE/experiments/bench/action_eval_snapshot.sh" after-test "$RUNNER_TEMP/final-action-eval" rustfs
+          bash "$GITHUB_WORKSPACE/experiments/bench/action_eval_snapshot.sh" after-test "$RUNNER_TEMP/final-action-eval" tmpdskfs
           date +%s%N > "$RUNNER_TEMP/final-action-eval/job_end_ns"
 
       - name: upload
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: final-action-${{ matrix.arch }}-rustfs-r${{ matrix.rep }}
+          name: final-action-${{ matrix.arch }}-tmpdskfs-r${{ matrix.rep }}
           path: ${{ runner.temp }}/final-action-eval/
           retention-days: 30
           if-no-files-found: warn

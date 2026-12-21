@@ -54,36 +54,36 @@ jobs:
           sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
           sudo env "PATH=$PATH" npm install -g pnpm
           make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
-          cp experiments/rust-freestanding/vfs_probe/rustfs_probe.ko "$RUNNER_TEMP/rustfs_direct.ko"
-          BASE="$RUNNER_TEMP/rustfs-base"
+          cp experiments/rust-freestanding/vfs_probe/tmpdskfs.ko "$RUNNER_TEMP/tmpdskfs_direct.ko"
+          BASE="$RUNNER_TEMP/tmpdskfs-base"
           git worktree add --detach "$BASE" 86a0bc8
           make -j"$(nproc)" -C "$BASE/experiments/rust-freestanding/vfs_probe"
-          cp "$BASE/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" "$RUNNER_TEMP/rustfs_base.ko"
+          cp "$BASE/experiments/rust-freestanding/vfs_probe/tmpdskfs.ko" "$RUNNER_TEMP/tmpdskfs_base.ko"
           cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
       - name: micro ops A/B
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            RUSTFS_KO="$RUNNER_TEMP/rustfs_direct.ko" \
-            RUSTFS_KO_OLD="$RUNNER_TEMP/rustfs_base.ko" \
-            FS_LIST="rustfs_old rustfs ext4 tmpfs" \
+            TMPDSKFS_KO="$RUNNER_TEMP/tmpdskfs_direct.ko" \
+            TMPDSKFS_KO_OLD="$RUNNER_TEMP/tmpdskfs_base.ko" \
+            FS_LIST="tmpdskfs_old tmpdskfs ext4 tmpfs" \
             SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '2' }}" \
             bash experiments/bench/fs_body_eval.sh micro extent-direct-${{ matrix.arch }}
           sudo chown -R "$(id -u):$(id -g)" "extent-direct-${{ matrix.arch }}" || true
       - name: disk A/B
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            RUSTFS_KO="$RUNNER_TEMP/rustfs_direct.ko" \
-            RUSTFS_KO_OLD="$RUNNER_TEMP/rustfs_base.ko" \
-            FS_LIST="rustfs_old rustfs ext4 tmpfs" \
+            TMPDSKFS_KO="$RUNNER_TEMP/tmpdskfs_direct.ko" \
+            TMPDSKFS_KO_OLD="$RUNNER_TEMP/tmpdskfs_base.ko" \
+            FS_LIST="tmpdskfs_old tmpdskfs ext4 tmpfs" \
             SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '2' }}" \
             bash experiments/bench/fs_body_eval.sh disk extent-direct-${{ matrix.arch }}
           sudo chown -R "$(id -u):$(id -g)" "extent-direct-${{ matrix.arch }}" || true
       - name: real workloads A/B
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            RUSTFS_KO="$RUNNER_TEMP/rustfs_direct.ko" \
-            RUSTFS_KO_OLD="$RUNNER_TEMP/rustfs_base.ko" \
-            FS_LIST="rustfs_old rustfs ext4 tmpfs" \
+            TMPDSKFS_KO="$RUNNER_TEMP/tmpdskfs_direct.ko" \
+            TMPDSKFS_KO_OLD="$RUNNER_TEMP/tmpdskfs_base.ko" \
+            FS_LIST="tmpdskfs_old tmpdskfs ext4 tmpfs" \
             WORKLOADS="${{ inputs.workloads || 'npm pnpm cargo' }}" \
             WORKLOAD_REPS="${{ inputs.workload_reps || '2' }}" \
             SEED="${{ inputs.seed || '1' }}" \

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # One matrix cell, run inside memrun: mount -> ripgrep CI -> export -> destroy.
 # Usage: matrix_run_one.sh <fs> <label> <rundir> <mnt> <img> <ext4_img> <img_mb>
-# Env: OSS_REF, OSS_COMMIT, KFS_KO, RUSTFS_KO, RUSTFS_PARAMS, WORK_TIMEOUT
+# Env: OSS_REF, OSS_COMMIT, KFS_KO, TMPDSKFS_KO, TMPDSKFS_PARAMS, WORK_TIMEOUT
 set -uo pipefail
 
 fs=$1
@@ -14,8 +14,8 @@ IMG_MB=$7
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 KFS_KO=${KFS_KO:-$ROOT/experiments/kfs/kfs.ko}
-RUSTFS_KO=${RUSTFS_KO:-$ROOT/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko}
-RUSTFS_PARAMS=${RUSTFS_PARAMS:-rustfs_mem_blocks=0}
+TMPDSKFS_KO=${TMPDSKFS_KO:-$ROOT/experiments/rust-freestanding/vfs_probe/tmpdskfs.ko}
+TMPDSKFS_PARAMS=${TMPDSKFS_PARAMS:-tmpdskfs_mem_blocks=0}
 WORK_TIMEOUT=${WORK_TIMEOUT:-300}
 
 now() { date +%s%N; }
@@ -42,11 +42,11 @@ kfs)
 	truncate -s "${IMG_MB}M" "$IMG"
 	timeout 120 mount -t kfs "$IMG" "$MNT" || { timeout 60 rmmod kfs; exit 1; }
 	;;
-rustfs)
-	timeout 120 insmod "$RUSTFS_KO" $RUSTFS_PARAMS || exit 1
+tmpdskfs)
+	timeout 120 insmod "$TMPDSKFS_KO" $TMPDSKFS_PARAMS || exit 1
 	rm -f "$IMG"
 	truncate -s "${IMG_MB}M" "$IMG"
-	timeout 120 mount -t rustfs "$IMG" "$MNT" || { timeout 60 rmmod rustfs_probe; exit 1; }
+	timeout 120 mount -t tmpdskfs "$IMG" "$MNT" || { timeout 60 rmmod tmpdskfs; exit 1; }
 	;;
 *)
 	echo "unknown fs: $fs" >&2
@@ -73,7 +73,7 @@ export_ms=$(ms "$start" "$(now)")
 start=$(now)
 case $fs in
 kfs) timeout 120 rmmod kfs ;;
-rustfs) timeout 120 rmmod rustfs_probe ;;
+tmpdskfs) timeout 120 rmmod tmpdskfs ;;
 ext4) rm -f "$EXT4_IMG" ;;
 tmpfs) : ;;
 esac

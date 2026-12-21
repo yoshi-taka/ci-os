@@ -3,7 +3,7 @@
 //! Fixed capacity, no allocator, no dependency on Rust for Linux, and no
 //! panic paths or compiler libcalls: every array access is unchecked and the
 //! shifting loops are volatile, so the object has no undefined symbols.
-//! The map algorithm mirrors `kfs_engine::extent::ExtentMap`; this file
+//! The map algorithm mirrors `tmpdskfs_engine::extent::ExtentMap`; this file
 //! exists to compare C and Rust codegen on the same workload in the same
 //! kernel.
 //!

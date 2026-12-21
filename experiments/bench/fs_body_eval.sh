@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# FS-body evaluation for ext4, tmpfs and RustFS (normal writer mount, no
+# FS-body evaluation for ext4, tmpfs and tmpdskfs (normal writer mount, no
 # checkpoint / clone). Suites: micro, read, perf, scale, memory, disk, workloads.
 # Must run as root.
 # Usage: bash fs_body_eval.sh <suite> [outdir]
@@ -10,8 +10,8 @@ ROOT=$(cd "$HERE/../.." && pwd)
 SELF="$HERE/$(basename "$0")"
 SUITE=${1:-}
 OUT_ARG=${2:-}
-KO=${RUSTFS_KO:-$ROOT/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko}
-KO_OLD=${RUSTFS_KO_OLD:-}
+KO=${TMPDSKFS_KO:-$ROOT/experiments/rust-freestanding/vfs_probe/tmpdskfs.ko}
+KO_OLD=${TMPDSKFS_KO_OLD:-}
 export KO_OLD
 BENCH=${BENCH:-$HERE/fs_body_bench}
 PAR=${PAR:-$HERE/fs_body_par}
@@ -22,14 +22,14 @@ IMG_MB=${IMG_MB:-8192}
 TMPFS_SIZE=${TMPFS_SIZE:-10G}
 SEED=${SEED:-1}
 REPS=${REPS:-3}
-FS_LIST=${FS_LIST:-"ext4 tmpfs rustfs"}
+FS_LIST=${FS_LIST:-"ext4 tmpfs tmpdskfs"}
 WORK=${WORK:-/tmp/fs-body-work-$$}
 MNT="$WORK/mnt"
 CUR_IMG=""
 CUR_FS=""
 CUR_LOOP=""
-RUSTFS_MOUNT_OPTS=""
-RUSTFS_MOUNT_SOURCE=""
+TMPDSKFS_MOUNT_OPTS=""
+TMPDSKFS_MOUNT_SOURCE=""
 PERF_EVENTS=""
 
 now_ns() { date +%s%N; }
@@ -37,9 +37,9 @@ to_ms() { echo $(( ($2 - $1) / 1000000 )); }
 
 log() { echo "[$(date -u +%H:%M:%S)] $*"; }
 
-is_rustfs_fs() {
+is_tmpdskfs_fs() {
 	case "$1" in
-	rustfs|rustfs_old|single) return 0 ;;
+	tmpdskfs|tmpdskfs_old|single) return 0 ;;
 	*) return 1 ;;
 	esac
 }
@@ -50,8 +50,8 @@ cleanup_fs() {
 	if mountpoint -q "$MNT" 2>/dev/null; then
 		timeout 120 umount "$MNT" 2>/dev/null || timeout 20 umount -l "$MNT" 2>/dev/null || true
 	fi
-	if [ -d /sys/module/rustfs_probe ]; then
-		timeout 60 rmmod rustfs_probe 2>/dev/null || true
+	if [ -d /sys/module/tmpdskfs ]; then
+		timeout 60 rmmod tmpdskfs 2>/dev/null || true
 	fi
 	if [ -n "$CUR_LOOP" ]; then
 		losetup -d "$CUR_LOOP" 2>/dev/null || true
@@ -85,25 +85,25 @@ mount_fs() { # fs label [ext4_min_inodes]
 	tmpfs)
 		timeout 120 mount -t tmpfs -o size="$TMPFS_SIZE" tmpfs "$MNT" || return 1
 		;;
-	rustfs|rustfs_old)
-		# Normal writer mount:, no rustfs_checkpoint=.
+	tmpdskfs|tmpdskfs_old)
+		# Normal writer mount:, no tmpdskfs_checkpoint=.
 		local mod="$KO"
-		[ "$fs" = rustfs_old ] && mod="$KO_OLD"
+		[ "$fs" = tmpdskfs_old ] && mod="$KO_OLD"
 		[ -n "$mod" ] || return 1
-		if grep -aq 'rustfs_mem_blocks' "$mod"; then
-			timeout 60 insmod "$mod" rustfs_mem_blocks=0 || return 1
+		if grep -aq 'tmpdskfs_mem_blocks' "$mod"; then
+			timeout 60 insmod "$mod" tmpdskfs_mem_blocks=0 || return 1
 		else
 			timeout 60 insmod "$mod" || return 1
 		fi
-		CUR_IMG="$WORK/rustfs-$label.img"
-		if [ -z "${RUSTFS_MOUNT_SOURCE:-}" ]; then
+		CUR_IMG="$WORK/tmpdskfs-$label.img"
+		if [ -z "${TMPDSKFS_MOUNT_SOURCE:-}" ]; then
 			truncate -s "${IMG_MB}M" "$CUR_IMG" || return 1
 		fi
-		local src=${RUSTFS_MOUNT_SOURCE:-$CUR_IMG}
-		if [ -n "${RUSTFS_MOUNT_OPTS:-}" ]; then
-			timeout 120 mount -t rustfs -o "$RUSTFS_MOUNT_OPTS" "$src" "$MNT" || return 1
+		local src=${TMPDSKFS_MOUNT_SOURCE:-$CUR_IMG}
+		if [ -n "${TMPDSKFS_MOUNT_OPTS:-}" ]; then
+			timeout 120 mount -t tmpdskfs -o "$TMPDSKFS_MOUNT_OPTS" "$src" "$MNT" || return 1
 		else
-			timeout 120 mount -t rustfs "$src" "$MNT" || return 1
+			timeout 120 mount -t tmpdskfs "$src" "$MNT" || return 1
 		fi
 		;;
 	*)
@@ -381,33 +381,33 @@ suite_counters() {
 	printf 'op,fs,rep,locks,extents,backing_calls,copy_events,copy_bytes,bounce_bytes,temp_alloc_bytes,chunk_allocs,chunk_frees,elapsed_ns\n' > "$OUT/counters/path-ops.csv"
 	local rep
 	for rep in $(seq 1 "$REPS"); do
-		log "counters rustfs r$rep"
-		if ! mount_fs rustfs "counters-r$rep"; then
+		log "counters tmpdskfs r$rep"
+		if ! mount_fs tmpdskfs "counters-r$rep"; then
 			echo "mount failed counters r$rep" >> "$OUT/errors.log"
 			continue
 		fi
-		local LP=/sys/module/rustfs_probe/parameters
-		echo 1 > "$LP/rustfs_stats_enable"
+		local LP=/sys/module/tmpdskfs/parameters
+		echo 1 > "$LP/tmpdskfs_stats_enable"
 		python3 "$HERE/path_probe.py" "$MNT" "$rep" >> "$OUT/counters/path-ops.csv" || \
 			echo "path probe failed r$rep" >> "$OUT/errors.log"
 		# Create one 1 MiB file, then reset counters and time read / write.
 		timeout 120 "$BENCH" -d "$MNT/c" -n 1 -t 1 -s 1048576 --dirs 1 --ops create > /dev/null 2>&1
-		echo 1 > "$LP/rustfs_data_stats_reset"
+		echo 1 > "$LP/tmpdskfs_data_stats_reset"
 		timeout 120 "$BENCH" -d "$MNT/c" -n 1 -t 1 -s 1048576 --dirs 1 --ops read \
 			> "$OUT/counters/read-r$rep.csv" 2>&1
 		local rs
-		rs=$(cat "$LP/rustfs_data_stats")
-		append_stats_row "$OUT/counters/results.csv" read rustfs "$rep" "$rs"
-		echo 1 > "$LP/rustfs_data_stats_reset"
+		rs=$(cat "$LP/tmpdskfs_data_stats")
+		append_stats_row "$OUT/counters/results.csv" read tmpdskfs "$rep" "$rs"
+		echo 1 > "$LP/tmpdskfs_data_stats_reset"
 		timeout 120 "$BENCH" -d "$MNT/c" -n 1 -t 1 -s 1048576 --dirs 1 --ops write \
 			> "$OUT/counters/write-r$rep.csv" 2>&1
-		rs=$(cat "$LP/rustfs_data_stats")
-		append_stats_row "$OUT/counters/results.csv" write rustfs "$rep" "$rs"
-		echo 1 > "$LP/rustfs_data_stats_reset"
+		rs=$(cat "$LP/tmpdskfs_data_stats")
+		append_stats_row "$OUT/counters/results.csv" write tmpdskfs "$rep" "$rs"
+		echo 1 > "$LP/tmpdskfs_data_stats_reset"
 		timeout 120 "$BENCH" -d "$MNT/c-create" -n 1 -t 1 -s 1048576 --dirs 1 --ops create \
 			> "$OUT/counters/create-r$rep.csv" 2>&1
-		rs=$(cat "$LP/rustfs_data_stats")
-		append_stats_row "$OUT/counters/results.csv" create rustfs "$rep" "$rs"
+		rs=$(cat "$LP/tmpdskfs_data_stats")
+		append_stats_row "$OUT/counters/results.csv" create tmpdskfs "$rep" "$rs"
 		cleanup_fs
 	done
 }
@@ -505,7 +505,7 @@ random.Random(seed).shuffle(lines)
 print("\n".join(lines))
 PY
 	printf 'fs,limit,rep,label,rc,exit,elapsed_s,user_s,sys_s,maxrss_kb,peak_kb,oom_kill\n' > "$OUT/memory/runs.csv"
-	local rustfs_stuck=0
+	local tmpdskfs_stuck=0
 	while IFS='|' read -r rep lim fs; do
 		[ -n "${fs:-}" ] || continue
 		label="mem-${fs}-${lim}-r${rep}"
@@ -517,17 +517,17 @@ PY
 		# A timed-out cell can leave a task stuck in the module and prevent
 		# rmmod. Do not let that poison the remaining cells with insmod EEXIST:
 		# skip only that filesystem's cells and keep ext4/tmpfs running.
-		if [ "$fs" = rustfs ] || [ "$fs" = rustfs_old ]; then
-			if [ "$rustfs_stuck" = 1 ]; then
+		if [ "$fs" = tmpdskfs ] || [ "$fs" = tmpdskfs_old ]; then
+			if [ "$tmpdskfs_stuck" = 1 ]; then
 				echo "memory cell skipped module-stuck $fs limit=$lim r$rep" >> "$OUT/errors.log"
 				echo "$fs,$lim,$rep,$label,125,125,,,,,,," >> "$OUT/memory/runs.csv"
 				continue
 			fi
-			if [ -d /sys/module/rustfs_probe ]; then
+			if [ -d /sys/module/tmpdskfs ]; then
 				cleanup_fs
-				if [ -d /sys/module/rustfs_probe ]; then
-					rustfs_stuck=1
-					echo "$(date -u +%FT%TZ) module-stuck after previous timeout; skipping rustfs cells" >> "$OUT/memory/timeouts.log"
+				if [ -d /sys/module/tmpdskfs ]; then
+					tmpdskfs_stuck=1
+					echo "$(date -u +%FT%TZ) module-stuck after previous timeout; skipping tmpdskfs cells" >> "$OUT/memory/timeouts.log"
 					echo "memory cell skipped module-stuck $fs limit=$lim r$rep" >> "$OUT/errors.log"
 					echo "$fs,$lim,$rep,$label,125,125,,,,,,," >> "$OUT/memory/runs.csv"
 					continue
@@ -562,7 +562,7 @@ PY
 		(
 			MNT="$cell_mnt"
 			case "$fs" in
-			rustfs|rustfs_old) CUR_IMG="$WORK/rustfs-memory-$label.img" ;;
+			tmpdskfs|tmpdskfs_old) CUR_IMG="$WORK/tmpdskfs-memory-$label.img" ;;
 			ext4) CUR_IMG="$WORK/ext4-memory-$label.img" ;;
 			*) CUR_IMG="" ;;
 			esac
@@ -869,7 +869,7 @@ PY
 		return 2
 		;;
 	esac
-	if is_rustfs_fs "$fs"; then
+	if is_tmpdskfs_fs "$fs"; then
 		python3 - "$ws" "$fs" "$wk" "$rep" "$rd/names.csv" <<'PY' || true
 import collections, os, sys
 root, fs, wk, rep, out = sys.argv[1:]
@@ -887,9 +887,9 @@ PY
 
 mount_named_fs() { # cfg label
 	local cfg=$1 label=$2
-	RUSTFS_MOUNT_OPTS=""
+	TMPDSKFS_MOUNT_OPTS=""
 	case "$cfg" in
-	single|rustfs|rustfs_old) mount_fs "$cfg" "$label" ;;
+	single|tmpdskfs|tmpdskfs_old) mount_fs "$cfg" "$label" ;;
 	ext4|tmpfs) mount_fs "$cfg" "$label" ;;
 	*) return 1 ;;
 	esac
@@ -921,7 +921,7 @@ PY
 	printf 'fs,workload,rep,len,count\n' > "$OUT/workloads/names.csv"
 	printf 'workload,rep,files,e0,e1,e2,e3,e4,e5,e6,e7,e8,e9,e10,e11,e12,e13,e14,e15\n' > "$OUT/workloads/file-hist.csv"
 	printf 'workload,rep,read_folios,read_bytes,wp_folios,wp_bytes\n' > "$OUT/workloads/mmap-stats.csv"
-	local LP=/sys/module/rustfs_probe/parameters
+	local LP=/sys/module/tmpdskfs/parameters
 	while IFS='|' read -r rep wk fs; do
 		[ -n "${fs:-}" ] || continue
 		local label="wl-${wk}-${fs}-r${rep}"
@@ -941,27 +941,27 @@ PY
 			cp "$TMPL/package.json" "$TMPL/pnpm-lock.yaml" "$MNT/ws/" || true ;;
 		esac
 		local want_stats=${WORKLOAD_DATA_COUNTERS:-0}
-		if is_rustfs_fs "$fs" && { [ "$want_stats" = 1 ] || [ "${WORKLOAD_MMAP_STATS:-0}" = 1 ]; } && [ -w "$LP/rustfs_stats_enable" ]; then
-			echo 1 > "$LP/rustfs_stats_enable"
-			echo 1 > "$LP/rustfs_data_stats_reset"
+		if is_tmpdskfs_fs "$fs" && { [ "$want_stats" = 1 ] || [ "${WORKLOAD_MMAP_STATS:-0}" = 1 ]; } && [ -w "$LP/tmpdskfs_stats_enable" ]; then
+			echo 1 > "$LP/tmpdskfs_stats_enable"
+			echo 1 > "$LP/tmpdskfs_data_stats_reset"
 		fi
 		MEM_CELL_TIMEOUT="${WORKLOAD_CELL_TIMEOUT:-600}" \
 			bash "$MEMRUN" "${WORKLOAD_MEM_LIMIT:-8G}" "$label" "$rd" -- \
 			bash "$SELF" --workload-cell "$fs" "$wk" "$rep" "$rd" \
 			> "$rd/stdout.log" 2> "$rd/stderr.log"
 		local rc=$?
-		if is_rustfs_fs "$fs"; then
+		if is_tmpdskfs_fs "$fs"; then
 			[ -f "$rd/names.csv" ] && cat "$rd/names.csv" >> "$OUT/workloads/names.csv"
-			if [ -r "$LP/rustfs_file_hist" ]; then
-				printf '%s,%s,%s\n' "$wk" "$rep" "$(cat "$LP/rustfs_file_hist")" >> "$OUT/workloads/file-hist.csv"
+			if [ -r "$LP/tmpdskfs_file_hist" ]; then
+				printf '%s,%s,%s\n' "$wk" "$rep" "$(cat "$LP/tmpdskfs_file_hist")" >> "$OUT/workloads/file-hist.csv"
 			fi
-			if [ "${WORKLOAD_MMAP_STATS:-0}" = 1 ] && [ -r "$LP/rustfs_mmap_stats" ]; then
-				printf '%s,%s,%s\n' "$wk" "$rep" "$(cat "$LP/rustfs_mmap_stats")" >> "$OUT/workloads/mmap-stats.csv"
+			if [ "${WORKLOAD_MMAP_STATS:-0}" = 1 ] && [ -r "$LP/tmpdskfs_mmap_stats" ]; then
+				printf '%s,%s,%s\n' "$wk" "$rep" "$(cat "$LP/tmpdskfs_mmap_stats")" >> "$OUT/workloads/mmap-stats.csv"
 			fi
 		fi
-		if [ "$want_stats" = 1 ] && is_rustfs_fs "$fs"; then
+		if [ "$want_stats" = 1 ] && is_tmpdskfs_fs "$fs"; then
 			local rs
-			rs=$(cat "$LP/rustfs_data_stats" 2>/dev/null || true)
+			rs=$(cat "$LP/tmpdskfs_data_stats" 2>/dev/null || true)
 			if [ -n "$rs" ]; then
 				printf '%s,%s,%s,%s\n' "$fs" "$wk" "$rep" "$(stats_values "$rs")" >> "$OUT/workloads/data-counters.csv"
 			fi
@@ -1014,8 +1014,8 @@ suite_par() {
 				echo "mount failed par $fs r$rep" >> "$OUT/errors.log"
 				continue
 			fi
-			if [ "$fs" = rustfs ] && [ -w /sys/module/rustfs_probe/parameters/rustfs_stats_enable ]; then
-				echo 1 > /sys/module/rustfs_probe/parameters/rustfs_stats_enable
+			if [ "$fs" = tmpdskfs ] && [ -w /sys/module/tmpdskfs/parameters/tmpdskfs_stats_enable ]; then
+				echo 1 > /sys/module/tmpdskfs/parameters/tmpdskfs_stats_enable
 			fi
 			for T in $threads_list; do
 				for mode in same_file_read same_file_write same_file_write_off \
@@ -1028,7 +1028,7 @@ suite_par() {
 					log "par $fs r$rep t$T $mode"
 					tmp="$OUT/par/.run.csv"
 					extra=""
-					[ "$fs" = rustfs ] && extra="--stats"
+					[ "$fs" = tmpdskfs ] && extra="--stats"
 					if ! timeout 120 "$PAR" -d "$MNT/par" --mode "$mode" \
 						-t "$T" -n "$iters" -s "$size" $extra > "$tmp" 2>> "$OUT/errors.log"; then
 						echo "par failed $fs r$rep t$T $mode" >> "$OUT/errors.log"
@@ -1093,12 +1093,12 @@ suite_lifecycle() {
 	printf 'fs,rep,image_ms,mount_ms,populate_ms,export_ms,destroy_ms,total_ms\n' > "$OUT/lifecycle/results.csv"
 	local img="$WORK/life-$$.img"
 	# One module load is per-job setup, like the real CI runner; unload at end.
-	if [[ " $FS_LIST " == *" rustfs "* ]]; then
+	if [[ " $FS_LIST " == *" tmpdskfs "* ]]; then
 		cleanup_fs
 		mkdir -p "$MNT"
 		local mt0 mt1
 		mt0=$(now_ns)
-		insmod "$KO" rustfs_mem_blocks=0 2>/dev/null || insmod "$KO" || true
+		insmod "$KO" tmpdskfs_mem_blocks=0 2>/dev/null || insmod "$KO" || true
 		mt1=$(now_ns)
 		printf 'module_load_ms=%d\n' "$(to_ms "$mt0" "$mt1")" > "$OUT/lifecycle/module.txt"
 	fi
@@ -1106,7 +1106,7 @@ suite_lifecycle() {
 	for rep in $(seq 1 "$reps"); do
 		fs_order=$(shuffle_words $((SEED + 600 + rep)) $FS_LIST)
 		for fs in $fs_order; do
-			[ "$fs" = rustfs_old ] && continue
+			[ "$fs" = tmpdskfs_old ] && continue
 			log "lifecycle $fs r$rep"
 			if mountpoint -q "$mnt" 2>/dev/null; then umount "$mnt" 2>/dev/null || true; fi
 			rm -rf "$mnt"/* "$mnt"/.[!.]* 2>/dev/null || true
@@ -1117,8 +1117,8 @@ suite_lifecycle() {
 				truncate -s "${IMG_MB}M" "$img" || { echo "lifecycle image failed ext4" >> "$OUT/errors.log"; continue; }
 				mkfs.ext4 -q -F "$img" || { echo "lifecycle mkfs failed" >> "$OUT/errors.log"; continue; }
 				;;
-			rustfs)
-				truncate -s "${IMG_MB}M" "$img" || { echo "lifecycle image failed rustfs" >> "$OUT/errors.log"; continue; }
+			tmpdskfs)
+				truncate -s "${IMG_MB}M" "$img" || { echo "lifecycle image failed tmpdskfs" >> "$OUT/errors.log"; continue; }
 				;;
 			tmpfs) : ;;
 			esac
@@ -1126,7 +1126,7 @@ suite_lifecycle() {
 			case "$fs" in
 			ext4) mount -o loop "$img" "$mnt" || { echo "lifecycle mount failed ext4" >> "$OUT/errors.log"; continue; } ;;
 			tmpfs) mount -t tmpfs -o size="$TMPFS_SIZE" tmpfs "$mnt" || { echo "lifecycle mount failed tmpfs" >> "$OUT/errors.log"; continue; } ;;
-			rustfs) mount -t rustfs "$img" "$mnt" || { echo "lifecycle mount failed rustfs" >> "$OUT/errors.log"; continue; } ;;
+			tmpdskfs) mount -t tmpdskfs "$img" "$mnt" || { echo "lifecycle mount failed tmpdskfs" >> "$OUT/errors.log"; continue; } ;;
 			esac
 			t2=$(now_ns)
 			cp -a "$src/." "$mnt/" || { echo "lifecycle populate failed $fs" >> "$OUT/errors.log"; }
@@ -1158,7 +1158,7 @@ suite_longrun() {
 	for rep in $(seq 1 "$reps"); do
 		fs_order=$(shuffle_words $((SEED + 700 + rep)) $FS_LIST)
 		for fs in $fs_order; do
-			[ "$fs" = rustfs_old ] && continue
+			[ "$fs" = tmpdskfs_old ] && continue
 			log "longrun churn $fs r$rep"
 			if ! mount_fs "$fs" "longrun-churn-$fs-r$rep"; then
 				echo "mount failed longrun $fs r$rep" >> "$OUT/errors.log"
@@ -1189,7 +1189,7 @@ suite_longrun() {
 		for rep in $(seq 1 "$reps"); do
 			nfs_order=$(shuffle_words $((SEED + 710 + rep)) $nfs)
 			for fs in $nfs_order; do
-				[ "$fs" = rustfs_old ] && continue
+				[ "$fs" = tmpdskfs_old ] && continue
 				log "longrun npm $fs r$rep"
 				if ! mount_fs "$fs" "longrun-npm-$fs-r$rep"; then
 					echo "mount failed longrun npm $fs r$rep" >> "$OUT/errors.log"
@@ -1270,7 +1270,7 @@ suite_pnpmprobe() {
 		PNPM_STORE="$WORK/pnpm-store"
 	fi
 	export PNPM_STORE TMPL
-	local LP=/sys/module/rustfs_probe/parameters
+	local LP=/sys/module/tmpdskfs/parameters
 	printf 'fs,rep,run,rc,elapsed_s,user_s,sys_s,maxrss_kb\n' > "$OUT/pnpmprobe/runs.csv"
 	printf 'fs,rep,run,locks,extents,backing_calls,copy_events,copy_bytes,bounce_bytes,temp_alloc_bytes\n' > "$OUT/pnpmprobe/data-counters.csv"
 	local rep fs run rc
@@ -1280,8 +1280,8 @@ suite_pnpmprobe() {
 				echo "mount failed pnpmprobe $fs r$rep" >> "$OUT/errors.log"
 				continue
 			fi
-			if [ "$fs" = rustfs ] && [ -w /sys/module/rustfs_probe/parameters/rustfs_stats_enable ]; then
-				echo 1 > /sys/module/rustfs_probe/parameters/rustfs_stats_enable
+			if [ "$fs" = tmpdskfs ] && [ -w /sys/module/tmpdskfs/parameters/tmpdskfs_stats_enable ]; then
+				echo 1 > /sys/module/tmpdskfs/parameters/tmpdskfs_stats_enable
 			fi
 			for run in clean strace; do
 				rm -rf "$MNT/ws"
@@ -1290,8 +1290,8 @@ suite_pnpmprobe() {
 				local log="$OUT/pnpmprobe/${fs}-r${rep}-${run}.log"
 				local tf="$OUT/pnpmprobe/${fs}-r${rep}-${run}.time"
 				local sf="$OUT/pnpmprobe/strace-${fs}-r${rep}.txt"
-				if [ "$fs" = rustfs ] && [ -w "$LP/rustfs_data_stats_reset" ]; then
-					echo 1 > "$LP/rustfs_data_stats_reset"
+				if [ "$fs" = tmpdskfs ] && [ -w "$LP/tmpdskfs_data_stats_reset" ]; then
+					echo 1 > "$LP/tmpdskfs_data_stats_reset"
 				fi
 				log "pnpmprobe $fs r$rep $run"
 				if [ "$run" = clean ]; then
@@ -1308,9 +1308,9 @@ suite_pnpmprobe() {
 						--reporter=append-only ) > "$log" 2>&1
 					rc=$?
 				fi
-				if [ "$fs" = rustfs ]; then
+				if [ "$fs" = tmpdskfs ]; then
 					local rs vals
-					rs=$(cat "$LP/rustfs_data_stats" 2>/dev/null || true)
+					rs=$(cat "$LP/tmpdskfs_data_stats" 2>/dev/null || true)
 					if [ -n "$rs" ]; then
 						vals=$(stats_values "$rs")
 						printf '%s,%s,%s,%s\n' "$fs" "$rep" "$run" "$vals" >> \
@@ -1331,9 +1331,9 @@ suite_pnpmprobe() {
 # ---------------------------------------------------------------- pnpm same-runner A/B
 suite_pnpm_ab() {
 	mkdir -p "$OUT/pnpm-ab"
-	local oldko=${RUSTFS_KO_OLD:-}
+	local oldko=${TMPDSKFS_KO_OLD:-}
 	if [ ! -f "$oldko" ]; then
-		echo "missing RUSTFS_KO_OLD" >> "$OUT/errors.log"
+		echo "missing TMPDSKFS_KO_OLD" >> "$OUT/errors.log"
 		return 1
 	fi
 	if [ ! -f "$WORK/template/package.json" ] || [ ! -f "$WORK/template/pnpm-lock.yaml" ] || [ ! -d "$WORK/pnpm-store" ]; then
@@ -1361,33 +1361,33 @@ lines = [l.strip() for l in open(p) if l.strip()]
 random.Random(seed).shuffle(lines)
 print("\n".join(lines))
 PYW
-	local LP=/sys/module/rustfs_probe/parameters
+	local LP=/sys/module/tmpdskfs/parameters
 	printf 'cfg,rep,rc,elapsed_s,user_s,sys_s,maxrss_kb\n' > "$OUT/pnpm-ab/runs.csv"
 	printf 'cfg,rep,locks,extents,backing_calls,copy_events,copy_bytes,bounce_bytes,temp_alloc_bytes,lock_contended,lock_wait_ns\n' > "$OUT/pnpm-ab/counters.csv"
-	local saved_ko tf e u sy rss rc is_rustfs stats=""
+	local saved_ko tf e u sy rss rc is_tmpdskfs stats=""
 	saved_ko=$KO
 	while IFS='|' read -r rep cfg; do
 		[ -n "${cfg:-}" ] || continue
 		log "pnpm-ab $cfg r$rep"
-		is_rustfs=1
-		RUSTFS_MOUNT_OPTS=""
+		is_tmpdskfs=1
+		TMPDSKFS_MOUNT_OPTS=""
 		case "$cfg" in
 		old)
 			KO="$oldko" ;;
 		new|single)
 			;;
 		ext4|tmpfs)
-			is_rustfs=0 ;;
+			is_tmpdskfs=0 ;;
 		*) ;;
 		esac
-		if [ "$is_rustfs" = 1 ]; then
-			if ! mount_fs rustfs "pnpmab-$cfg-r$rep"; then
+		if [ "$is_tmpdskfs" = 1 ]; then
+			if ! mount_fs tmpdskfs "pnpmab-$cfg-r$rep"; then
 				KO=$saved_ko; echo "$cfg,$rep,mount_failed,,,,," >> "$OUT/pnpm-ab/runs.csv"; continue
 			fi
-			if [ -w "$LP/rustfs_stats_enable" ]; then
-				echo 1 > "$LP/rustfs_stats_enable"
-				echo 1 > "$LP/rustfs_data_stats_reset"
-				echo 1 > "$LP/rustfs_lock_stats_reset"
+			if [ -w "$LP/tmpdskfs_stats_enable" ]; then
+				echo 1 > "$LP/tmpdskfs_stats_enable"
+				echo 1 > "$LP/tmpdskfs_data_stats_reset"
+				echo 1 > "$LP/tmpdskfs_lock_stats_reset"
 			fi
 		else
 			if ! mount_fs "$cfg" "pnpmab-$cfg-r$rep"; then
@@ -1406,10 +1406,10 @@ PYW
 		rc=$?
 		IFS=, read -r e u sy rss <<< "$(tail -1 "$tf" 2>/dev/null)"
 		printf '%s,%s,%s,%s,%s,%s,%s\n' "$cfg" "$rep" "$rc" "${e:-}" "${u:-}" "${sy:-}" "${rss:-}" >> "$OUT/pnpm-ab/runs.csv"
-		if [ "$is_rustfs" = 1 ] && [ -r "$LP/rustfs_data_stats" ]; then
+		if [ "$is_tmpdskfs" = 1 ] && [ -r "$LP/tmpdskfs_data_stats" ]; then
 			local ds ls dv lw toks
-			ds=$(cat "$LP/rustfs_data_stats" 2>/dev/null || true)
-			ls=$(cat "$LP/rustfs_lock_stats" 2>/dev/null || true)
+			ds=$(cat "$LP/tmpdskfs_data_stats" 2>/dev/null || true)
+			ls=$(cat "$LP/tmpdskfs_lock_stats" 2>/dev/null || true)
 			dv=$(printf '%s' "$ds" | sed -n 's/.*locks=\([0-9]*\).*/\1/p')
 			toks=$(printf '%s' "$ds" | sed -n 's/.*extents=\([0-9]*\) backing_calls=\([0-9]*\) copy_events=\([0-9]*\) copy_bytes=\([0-9]*\) bounce_bytes=\([0-9]*\) temp_alloc_bytes=\([0-9]*\).*/\1,\2,\3,\4,\5,\6/p')
 			lw=$(printf '%s' "$ls" | sed -n 's/.*contended=\([0-9]*\) wait_ns=\([0-9]*\).*/\1,\2/p')
@@ -1423,15 +1423,15 @@ PYW
 backend_mount() { # cfg label
 	local cfg=$1 label=$2
 
-	RUSTFS_MOUNT_OPTS=""
-	RUSTFS_MOUNT_SOURCE=""
+	TMPDSKFS_MOUNT_OPTS=""
+	TMPDSKFS_MOUNT_SOURCE=""
 	case "$cfg" in
 	ext4|tmpfs)
 		mount_fs "$cfg" "$label"
 		;;
 	single)
-		RUSTFS_MOUNT_OPTS=""
-		mount_fs rustfs "$label"
+		TMPDSKFS_MOUNT_OPTS=""
+		mount_fs tmpdskfs "$label"
 		;;
 	*)
 		return 2
@@ -1485,7 +1485,7 @@ suite_backend() {
 	local cfgs=${BACKEND_CFGS:-"single ext4 tmpfs"}
 	local scale_ns=${BACKEND_SCALE_NS:-"10000 100000"}
 	local modes="same_file_read same_file_write diff_inode_read diff_inode_write same_dir_create diff_dir_create"
-	local LP=/sys/module/rustfs_probe/parameters
+	local LP=/sys/module/tmpdskfs/parameters
 	local rep cfg fs_order mode T tmp row cfg_list n
 	cfg_list="$cfgs"
 	printf 'cfg,rep,mode,threads,ops,bytes,mean_ns,mb_per_s,errors,locks,extents,backing_calls,copy_events,copy_bytes,bounce_bytes,temp_alloc_bytes,lock_contended,lock_wait_ns\n' > "$OUT/backend/par.csv"
@@ -1504,8 +1504,8 @@ suite_backend() {
 			ext4|tmpfs)
 				extra="" ;;
 			*)
-				if [ -w "$LP/rustfs_stats_enable" ]; then
-					echo 1 > "$LP/rustfs_stats_enable"
+				if [ -w "$LP/tmpdskfs_stats_enable" ]; then
+					echo 1 > "$LP/tmpdskfs_stats_enable"
 				fi
 				extra="--stats" ;;
 			esac

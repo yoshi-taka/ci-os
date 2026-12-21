@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Same-runner dependency-install comparison:
 #   A = normal ext4 workspace (runner root filesystem)
-#   B = manually mounted RustFS (same bundled module as Action)
-#   C = workspace mounted through the checked-out RustFS Action entrypoint
+#   B = manually mounted tmpdskfs (same bundled module as Action)
+#   C = workspace mounted through the checked-out tmpdskfs Action entrypoint
 # All conditions use the same module bytes/revision, same checkout input, same
 # toolchain, same cache template and randomized order. Must run as runner user.
 #
@@ -21,7 +21,7 @@ DIAG_REPS=${DIAG_REPS:-0}
 DETAIL_TRACE=${DETAIL_TRACE:-0}
 WORK=${WORK:-/tmp/install-eval-work-$$}
 SELF="$HERE/$(basename "$0")"
-KO="$WORK/rustfs_probe.ko"
+KO="$WORK/tmpdskfs.ko"
 BARE="$WORK/base.git"
 WARM_CACHE="$WORK/warm-npm-cache"
 WARM_FIXTURE="$WORK/warm-dep-fixture"
@@ -34,8 +34,8 @@ cleanup_all() {
   if [ -n "${BASE:-}" ] && [ -d "$BASE/ws" ] && mountpoint -q "$BASE/ws" 2>/dev/null; then
     sudo umount "$BASE/ws" 2>/dev/null || sudo umount -l "$BASE/ws" 2>/dev/null || true
   fi
-  if [ -d /sys/module/rustfs_probe ]; then
-    sudo rmmod rustfs_probe 2>/dev/null || true
+  if [ -d /sys/module/tmpdskfs ]; then
+    sudo rmmod tmpdskfs 2>/dev/null || true
   fi
 }
 trap 'cleanup_all; rm -rf "$WORK"' EXIT
@@ -55,17 +55,17 @@ case "$arch" in
   *) echo "unsupported arch $arch" >&2; exit 2 ;;
 esac
 release=$(uname -r)
-bundle="$REPO/.github/rustfs-action/modules/rustfs_probe-${release}-${arch_name}-r1.bundle"
+bundle="$REPO/.github/tmpdskfs-action/modules/tmpdskfs-${release}-${arch_name}-r1.bundle"
 [ -f "$bundle" ] || { echo "missing bundled module $bundle" >&2; exit 1; }
 python3 - "$bundle" "$KO" <<'PY'
 import base64,gzip,json,sys
 d=json.loads(gzip.open(sys.argv[1],"rt").read())
-assert d["format"]=="rustfs-module-bundle/1"
+assert d["format"]=="tmpdskfs-module-bundle/1"
 open(sys.argv[2],"wb").write(base64.b64decode(d["module_b64"]))
 PY
 chmod 0644 "$KO"
 MODULE_SHA=$(sha256sum "$KO" | cut -d' ' -f1)
-MODULE_REV=$(modinfo -F rustfs_fs_rev "$KO" 2>/dev/null || true)
+MODULE_REV=$(modinfo -F tmpdskfs_fs_rev "$KO" 2>/dev/null || true)
 MODULE_VERMAGIC=$(modinfo -F vermagic "$KO" 2>/dev/null || true)
 
 # Prepare a local bare checkout source and the warmed npm cache once, outside
@@ -85,7 +85,7 @@ WARM_CACHE_FILES=$(find "$WARM_CACHE" -type f | wc -l)
   echo "release=$release"
   echo "module_bundle=$bundle"
   echo "module_sha256=$MODULE_SHA"
-  echo "module_rustfs_fs_rev=$MODULE_REV"
+  echo "module_tmpdskfs_fs_rev=$MODULE_REV"
   echo "module_vermagic=$MODULE_VERMAGIC"
   echo "repo_head=$(git -C "$REPO" rev-parse HEAD)"
   echo "node=$(node --version)"
@@ -174,7 +174,7 @@ run_cell() { # diag detail condition mode rep idx
     run_as_root insmod "$KO" || setup_rc=1
     t_insmod1=$(now); insmod_ms=$(ms_between "$t_insmod0" "$t_insmod1")
     t_mount0=$(now)
-    run_as_root mount -t rustfs "$base/backing.img" "$ws" || setup_rc=1
+    run_as_root mount -t tmpdskfs "$base/backing.img" "$ws" || setup_rc=1
     t_mount1=$(now); mount_ms=$(ms_between "$t_mount0" "$t_mount1")
     t_chown0=$(now)
     run_as_root chown "$(id -u):$(id -g)" "$ws" || setup_rc=1
@@ -186,10 +186,10 @@ run_cell() { # diag detail condition mode rep idx
     t_action0=$(now)
     env -u INPUT_CHECKPOINT -u INPUT_PREBUILT-MODULE -u INPUT_PREBUILT-SHA256 \
       -u INPUT_REUSE-BACKING \
-      "GITHUB_ACTION_PATH=$REPO" "GITHUB_ACTION_REPOSITORY=yoshi-taka/ci-os" \
+      "GITHUB_ACTION_PATH=$REPO" "GITHUB_ACTION_REPOSITORY=yoshi-taka/tmpdskfs" \
       "RUNNER_TEMP=$base/runner-temp" "GITHUB_OUTPUT=$base/gh-out" \
       "INPUT_MOUNT-POINT=$ws" "INPUT_SOURCE=$base/backing.img" "INPUT_FALLBACK=false" \
-      node "$REPO/.github/rustfs-action/main.js" > "$base/action-main.log" 2>&1 || setup_rc=1
+      node "$REPO/.github/tmpdskfs-action/main.js" > "$base/action-main.log" 2>&1 || setup_rc=1
     t_action1=$(now)
     action_step_ms=$(ms_between "$t_action0" "$t_action1")
     intro_ms=$action_step_ms
@@ -205,7 +205,7 @@ run_cell() { # diag detail condition mode rep idx
       action_mount_ms=$(printf '%s' "$at" | tr ';' '\n' | sed -n 's/^mount_ms=//p')
       action_total_ms=$(printf '%s' "$at" | tr ';' '\n' | sed -n 's/^total_ms=//p')
     fi
-    if ! grep -q "Using bundled module rustfs_probe-${release}-${arch_name}-r1.ko (${MODULE_SHA})" \
+    if ! grep -q "Using bundled module tmpdskfs-${release}-${arch_name}-r1.ko (${MODULE_SHA})" \
         "$base/action-main.log" 2>/dev/null; then
       action_sha_ok=0
     fi
@@ -226,7 +226,7 @@ run_cell() { # diag detail condition mode rep idx
   if [ "$cond" = ext4 ] && [ "$mount_fstype" != ext4 ]; then
     echo "warning: condition ext4 landed on $mount_fstype ($mount_target)" >> "$OUT/logs/warnings.log"
   fi
-  if [ "$cond" != ext4 ] && [ "$mount_fstype" != rustfs ]; then
+  if [ "$cond" != ext4 ] && [ "$mount_fstype" != tmpdskfs ]; then
     setup_rc=1
   fi
 
@@ -321,23 +321,23 @@ run_cell() { # diag detail condition mode rep idx
   if [ "$cond" = action ]; then
     env -u INPUT_CHECKPOINT -u INPUT_PREBUILT-MODULE -u INPUT_PREBUILT-SHA256 \
       -u INPUT_REUSE-BACKING \
-      "GITHUB_ACTION_PATH=$REPO" "GITHUB_ACTION_REPOSITORY=yoshi-taka/ci-os" \
+      "GITHUB_ACTION_PATH=$REPO" "GITHUB_ACTION_REPOSITORY=yoshi-taka/tmpdskfs" \
       "RUNNER_TEMP=$base/runner-temp" \
-      node "$REPO/.github/rustfs-action/post.js" > "$base/action-post.log" 2>&1 || post_rc=$?
+      node "$REPO/.github/tmpdskfs-action/post.js" > "$base/action-post.log" 2>&1 || post_rc=$?
     if mountpoint -q "$ws" 2>/dev/null; then
       cleanup_rc=1
       run_as_root umount "$ws" 2>/dev/null || run_as_root umount -l "$ws" 2>/dev/null || true
     fi
-    if grep -q '^rustfs_probe ' /proc/modules 2>/dev/null; then
+    if grep -q '^tmpdskfs ' /proc/modules 2>/dev/null; then
       cleanup_rc=1
-      run_as_root rmmod rustfs_probe 2>/dev/null || true
+      run_as_root rmmod tmpdskfs 2>/dev/null || true
     fi
   elif [ "$cond" = manual ]; then
     if mountpoint -q "$ws" 2>/dev/null; then
       run_as_root umount "$ws" 2>/dev/null || { cleanup_rc=1; run_as_root umount -l "$ws" 2>/dev/null || true; }
     fi
-    if grep -q '^rustfs_probe ' /proc/modules 2>/dev/null; then
-      run_as_root rmmod rustfs_probe 2>/dev/null || cleanup_rc=1
+    if grep -q '^tmpdskfs ' /proc/modules 2>/dev/null; then
+      run_as_root rmmod tmpdskfs 2>/dev/null || cleanup_rc=1
     fi
   fi
   rm -rf "$base" 2>/dev/null || cleanup_rc=1

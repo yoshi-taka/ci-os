@@ -40,8 +40,8 @@ RUSTFLAGS := --edition 2021 --target $(RUST_TARGET) --cfg kernel_build \
 	$(RUST_PLT) --crate-type lib --emit=obj
 
 ifneq ($(KERNELRELEASE),)
-obj-m := rustfs_probe.o
-rustfs_probe-y := vfs_probe_main.o vfs_probe_rust.o rust_panic_stubs.o
+obj-m := tmpdskfs.o
+tmpdskfs-y := vfs_probe_main.o vfs_probe_rust.o rust_panic_stubs.o
 
 quiet_cmd_rustc = RUSTC   $@
       cmd_rustc = RUSTC_BOOTSTRAP=1 $(RUSTC) $(RUSTFLAGS) -o $@ $<

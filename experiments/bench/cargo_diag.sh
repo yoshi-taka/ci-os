@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Cargo clean/incremental/test breakdown on ext4/tmpfs/RustFS.
+# Cargo clean/incremental/test breakdown on ext4/tmpfs/tmpdskfs.
 # Runs normal timing+mapping cells and optional strace -c -w cells, with
-# per-step cgroup memory peaks and RustFS data/counter snapshots. Root only.
+# per-step cgroup memory peaks and tmpdskfs data/counter snapshots. Root only.
 # Usage: sudo bash cargo_diag.sh [outdir]
 set -uo pipefail
 
@@ -14,19 +14,19 @@ WORK=${WORK:-/tmp/fs-body-cargo-diag-$$}
 mkdir -p "$WORK" "$WORK/mnt"
 WORK=$(cd "$WORK" && pwd)
 MNT="$WORK/mnt"
-KO=${RUSTFS_KO:-$ROOT/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko}
+KO=${TMPDSKFS_KO:-$ROOT/experiments/rust-freestanding/vfs_probe/tmpdskfs.ko}
 OSS_REPO=${OSS_REPO:-https://github.com/BurntSushi/ripgrep}
 TIMING_REPS=${TIMING_REPS:-2}
 STRACE_REPS=${STRACE_REPS:-1}
 DETAIL_REPS=${DETAIL_REPS:-1}
-TIMING_FS=${TIMING_FS:-"ext4 tmpfs rustfs"}
-STRACE_FS=${STRACE_FS:-"ext4 rustfs"}
-DETAIL_FS=${DETAIL_FS:-"rustfs"}
+TIMING_FS=${TIMING_FS:-"ext4 tmpfs tmpdskfs"}
+STRACE_FS=${STRACE_FS:-"ext4 tmpdskfs"}
+DETAIL_FS=${DETAIL_FS:-"tmpdskfs"}
 RUN_MODES=${RUN_MODES:-"timing strace"}
 IMG_MB=${IMG_MB:-8192}
 TMPFS_SIZE=${TMPFS_SIZE:-10G}
 CUR_IMG=""
-LP=/sys/module/rustfs_probe/parameters
+LP=/sys/module/tmpdskfs/parameters
 CG=""
 SAMPLER=""
 
@@ -61,8 +61,8 @@ cleanup_fs() {
 	if mountpoint -q "$MNT" 2>/dev/null; then
 		timeout 120 umount "$MNT" 2>/dev/null || timeout 20 umount -l "$MNT" 2>/dev/null || true
 	fi
-	if [ -d /sys/module/rustfs_probe ]; then
-		timeout 60 rmmod rustfs_probe 2>/dev/null || true
+	if [ -d /sys/module/tmpdskfs ]; then
+		timeout 60 rmmod tmpdskfs 2>/dev/null || true
 	fi
 	if [ -n "$CUR_IMG" ]; then
 		rm -f "$CUR_IMG" "$CUR_IMG".priv.* 2>/dev/null || true
@@ -87,8 +87,8 @@ mount_fs() {
 	tmpfs)
 		timeout 120 mount -t tmpfs -o size="$TMPFS_SIZE" tmpfs "$MNT" || return 1
 		;;
-	rustfs)
-		local src_dir="${RUSTFS_SRC_DIR:-$WORK}"
+	tmpdskfs)
+		local src_dir="${TMPDSKFS_SRC_DIR:-$WORK}"
 		if [ "$src_dir" != "$WORK" ] && ! mountpoint -q "$src_dir" 2>/dev/null; then
 			mkdir -p "$src_dir" || return 1
 			mount -t tmpfs -o size=2G tmpfs "$src_dir" || return 1
@@ -96,7 +96,7 @@ mount_fs() {
 		CUR_IMG="$src_dir/fs.img"
 		timeout 60 insmod "$KO" || return 1
 		truncate -s "${IMG_MB}M" "$CUR_IMG" || return 1
-		timeout 120 mount -t rustfs "$CUR_IMG" "$MNT" || return 1
+		timeout 120 mount -t tmpdskfs "$CUR_IMG" "$MNT" || return 1
 		;;
 	*)
 		return 1
@@ -161,9 +161,9 @@ run_step() {
 	local e u s rss ib ob minfl majfl
 	start_ns=$(now_ns)
 	start_kb=$(( $(cat "$CG/memory.current" 2>/dev/null || echo 0) / 1024 ))
-	if [ "$stats" = 1 ] && [ "$fs" = rustfs ]; then
-		echo 1 > "$LP/rustfs_data_stats_reset" 2>/dev/null || true
-		echo 1 > "$LP/rustfs_lock_stats_reset" 2>/dev/null || true
+	if [ "$stats" = 1 ] && [ "$fs" = tmpdskfs ]; then
+		echo 1 > "$LP/tmpdskfs_data_stats_reset" 2>/dev/null || true
+		echo 1 > "$LP/tmpdskfs_lock_stats_reset" 2>/dev/null || true
 	fi
 	echo 0 > "$CG/memory.peak" 2>/dev/null || true
 	local cmd=(/usr/bin/time -f '%e,%U,%S,%M,%I,%O,%R,%F' -o "$timefile")
@@ -198,11 +198,11 @@ run_step() {
 		"$(memstat_val pgsteal_direct)" \
 		"$(memstat_val workingset_refault_file)" \
 		>> "$rd/steps.csv"
-	if [ "$stats" = 1 ] && [ "$fs" = rustfs ]; then
+	if [ "$stats" = 1 ] && [ "$fs" = tmpdskfs ]; then
 		local ds ls mm
-		ds=$(cat "$LP/rustfs_data_stats" 2>/dev/null || true)
-		ls=$(cat "$LP/rustfs_lock_stats" 2>/dev/null || true)
-		mm=$(cat "$LP/rustfs_mmap_stats" 2>/dev/null || true)
+		ds=$(cat "$LP/tmpdskfs_data_stats" 2>/dev/null || true)
+		ls=$(cat "$LP/tmpdskfs_lock_stats" 2>/dev/null || true)
+		mm=$(cat "$LP/tmpdskfs_mmap_stats" 2>/dev/null || true)
 		printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
 			"$fs" "$rep" "$step" \
 			"$(kv_val "$ds" locks)" "$(kv_val "$ds" extents)" \
@@ -229,7 +229,7 @@ run_cell() { # fs rep mode(strace 0/1)
 	local rd="$OUT/$mode/$fs-r$rep"
 	mkdir -p "$rd"
 	printf '%s\n' "$STEPS_HEADER" > "$rd/steps.csv"
-	if [ "$mode" = strace ] && [ "$fs" = rustfs ]; then
+	if [ "$mode" = strace ] && [ "$fs" = tmpdskfs ]; then
 		printf '%s\n' "$COUNTERS_HEADER" > "$rd/counters.csv"
 	fi
 	: > "$rd/errors.log"
@@ -245,10 +245,10 @@ run_cell() { # fs rep mode(strace 0/1)
 		return 1
 	fi
 	local stats=0
-	if [ "$fs" = rustfs ]; then
+	if [ "$fs" = tmpdskfs ]; then
 		if [ "$mode" = strace ]; then
 			stats=1
-			echo 1 > "$LP/rustfs_stats_enable" 2>/dev/null || stats=0
+			echo 1 > "$LP/tmpdskfs_stats_enable" 2>/dev/null || stats=0
 		fi
 	fi
 	start_sampler "$rd/memory.series"
@@ -277,7 +277,7 @@ run_cell() { # fs rep mode(strace 0/1)
 		bash -c "cd '$ws/oss' && cargo test --quiet --no-run"
 	stop_sampler
 	if [ "$stats" = 1 ]; then
-		echo 0 > "$LP/rustfs_stats_enable" 2>/dev/null || true
+		echo 0 > "$LP/tmpdskfs_stats_enable" 2>/dev/null || true
 	fi
 	cleanup_cg
 	cleanup_fs

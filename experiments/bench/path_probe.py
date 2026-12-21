@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Single-operation FS path counters (evaluation only).
 
-Runs one syscall per measurement on a mounted RustFS tree and reads the
+Runs one syscall per measurement on a mounted tmpdskfs tree and reads the
 module's gated counters: engine lock acquisitions, extent lookups, backing
 VFS calls, copy events/bytes, chunk allocations/frees, and syscall time.
 Usage: path_probe.py <mount-root> <rep>
@@ -11,7 +11,7 @@ import shutil
 import sys
 import time
 
-PARAMS = "/sys/module/rustfs_probe/parameters"
+PARAMS = "/sys/module/tmpdskfs/parameters"
 DATA = ["locks", "extents", "backing_calls", "copy_events", "copy_bytes",
         "bounce_bytes", "temp_alloc_bytes"]
 
@@ -24,13 +24,13 @@ def write_param(name, value):
 def read_params():
     vals = {k: 0 for k in DATA + ["allocs", "frees"]}
     try:
-        with open(os.path.join(PARAMS, "rustfs_data_stats")) as f:
+        with open(os.path.join(PARAMS, "tmpdskfs_data_stats")) as f:
             for tok in f.read().split():
                 if "=" in tok:
                     k, v = tok.split("=", 1)
                     if k in vals:
                         vals[k] = int(v)
-        with open(os.path.join(PARAMS, "rustfs_alloc_stats")) as f:
+        with open(os.path.join(PARAMS, "tmpdskfs_alloc_stats")) as f:
             for tok in f.read().split():
                 if "=" in tok:
                     k, v = tok.split("=", 1)
@@ -44,14 +44,14 @@ def read_params():
 
 
 def reset():
-    write_param("rustfs_data_stats_reset", 1)
+    write_param("tmpdskfs_data_stats_reset", 1)
 
 
 def row(op, rep, vals, elapsed):
     cols = [str(vals[k]) for k in DATA] + [str(vals["allocs"]),
                                            str(vals["frees"]),
                                            str(elapsed)]
-    return ",".join([op, "rustfs", str(rep)] + cols)
+    return ",".join([op, "tmpdskfs", str(rep)] + cols)
 
 
 def measure(op, rep, fn):
@@ -67,7 +67,7 @@ def measure(op, rep, fn):
 
 def main():
     root, rep = sys.argv[1], sys.argv[2]
-    write_param("rustfs_stats_enable", 1)
+    write_param("tmpdskfs_stats_enable", 1)
     base = os.path.join(root, "pathcost")
     if os.path.exists(base):
         shutil.rmtree(base)

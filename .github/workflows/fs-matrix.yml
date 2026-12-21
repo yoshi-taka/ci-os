@@ -7,7 +7,7 @@ on:
     inputs:
       fs_list:
         description: "filesystems (space separated)"
-        default: "ext4 tmpfs rustfs kfs"
+        default: "ext4 tmpfs tmpdskfs kfs"
       mem_list:
         description: "memory limits (space separated)"
         default: "512M 1G 2G 4G"
@@ -59,7 +59,7 @@ jobs:
       - name: run matrix
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" \
-            FS_LIST="${{ github.event.inputs.fs_list || 'ext4 tmpfs rustfs kfs' }}" \
+            FS_LIST="${{ github.event.inputs.fs_list || 'ext4 tmpfs tmpdskfs kfs' }}" \
             MEM_LIST="${{ github.event.inputs.mem_list || '512M 1G 2G 4G' }}" \
             REPS="${{ github.event.inputs.reps || '5' }}" \
             IMG_MB="${{ github.event.inputs.img_mb || '4096' }}" \

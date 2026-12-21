@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Workspace lifecycle sweep for rustfs_probe:
+# Workspace lifecycle sweep for tmpdskfs:
 #   0 / 10k / 100k / 1M files x restore / scan / update, then repeated
 #   clone-mount / small-write / clear / deferred-release cycles.
 #
 # Must run as root (insmod/mount). Usage: lifecycle_sweep.sh <files> <outdir>
 # Env: CYCLES (default 20 for N<=100000, 5 for N>=1000000), WAIT_BOUND_S,
-#      WORK, RUSTFS_KO
+#      WORK, TMPDSKFS_KO
 set -uo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -19,12 +19,12 @@ case "$N" in
 ''|*[!0-9]*) echo "usage: $0 <files> [outdir]" >&2; exit 2 ;;
 esac
 
-KO=${RUSTFS_KO:-$ROOT/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko}
+KO=${TMPDSKFS_KO:-$ROOT/experiments/rust-freestanding/vfs_probe/tmpdskfs.ko}
 [ -f "$KO" ] || { echo "missing module $KO" >&2; exit 2; }
 
 mkdir -p "$OUT" || exit 2
 OUT=$(cd "$OUT" && pwd)
-WORK=${WORK:-/tmp/rustfs-lifecycle-sweep-$N}
+WORK=${WORK:-/tmp/tmpdskfs-lifecycle-sweep-$N}
 WAIT_BOUND_S=${WAIT_BOUND_S:-120}
 if [ -z "${CYCLES:-}" ]; then
 	if [ "$N" -ge 1000000 ]; then
@@ -74,7 +74,7 @@ CK_MNT=$WORK/mnt/ckpt
 STATE_MNT=$WORK/mnt/state
 NEXT_MNT=$WORK/mnt/next
 CYC_MNT=$WORK/mnt/cycle
-LP=/sys/module/rustfs_probe/parameters
+LP=/sys/module/tmpdskfs/parameters
 
 # ---------------- cleanup ----------------
 cleanup() {
@@ -87,8 +87,8 @@ cleanup() {
 		[ -d "$d" ] || continue
 		timeout 10 umount "$d" > /dev/null 2>&1 || true
 	done
-	if [ -d /sys/module/rustfs_probe ]; then
-		timeout 180 rmmod rustfs_probe > /dev/null 2>&1 || true
+	if [ -d /sys/module/tmpdskfs ]; then
+		timeout 180 rmmod tmpdskfs > /dev/null 2>&1 || true
 	fi
 	dmesg > "$DMESG_FINAL" 2>/dev/null || true
 	if [ "$rc" -eq 0 ]; then
@@ -151,7 +151,7 @@ wait_release() {
 	deadline_ns=$(( $(now) + WAIT_BOUND_S * 1000000000 ))
 	i=0
 	while :; do
-		read -r p < "$LP/rustfs_release_pending" 2>/dev/null || p=0
+		read -r p < "$LP/tmpdskfs_release_pending" 2>/dev/null || p=0
 		p=${p:-0}
 		if [ "$p" = 0 ]; then
 			return 0
@@ -174,10 +174,10 @@ LIVE_CHUNKS_BASE=0
 
 assert_clean() {
 	local where=$1 p lc lk pf sha
-	read -r p < "$LP/rustfs_release_pending" 2>/dev/null || p=0
+	read -r p < "$LP/tmpdskfs_release_pending" 2>/dev/null || p=0
 	[ "${p:-0}" = 0 ] || fail "$where: release_pending=$p"
-	read -r lc < "$LP/rustfs_live_ctx" 2>/dev/null || lc=0
-	read -r lk < "$LP/rustfs_live_chunks" 2>/dev/null || lk=0
+	read -r lc < "$LP/tmpdskfs_live_ctx" 2>/dev/null || lc=0
+	read -r lk < "$LP/tmpdskfs_live_chunks" 2>/dev/null || lk=0
 	[ "${lc:-0}" = "$LIVE_CTX_BASE" ] || fail "$where: live_ctx=$lc baseline=$LIVE_CTX_BASE"
 	[ "${lk:-0}" = "$LIVE_CHUNKS_BASE" ] || fail "$where: live_chunks=$lk baseline=$LIVE_CHUNKS_BASE"
 	pf=$(priv_files)
@@ -219,16 +219,16 @@ PY
 		timeout 1800 tar -cf "$TAR" -C "$SRC" . || fail "tar source tree"
 	fi
 
-	insmod "$KO" rustfs_checkpoint="$CKPT" || fail "insmod checkpoint creator"
+	insmod "$KO" tmpdskfs_checkpoint="$CKPT" || fail "insmod checkpoint creator"
 	if [ "$N" -gt 0 ]; then
 		stamp "creating checkpoint via tar ingest (build=)"
-		timeout 1200 mount -t rustfs -o build="$TAR" "$BACK" "$CK_MNT" || fail "checkpoint build mount"
+		timeout 1200 mount -t tmpdskfs -o build="$TAR" "$BACK" "$CK_MNT" || fail "checkpoint build mount"
 	else
 		stamp "creating empty checkpoint (no build)"
-		timeout 300 mount -t rustfs "$BACK" "$CK_MNT" || fail "checkpoint empty mount"
+		timeout 300 mount -t tmpdskfs "$BACK" "$CK_MNT" || fail "checkpoint empty mount"
 	fi
 	timeout 600 umount "$CK_MNT" || fail "checkpoint umount/save"
-	timeout 60 rmmod rustfs_probe || fail "rmmod checkpoint creator"
+	timeout 60 rmmod tmpdskfs || fail "rmmod checkpoint creator"
 	[ -s "$CKPT" ] || fail "checkpoint file missing or empty"
 	CKPT_BYTES=$(stat -c %s "$CKPT" 2>/dev/null || echo 0)
 	[ "$CKPT_BYTES" -ge 32 ] || fail "checkpoint too small ($CKPT_BYTES bytes)"
@@ -243,12 +243,12 @@ PY
 create_checkpoint
 
 # ---------------- load module for measurements ----------------
-stamp "loading module with rustfs_checkpoint=$CKPT"
-insmod "$KO" rustfs_checkpoint="$CKPT" || fail "insmod payload module"
-echo 1 > "$LP/rustfs_defer_release" || fail "set rustfs_defer_release=1"
-echo 0 > "$LP/rustfs_release_delay_ms" || fail "set rustfs_release_delay_ms=0"
-read -r LIVE_CTX_BASE < "$LP/rustfs_live_ctx" 2>/dev/null || LIVE_CTX_BASE=0
-read -r LIVE_CHUNKS_BASE < "$LP/rustfs_live_chunks" 2>/dev/null || LIVE_CHUNKS_BASE=0
+stamp "loading module with tmpdskfs_checkpoint=$CKPT"
+insmod "$KO" tmpdskfs_checkpoint="$CKPT" || fail "insmod payload module"
+echo 1 > "$LP/tmpdskfs_defer_release" || fail "set tmpdskfs_defer_release=1"
+echo 0 > "$LP/tmpdskfs_release_delay_ms" || fail "set tmpdskfs_release_delay_ms=0"
+read -r LIVE_CTX_BASE < "$LP/tmpdskfs_live_ctx" 2>/dev/null || LIVE_CTX_BASE=0
+read -r LIVE_CHUNKS_BASE < "$LP/tmpdskfs_live_chunks" 2>/dev/null || LIVE_CHUNKS_BASE=0
 [ "$LIVE_CTX_BASE" = 0 ] || fail "live_ctx baseline is $LIVE_CTX_BASE, expected 0"
 [ "$LIVE_CHUNKS_BASE" = 0 ] || fail "live_chunks baseline is $LIVE_CHUNKS_BASE, expected 0"
 assert_clean "after module load"
@@ -351,7 +351,7 @@ for state in restore scan update; do
 	mem_cur_before=$(cg_read memory.current)
 	mem_peak_before=$(cg_read memory.peak)
 	t_mount0=$(now)
-	timeout 300 mount -t rustfs "$BACK" "$STATE_MNT" || fail "state $state: mount failed"
+	timeout 300 mount -t tmpdskfs "$BACK" "$STATE_MNT" || fail "state $state: mount failed"
 	t_mount1=$(now)
 	mount_ms=$(( (t_mount1 - t_mount0) / 1000000 ))
 	mem_cur_after_mount=$(cg_read memory.current)
@@ -371,14 +371,14 @@ for state in restore scan update; do
 		fail "state update: no private backing bytes written"
 	fi
 
-	read -r rel_total_before < "$LP/rustfs_release_total_ns" 2>/dev/null || rel_total_before=0
+	read -r rel_total_before < "$LP/tmpdskfs_release_total_ns" 2>/dev/null || rel_total_before=0
 	t_umount0=$(now)
 	timeout 120 umount "$STATE_MNT" || fail "state $state: umount failed"
 	# Read the deferred queue state immediately; with delay=0 the kthread may
 	# already have finished by the time userspace runs, so 0 is possible.
-	read -r pending_after < "$LP/rustfs_release_pending" 2>/dev/null || pending_after=0
+	read -r pending_after < "$LP/tmpdskfs_release_pending" 2>/dev/null || pending_after=0
 	pending_after=${pending_after:-0}
-	read -r clear_ns < "$LP/rustfs_clear_last_ns" 2>/dev/null || clear_ns=0
+	read -r clear_ns < "$LP/tmpdskfs_clear_last_ns" 2>/dev/null || clear_ns=0
 	clear_ns=${clear_ns:-0}
 	t_umount1=$(now)
 	umount_ms=$(( (t_umount1 - t_umount0) / 1000000 ))
@@ -393,7 +393,7 @@ for state in restore scan update; do
 	# boundary between Clear and Release is tested deterministically with
 	# release_delay_ms in lifecycle_refs.sh; here we record the observed
 	# state and only reject private files with pending already at 0.
-	read -r pending_after_clear < "$LP/rustfs_release_pending" 2>/dev/null || pending_after_clear=0
+	read -r pending_after_clear < "$LP/tmpdskfs_release_pending" 2>/dev/null || pending_after_clear=0
 	pending_after_clear=${pending_after_clear:-0}
 	if [ "$pending_after" = 0 ] || [ "$pending_after_clear" = 0 ]; then
 		[ "$priv_after_clear_files" = 0 ] || \
@@ -403,7 +403,7 @@ for state in restore scan update; do
 	wait_release
 	rel_total=0
 	for _ in $(seq 1 200); do
-		read -r rel_total < "$LP/rustfs_release_total_ns" 2>/dev/null || rel_total=0
+		read -r rel_total < "$LP/tmpdskfs_release_total_ns" 2>/dev/null || rel_total=0
 		[ "${rel_total:-0}" != "${rel_total_before:-0}" ] && break
 		sleep 0.005
 	done
@@ -411,15 +411,15 @@ for state in restore scan update; do
 		fail "state $state: release_total_ns did not advance (Release did not run)"
 	t_release=$(now)
 	wait_release_ms=$(( (t_release - t_umount1) / 1000000 ))
-	read -r release_ns < "$LP/rustfs_release_last_ns" 2>/dev/null || release_ns=0
+	read -r release_ns < "$LP/tmpdskfs_release_last_ns" 2>/dev/null || release_ns=0
 	release_ns=${release_ns:-0}
 
 	mem_cur_after_release=$(cg_read memory.current)
 	mem_peak_after_release=$(cg_read memory.peak)
 	priv_after_release_bytes=$(priv_bytes)
 	priv_after_release_files=$(priv_files)
-	read -r live_ctx_after < "$LP/rustfs_live_ctx" 2>/dev/null || live_ctx_after=0
-	read -r live_chunks_after < "$LP/rustfs_live_chunks" 2>/dev/null || live_chunks_after=0
+	read -r live_ctx_after < "$LP/tmpdskfs_live_ctx" 2>/dev/null || live_ctx_after=0
+	read -r live_chunks_after < "$LP/tmpdskfs_live_chunks" 2>/dev/null || live_chunks_after=0
 	live_ctx_after=${live_ctx_after:-0}
 	live_chunks_after=${live_chunks_after:-0}
 	[ "$priv_after_release_files" = 0 ] || \
@@ -432,7 +432,7 @@ for state in restore scan update; do
 
 	# Next workspace: fresh clone must be usable to first ls/read.
 	t_next0=$(now)
-	timeout 300 mount -t rustfs "$BACK" "$NEXT_MNT" || fail "state $state: next-workspace mount failed"
+	timeout 300 mount -t tmpdskfs "$BACK" "$NEXT_MNT" || fail "state $state: next-workspace mount failed"
 	ls "$NEXT_MNT" > /dev/null || fail "state $state: next-workspace ls failed"
 	if [ "$N" -gt 0 ]; then
 		cat "$NEXT_MNT/pkg/d0000/f0000.bin" > /dev/null || \
@@ -480,7 +480,7 @@ for i in $(seq 1 "$CYCLES"); do
 	assert_clean "cycle $i before mount"
 
 	t_m0=$(now)
-	timeout 300 mount -t rustfs "$BACK" "$CYC_MNT" || fail "cycle $i: mount failed"
+	timeout 300 mount -t tmpdskfs "$BACK" "$CYC_MNT" || fail "cycle $i: mount failed"
 	t_m1=$(now)
 	mount_ms=$(( (t_m1 - t_m0) / 1000000 ))
 
@@ -490,12 +490,12 @@ for i in $(seq 1 "$CYCLES"); do
 	t_c1=$(now)
 	create_ms=$(( (t_c1 - t_c0) / 1000000 ))
 
-	read -r rel_total_before < "$LP/rustfs_release_total_ns" 2>/dev/null || rel_total_before=0
+	read -r rel_total_before < "$LP/tmpdskfs_release_total_ns" 2>/dev/null || rel_total_before=0
 	t_u0=$(now)
 	timeout 120 umount "$CYC_MNT" || fail "cycle $i: umount failed"
-	read -r pending_after < "$LP/rustfs_release_pending" 2>/dev/null || pending_after=0
+	read -r pending_after < "$LP/tmpdskfs_release_pending" 2>/dev/null || pending_after=0
 	pending_after=${pending_after:-0}
-	read -r clear_ns < "$LP/rustfs_clear_last_ns" 2>/dev/null || clear_ns=0
+	read -r clear_ns < "$LP/tmpdskfs_clear_last_ns" 2>/dev/null || clear_ns=0
 	clear_ns=${clear_ns:-0}
 	t_u1=$(now)
 	umount_ms=$(( (t_u1 - t_u0) / 1000000 ))
@@ -507,7 +507,7 @@ for i in $(seq 1 "$CYCLES"); do
 	wait_release
 	rel_total=0
 	for _ in $(seq 1 200); do
-		read -r rel_total < "$LP/rustfs_release_total_ns" 2>/dev/null || rel_total=0
+		read -r rel_total < "$LP/tmpdskfs_release_total_ns" 2>/dev/null || rel_total=0
 		[ "${rel_total:-0}" != "${rel_total_before:-0}" ] && break
 		sleep 0.005
 	done
@@ -515,13 +515,13 @@ for i in $(seq 1 "$CYCLES"); do
 		fail "cycle $i: release_total_ns did not advance"
 	t_rel=$(now)
 	wait_release_ms=$(( (t_rel - t_u1) / 1000000 ))
-	read -r release_ns < "$LP/rustfs_release_last_ns" 2>/dev/null || release_ns=0
+	read -r release_ns < "$LP/tmpdskfs_release_last_ns" 2>/dev/null || release_ns=0
 	release_ns=${release_ns:-0}
 
 	priv_rel_bytes=$(priv_bytes)
 	priv_rel_files=$(priv_files)
-	read -r live_ctx < "$LP/rustfs_live_ctx" 2>/dev/null || live_ctx=0
-	read -r live_chunks < "$LP/rustfs_live_chunks" 2>/dev/null || live_chunks=0
+	read -r live_ctx < "$LP/tmpdskfs_live_ctx" 2>/dev/null || live_ctx=0
+	read -r live_chunks < "$LP/tmpdskfs_live_chunks" 2>/dev/null || live_chunks=0
 	live_ctx=${live_ctx:-0}
 	live_chunks=${live_chunks:-0}
 	mem_cur=$(cg_read memory.current)
@@ -553,7 +553,7 @@ done
 
 wait_release
 assert_clean "after cycles"
-read -r PENDING_FINAL < "$LP/rustfs_release_pending" 2>/dev/null || PENDING_FINAL=0
+read -r PENDING_FINAL < "$LP/tmpdskfs_release_pending" 2>/dev/null || PENDING_FINAL=0
 PENDING_FINAL=${PENDING_FINAL:-0}
 [ "$PENDING_FINAL" = 0 ] || fail "final release_pending=$PENDING_FINAL"
 [ "$MAX_PENDING" -le 1 ] || fail "max pending=$MAX_PENDING exceeded 1"

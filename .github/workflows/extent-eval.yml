@@ -48,7 +48,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo build --release --manifest-path experiments/rust-fs/Cargo.toml \
-            -p kfs-engine-kernel --example extent_variants
+            -p tmpdskfs-engine-kernel --example extent_variants
           BIN=experiments/rust-fs/target/release/examples/extent_variants
           "$BIN" array check 1 1
           mkdir -p extent-eval
