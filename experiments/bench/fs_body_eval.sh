@@ -80,10 +80,10 @@ mount_fs() { # fs label [ext4_min_inodes]
 		else
 			mkfs.ext4 -q -F "$CUR_IMG" || return 1
 		fi
-		mount -o loop "$CUR_IMG" "$MNT" || return 1
+		timeout 120 mount -o loop "$CUR_IMG" "$MNT" || return 1
 		;;
 	tmpfs)
-		mount -t tmpfs -o size="$TMPFS_SIZE" tmpfs "$MNT" || return 1
+		timeout 120 mount -t tmpfs -o size="$TMPFS_SIZE" tmpfs "$MNT" || return 1
 		;;
 	rustfs|rustfs_old)
 		# Normal writer mount:, no rustfs_checkpoint=.
@@ -91,9 +91,9 @@ mount_fs() { # fs label [ext4_min_inodes]
 		[ "$fs" = rustfs_old ] && mod="$KO_OLD"
 		[ -n "$mod" ] || return 1
 		if grep -aq 'rustfs_mem_blocks' "$mod"; then
-			insmod "$mod" rustfs_mem_blocks=0 || return 1
+			timeout 60 insmod "$mod" rustfs_mem_blocks=0 || return 1
 		else
-			insmod "$mod" || return 1
+			timeout 60 insmod "$mod" || return 1
 		fi
 		CUR_IMG="$WORK/rustfs-$label.img"
 		if [ -z "${RUSTFS_MOUNT_SOURCE:-}" ]; then
@@ -101,9 +101,9 @@ mount_fs() { # fs label [ext4_min_inodes]
 		fi
 		local src=${RUSTFS_MOUNT_SOURCE:-$CUR_IMG}
 		if [ -n "${RUSTFS_MOUNT_OPTS:-}" ]; then
-			mount -t rustfs -o "$RUSTFS_MOUNT_OPTS" "$src" "$MNT" || return 1
+			timeout 120 mount -t rustfs -o "$RUSTFS_MOUNT_OPTS" "$src" "$MNT" || return 1
 		else
-			mount -t rustfs "$src" "$MNT" || return 1
+			timeout 120 mount -t rustfs "$src" "$MNT" || return 1
 		fi
 		;;
 	*)
