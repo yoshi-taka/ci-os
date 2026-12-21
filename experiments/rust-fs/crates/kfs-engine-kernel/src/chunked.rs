@@ -164,41 +164,70 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
         if i > self.len || self.len == self.capacity() || slots == 0 {
             return;
         }
-        let mut j = self.len;
-        while j > i {
-            let (sci, ssi) = Self::split(j - 1, slots);
-            let (dci, dsi) = Self::split(j, slots);
-
-            if sci == dci {
-                let Some(base) = self.data_mut(dci).map(|c| c.as_mut_ptr()) else {
+        let len = self.len;
+        // Move [i, len) to [i + 1, len + 1) one chunk at a time from high
+        // to low. A per-element loop in Rust visited every slot of every
+        // later chunk (quadratic for out-of-order sparse writes); ptr::copy
+        // moves each chunk's contiguous run in bulk and keeps the same
+        // sorted-array layout and fallible capacity contract.
+        let first_dst = core::cmp::min((i + 1) / slots, len / slots);
+        let mut c = len / slots;
+        loop {
+            let chunk_start = c * slots;
+            let lo = core::cmp::max(chunk_start, i + 1);
+            let hi = core::cmp::min(chunk_start + slots, len + 1);
+            if lo < hi {
+                let Some(cur_slice) = self.data_mut(c) else {
                     return;
                 };
-                // Safety: both slots are inside this chunk.
-                unsafe { base.add(dsi).write(base.add(ssi).read()) };
-            } else {
-                let Some(dst) = self.data_mut(dci).map(|c| c.as_mut_ptr()) else {
-                    return;
-                };
-                let Some(src) = self.data_mut(sci).map(|c| c.as_mut_ptr()) else {
-                    return;
-                };
-                // Safety: sci != dci, so the two chunks are disjoint.
-                unsafe { dst.add(dsi).write(src.add(ssi).read()) };
+                let cur = cur_slice.as_mut_ptr().cast::<T>();
+                if lo == chunk_start {
+                    // Destination slot 0 receives the previous chunk's last
+                    // element; the rest of this chunk shifts right by one.
+                    let prev_last = if c > 0 {
+                        let Some(prev) = self.data(c - 1) else {
+                            return;
+                        };
+                        // Safety: global index lo - 1 is in [i, len).
+                        Some(unsafe { prev.as_ptr().cast::<T>().add(slots - 1).read() })
+                    } else {
+                        None
+                    };
+                    let cnt = hi - lo - 1;
+                    if cnt > 0 {
+                        // Safety: slots [0, cnt) are initialized and
+                        // destination [1, cnt + 1) stays in this chunk.
+                        unsafe { core::ptr::copy(cur, cur.add(1), cnt) };
+                    }
+                    if let Some(v) = prev_last {
+                        // Safety: slot 0 is inside this chunk and now free
+                        // for the carried element.
+                        unsafe { cur.write(v) };
+                    }
+                } else {
+                    let cnt = hi - lo;
+                    let src_off = lo - 1 - chunk_start;
+                    let dst_off = lo - chunk_start;
+                    // Safety: source [src_off, src_off + cnt) is initialized
+                    // and destination [dst_off, dst_off + cnt) stays in
+                    // this chunk; ptr::copy handles overlap.
+                    unsafe {
+                        core::ptr::copy(cur.add(src_off), cur.add(dst_off), cnt)
+                    };
+                }
             }
-            j -= 1;
+            if c == first_dst {
+                break;
+            }
+            c -= 1;
         }
         let (ci, si) = Self::split(i, slots);
         let Some(chunk) = self.data_mut(ci) else {
             return;
         };
         // Safety: slot i is inside the chunk.
-        unsafe {
-            chunk
-                .as_mut_ptr()
-                .add(si)
-                .write(MaybeUninit::new(value))
-        };
-        self.len += 1;
+        unsafe { chunk.as_mut_ptr().cast::<T>().add(si).write(value) };
+        self.len = len + 1;
     }
 
     /// Remove at `i`, shifting later elements left.
@@ -213,22 +242,68 @@ impl<S: ChunkSource, T: 'static, const INLINE: usize, const INDEX: usize>
             // Safety: slot i is initialized.
             unsafe { chunk.as_mut_ptr().add(si).read().assume_init() }
         };
-        let mut j = i;
-        while j + 1 < self.len {
-            let (sci, ssi) = Self::split(j + 1, slots);
-            let (dci, dsi) = Self::split(j, slots);
-
-            if sci == dci {
-                let base = self.data_mut(dci)?.as_mut_ptr();
-                // Safety: both slots are inside this chunk.
-                unsafe { base.add(dsi).write(base.add(ssi).read()) };
-            } else {
-                let dst = self.data_mut(dci)?.as_mut_ptr();
-                let src = self.data_mut(sci)?.as_mut_ptr();
-                // Safety: dci != sci, so the two chunks are disjoint.
-                unsafe { dst.add(dsi).write(src.add(ssi).read()) };
+        // Move [i + 1, len) to [i, len - 1) one chunk at a time from low to
+        // high. Moving each chunk's run with ptr::copy avoids visiting every
+        // later element (and re-resolving its chunk) for each removal.
+        let last = self.len - 1;
+        if i < last {
+            let first_src = i / slots;
+            let last_src = last / slots;
+            let mut c = first_src;
+            loop {
+                let chunk_start = c * slots;
+                let lo = core::cmp::max(chunk_start, i);
+                let hi = core::cmp::min(chunk_start + slots, last);
+                if lo < hi {
+                    let Some(cur_slice) = self.data_mut(c) else {
+                        return None;
+                    };
+                    let cur = cur_slice.as_mut_ptr().cast::<T>();
+                    if hi == chunk_start + slots {
+                        // Last destination slot takes the next chunk's first
+                        // element; the rest of this chunk shifts left by one.
+                        let next_first = if c < last_src {
+                            let Some(next) = self.data(c + 1) else {
+                                return None;
+                            };
+                            // Safety: global index chunk_start + slots is in
+                            // [i + 1, len).
+                            Some(unsafe { next.as_ptr().cast::<T>().read() })
+                        } else {
+                            None
+                        };
+                        let cnt = hi - lo - 1;
+                        if cnt > 0 {
+                            let src_off = lo + 1 - chunk_start;
+                            let dst_off = lo - chunk_start;
+                            // Safety: source [src_off, src_off + cnt) is
+                            // initialized and destination starts one slot
+                            // earlier; ptr::copy handles overlap.
+                            unsafe {
+                                core::ptr::copy(cur.add(src_off), cur.add(dst_off), cnt)
+                            };
+                        }
+                        if let Some(v) = next_first {
+                            // Safety: the last slot is inside this chunk.
+                            unsafe { cur.add(slots - 1).write(v) };
+                        }
+                    } else {
+                        let cnt = hi - lo;
+                        let src_off = lo + 1 - chunk_start;
+                        let dst_off = lo - chunk_start;
+                        // Safety: source [src_off, src_off + cnt) is
+                        // initialized and destination stays within the chunk
+                        // shifted one slot earlier; ptr::copy handles overlap.
+                        unsafe {
+                            core::ptr::copy(cur.add(src_off), cur.add(dst_off), cnt)
+                        };
+                    }
+                }
+                if c == last_src {
+                    break;
+                }
+                c += 1;
             }
-            j += 1;
         }
         self.len -= 1;
         Some(out)

@@ -46,7 +46,37 @@ fn map(max_chunks: usize) -> ExtentMap<ChunkedExtents<StaticSource, MAX, 0>> {
 fn chunked_store() {
     matches_vec_store();
     grows_across_chunks();
+    insert_at_arbitrary_positions_matches_vec();
     exhaustion_is_fallible_and_leaves_state();
+}
+
+fn insert_at_arbitrary_positions_matches_vec() {
+    let mut got = ChunkedExtents::<StaticSource, MAX, 0>::new(StaticSource::new(MAX));
+    let mut want: Vec<Extent> = Vec::new();
+    for n in 0..(SLOTS * MAX) {
+        let pos = (n * 37) % (want.len() + 1);
+        let e = Extent {
+            foff: n as u64,
+            doff: n as u64 * 3,
+            len: 1,
+        };
+        got.try_reserve(1).unwrap();
+        got.insert_at(pos, e);
+        want.insert(pos, e);
+        assert_eq!(got.len(), want.len());
+        for (i, w) in want.iter().enumerate() {
+            assert_eq!(got.get(i), Some(w), "insert n={n} i={i}");
+        }
+    }
+    while !want.is_empty() {
+        let pos = (want.len() * 29) % want.len();
+        let removed = got.remove_at(pos);
+        assert_eq!(removed, Some(want.remove(pos)));
+        assert_eq!(got.len(), want.len());
+        for (i, w) in want.iter().enumerate() {
+            assert_eq!(got.get(i), Some(w), "remove len={} i={i}", want.len());
+        }
+    }
 }
 
 fn matches_vec_store() {
