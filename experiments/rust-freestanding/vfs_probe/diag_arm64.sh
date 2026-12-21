@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -u
+variant="${1:-python5}"
 dmesg -c > /dev/null 2>&1 || true
 rm -rf /tmp/rf-m /tmp/rf.img /tmp/rf.img.priv.* /tmp/w.out /tmp/w.err
 mkdir -p /tmp/rf-m
@@ -7,21 +8,46 @@ insmod experiments/rust-freestanding/vfs_probe/rustfs_probe.ko
 truncate -s 128M /tmp/rf.img
 mount -t rustfs /tmp/rf.img /tmp/rf-m
 touch /tmp/rf-m/f
-python3 -c 'open("/tmp/rf-m/f", "w").write("hello")' > /tmp/w.out 2> /tmp/w.err &
+case "$variant" in
+python5)
+	python3 -c 'open("/tmp/rf-m/f", "w").write("hello")' > /tmp/w.out 2> /tmp/w.err &
+	;;
+python6)
+	python3 -c 'open("/tmp/rf-m/f", "w").write("hello\n")' > /tmp/w.out 2> /tmp/w.err &
+	;;
+echo6)
+	sh -c 'echo hello > /tmp/rf-m/f' > /tmp/w.out 2> /tmp/w.err &
+	;;
+dd)
+	dd if=/dev/zero of=/tmp/rf-m/f bs=65536 count=1 > /tmp/w.out 2> /tmp/w.err &
+	;;
+*)
+	echo "unknown variant" >&2
+	exit 2
+	;;
+esac
 p=$!
 stage() {
 	cat /sys/module/rustfs_probe/parameters/rustfs_diag_stage 2>/dev/null || echo NA
 }
-for i in 1 2 3 4; do
+for i in 1 2 3; do
 	sleep 1
-	state=$(awk '/^State:/{print $2,$3}' "/proc/$p/status" 2>/dev/null || echo gone)
-	wchan=$(cat "/proc/$p/wchan" 2>/dev/null || echo NA)
-	echo "stage_t$i=$(stage) pid=$p state=$state wchan=$wchan"
+	if [ -e "/proc/$p" ]; then
+		state=$(awk '/^State:/{print $2,$3}' "/proc/$p/status" 2>/dev/null || echo gone)
+		wchan=$(cat "/proc/$p/wchan" 2>/dev/null || echo NA)
+	else
+		state=gone
+		wchan=NA
+	fi
+	echo "stage_t$i=$(stage) variant=$variant pid=$p state=$state wchan=$wchan"
 done
 echo "w.err:"
 cat /tmp/w.err 2>/dev/null || true
-kill -9 "$p" 2>/dev/null || true
+echo "file_size=$(stat -c %s /tmp/rf-m/f 2>/dev/null || echo NA)"
+if [ -e "/proc/$p" ]; then
+	kill -9 "$p" 2>/dev/null || true
+fi
 echo "dmesg-tail:"
-dmesg | tail -20 2>/dev/null || true
+dmesg | tail -10 2>/dev/null || true
 echo DIAG_DONE
 exit 0

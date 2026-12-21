@@ -13,7 +13,11 @@ permissions:
 
 jobs:
   stage:
-    name: arm64-write-stages
+    name: arm64-write-${{ matrix.variant }}
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [python5, python6, echo6, dd]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     steps:
@@ -28,4 +32,4 @@ jobs:
           sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
           python3 experiments/rust-freestanding/vfs_probe/diag_stage.py
           make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
-          sudo bash experiments/rust-freestanding/vfs_probe/diag_arm64.sh
+          sudo bash experiments/rust-freestanding/vfs_probe/diag_arm64.sh "${{ matrix.variant }}"
