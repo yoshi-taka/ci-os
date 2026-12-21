@@ -48,7 +48,7 @@ jobs:
             > vfs-probe-x86_64/insn-audit.txt || true
       - name: kernel log
         if: always()
-        run: sudo sh -c 'dmesg > vfs-probe-x86_64/dmesg-runner.txt' || true
+        run: sudo sh -c 'mkdir -p vfs-probe-x86_64 && dmesg > vfs-probe-x86_64/dmesg-runner.txt' || true
 
       - name: upload
         if: always()

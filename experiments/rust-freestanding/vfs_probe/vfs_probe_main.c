@@ -1754,8 +1754,13 @@ static int rustfs_atomic_open(struct inode *dir, struct dentry *dentry,
 			return (int)err;
 		}
 		file->f_mode |= FMODE_CREATED;
-		d_instantiate(dentry, inode);
-		return finish_no_open(file, NULL);
+		/* d_splice_alias handles the in-lookup dentry that atomic_open
+		 * receives; plain d_instantiate is only for the non-lookup VFS
+		 * create path. Regular files never get an alias back. */
+		res = d_splice_alias(inode, dentry);
+		if (IS_ERR(res))
+			return PTR_ERR(res);
+		return finish_no_open(file, res);
 	}
 	/* Existing name: enforce O_EXCL in the adapter, not Core. */
 	if (want_create && (open_flag & O_EXCL)) {
