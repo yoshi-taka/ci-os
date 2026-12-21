@@ -1,0 +1,139 @@
+name: extent-eval
+
+# ExtentMap scaling measurements for 1..100k extents. Reports time, moved
+# elements/bytes, memory, and arm64 PMU instructions/cycles/misses when
+# available; no unavailable PMU values are invented.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  extent:
+    name: extent ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: x86_64 }
+          - { runner: ubuntu-24.04-arm, arch: arm64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: install perf on arm64
+        if: matrix.arch == 'arm64'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq linux-tools-common linux-tools-generic "linux-tools-$(uname -r)" || true
+      - name: run extent scaling matrix
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          cargo build --release --manifest-path experiments/rust-fs/Cargo.toml \
+            -p kfs-engine-kernel --example extent_bench
+          BIN=experiments/rust-fs/target/release/examples/extent_bench
+          mkdir -p extent-eval
+          python3 - "$BIN" "$ARCH" > extent-eval/extent-eval.csv <<'PY'
+          import csv, os, subprocess, sys
+          bin_path, arch = sys.argv[1], sys.argv[2]
+          events = [
+              ("cycles", "cycles_per_op"),
+              ("instructions", "instructions_per_op"),
+              ("L1-dcache-loads", "L1_dcache_loads_per_op"),
+              ("L1-dcache-load-misses", "L1_dcache_load_misses_per_op"),
+          ]
+          cols = [
+              "arch", "pmu_available", "mode", "n", "ops", "ns_per_op",
+              "build_ns", "moved_elems", "moved_bytes", "mem_bytes",
+          ] + [c for _, c in events]
+          def parse(text):
+              line = next((l for l in text.splitlines() if l.startswith("mode=")), None)
+              if not line:
+                  raise RuntimeError(text[-400:])
+              return dict(p.split("=", 1) for p in line.split(",") if "=" in p)
+          def parse_perf(path):
+              vals = {}
+              if not os.path.exists(path):
+                  return vals
+              for line in open(path, errors="replace"):
+                  f = line.strip().split(",")
+                  if len(f) >= 3:
+                      try:
+                          vals[f[2]] = float(f[0])
+                      except ValueError:
+                          pass
+              return vals
+          pmu = arch == "arm64"
+          if pmu:
+              subprocess.run(
+                  ["sudo", "perf", "stat", "-x,", "-e", ",".join(e[0] for e in events),
+                   "-o", "/tmp/extent-pmu-probe.csv", "--", "true"],
+                  capture_output=True, text=True,
+              )
+              pmu = bool(parse_perf("/tmp/extent-pmu-probe.csv"))
+          w = csv.DictWriter(sys.stdout, fieldnames=cols)
+          w.writeheader()
+          for n in (1, 2, 8, 100, 1000, 25000, 100000):
+              for mode in ("lookup", "insert_random", "overwrite", "truncate"):
+                  ops = n if mode == "insert_random" else 100000
+                  cmd = [bin_path, mode, str(n), str(ops)]
+                  perf_run = False
+                  if pmu:
+                      perf_run = True
+                      r = subprocess.run(
+                          ["sudo", "perf", "stat", "-x,", "-e", ",".join(e[0] for e in events),
+                           "-o", "/tmp/extent-mode-perf.csv", "--"] + cmd,
+                          check=True, capture_output=True, text=True,
+                      )
+                      out = r.stdout
+                  else:
+                      out = subprocess.check_output(cmd, text=True)
+                  d = parse(out)
+                  row = {
+                      "arch": arch, "pmu_available": "true" if pmu else "false",
+                      "mode": mode, "n": d["n"], "ops": d["ops"],
+                      "ns_per_op": d["ns_per_op"], "build_ns": d["build_ns"],
+                      "moved_elems": d["moved_elems"], "moved_bytes": d["moved_bytes"],
+                      "mem_bytes": d["mem_bytes"],
+                  }
+                  vals = parse_perf("/tmp/extent-mode-perf.csv") if perf_run else {}
+                  base = {}
+                  if pmu and mode != "insert_random":
+                      subprocess.run(
+                          ["sudo", "perf", "stat", "-x,", "-e", ",".join(e[0] for e in events),
+                           "-o", "/tmp/extent-setup-perf.csv", "--", bin_path, "setup",
+                           str(n), "0"],
+                          check=True, capture_output=True, text=True,
+                      )
+                      base = parse_perf("/tmp/extent-setup-perf.csv")
+                  for ev, col in events:
+                      if pmu and ev in vals:
+                          denom = max(1, int(d["ops"]))
+                          if mode == "insert_random":
+                              row[col] = f"{vals[ev] / denom:.6f}"
+                          elif ev in base:
+                              row[col] = f"{(vals[ev] - base[ev]) / denom:.6f}"
+                          else:
+                              row[col] = ""
+                      else:
+                          row[col] = ""
+                  w.writerow(row)
+          PY
+          python3 - <<'PY'
+          import csv
+          rows = list(csv.DictReader(open("extent-eval/extent-eval.csv")))
+          if len(rows) != 28:
+              raise SystemExit(f"expected 28 extent rows, got {len(rows)}")
+          print(open("extent-eval/extent-eval.csv").read())
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: extent-eval-${{ matrix.arch }}
+          path: extent-eval/
+          retention-days: 30
+          if-no-files-found: warn
