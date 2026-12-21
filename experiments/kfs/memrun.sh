@@ -112,7 +112,7 @@ SAMPLER=$!
 (
 	# The child writes its own pid before exec so the workload and all its
 	# children are inside the cgroup from the start; the harness stays out.
-	echo $$ > "$CG/cgroup.procs" || exit 2
+	echo "$BASHPID" > "$CG/cgroup.procs" || exit 2
 	exec /usr/bin/time -f "$LABEL,%e,%U,%S,%M" -o "$OUT/$LABEL.time" "$@"
 ) &
 CHILD=$!
