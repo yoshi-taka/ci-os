@@ -78,7 +78,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [wp_nox, wp_fixed]
+        variant: [wp_r, wp_n, wp_d]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 4
     steps:
@@ -104,18 +104,16 @@ jobs:
           open(p, "w").write(s)
           rp = "experiments/rust-freestanding/vfs_probe/vfs_probe_rust.rs"
           r = open(rp).read()
-          if v == "wp_nox":
-              a = "    let _g = Guard::new(ctx);\n    unsafe { kfs_stat_extent() };\n    if doffs.is_null() || lens.is_null() || is_new.is_null() || count.is_null() || max == 0 {\n        return -22;\n    }"
-              b = "    if doffs.is_null() || lens.is_null() || is_new.is_null() || count.is_null() || max == 0 {\n        return -22;\n    }"
-              if a not in r:
-                  raise SystemExit("wp_nox anchor")
-              r = r.replace(a, b, 1)
-          elif v == "wp_fixed":
-              a = "    let Some(end) = pos.checked_add(len) else { return -75 };"
-              b = "    if doffs.is_null() || lens.is_null() || is_new.is_null() || count.is_null() || max == 0 {\n        return -22;\n    }\n    unsafe { doffs.write(0); lens.write(len); is_new.write(0); *count = 1; }\n    return len as i64;\n    let Some(end) = pos.checked_add(len) else { return -75 };"
-              if a not in r:
-                  raise SystemExit("wp_fixed anchor")
-              r = r.replace(a, b, 1)
+          a = "    let Some(end) = pos.checked_add(len) else { return -75 };"
+          if v == "wp_r":
+              b = "    let v = reusable_extent(ctx, h, pos); unsafe { *count = v.is_some() as u32; }\n    return -22;\n    let Some(end) = pos.checked_add(len) else { return -75 };"
+          elif v == "wp_n":
+              b = "    let end = pos.saturating_add(len); let v = next_reusable_start(ctx, h, pos, end); unsafe { *count = v as u32; }\n    return -22;\n    let Some(end) = pos.checked_add(len) else { return -75 };"
+          else:
+              b = "    let v = dense_alloc(ctx, len); unsafe { *count = v.unwrap_or(0) as u32; }\n    return -22;\n    let Some(end) = pos.checked_add(len) else { return -75 };"
+          if a not in r:
+              raise SystemExit("helper anchor")
+          r = r.replace(a, b, 1)
           open(rp, "w").write(r)
           PATCH
           make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
@@ -128,7 +126,7 @@ jobs:
             truncate -s 128M /tmp/rf.img
             mount -t rustfs /tmp/rf.img /tmp/rf-m
             case "$VARIANT" in
-              wp_early|wp_noguard|wp_nox|wp_fixed)
+              wp_early|wp_noguard|wp_nox|wp_fixed|wp_r|wp_n|wp_d)
                 touch /tmp/rf-m/f
                 echo hello > /tmp/rf-m/f || true
                 dmesg | tail -8
