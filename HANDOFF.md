@@ -23,6 +23,15 @@ release candidate `v0.1.0-rc2` として固定。次のセッションはこの�
 
 ## 直近の green
 
+- Round 12（Action prebuilt bundle 同梱・単一配布物化・導入 network 削除）:
+  - `module-release` `50859486212`（x86_64 azure/aws + arm64 azure の `.bundle` 公開）
+  - `rustfs-action` self-test `50859863852`（10/10、bundled no-release-network、
+    single release bundle、post cleanup 含む）
+  - 第三者 `use.yml` `50859868936`（15/15、release host 遮断 + rustc/headers なしで
+    `module-origin=bundled`、全 prebuilt hit も bundled）
+  - `action-intro-perf.yml` `50860305736`（bundled local median 42.6/56.4 ms、
+    action total 56.6/70.9 ms、download 0、<100 ms 目標達成。Action取得込み
+    median 516.3/671.6 ms vs 旧 fetch 1122.7/710.9 ms）
 - Round 11（RC固定・動作確認/性能評価分離）:
   - 動作確認（第三者 `use.yml`）`50800259921`（15/15、timing 閾値なし）
   - 導入性能評価 `action-intro-perf.yml` `50801125893`（x86_64/arm64 各3 shard、
@@ -67,22 +76,28 @@ release candidate `v0.1.0-rc2` として固定。次のセッションはこの�
   per-ctx lock、Clear（論理破棄）と Release（kthread による物理回収）の分離、
   lifecycle 計測用の module parameter（clear/release ns、live_ctx、live_chunks）。
 - 導入 Action: リポジトリ直下 `action.yml`（main + post cleanup）。
-  - 対応 kernel の prebuilt を `modules` release から自動取得し、検証後 insmod/mount。
-    検証は Node crypto によるオフラインの Sigstore 検証（DSSE、Fulcio 鎖、
-    workflow SAN、github-hosted、Rekor SET、subject SHA-256）と vermagic・
-    module 名・FS revision。prebuilt 経路は rustc / kernel headers / gh CLI 不要。
-  - `module-source`（prebuilt / build / fallback）と `timings` を出力。
+  - 対応 kernel の prebuilt を `.github/rustfs-action/modules/*.bundle` に同梱し、
+    module bytes + sha256 + attestation を単一 `.bundle` にまとめて保持。同梱経路は
+    追加 network なしで検証（sha256 / modinfo / Sigstore attestation）後 insmod/mount。
+  - 同梱にない kernel は `modules` release の単一 `.bundle` asset を 1 通信で取得。
+    旧 3 asset は互換 fallback。prebuilt 経路は rustc / kernel headers / gh CLI 不要。
+  - `module-source`（prebuilt / build / fallback）、`module-origin`（bundled /
+    release / explicit / build / none）、`timings` を出力。
   - 非空 mount point・非空 backing は拒否して fallback（既存データを壊さない）。
   - post cleanup は `/proc/self/mountinfo` で自分の rustfs mount だけを解除。
   - `prebuilt-module` + `prebuilt-sha256` の明示指定にも対応。
-- `module-release` workflow が複数 runner kernel 向けの module、`.sha256`、
-  `.attestation.jsonl` を `modules` release へ公開。
+- `module-release` workflow が複数 runner kernel 向けの単一 `.bundle`（module +
+  sha256 + attestation）と互換用 `.ko`/`.sha256`/`.attestation.jsonl` を `modules`
+  release へ公開。
 
 ## 完了した検証
 
 1. **導入時間**: prebuilt 自動取得 8/8 hit（azure/aws）、rustc/headers を隠しても成功。
    total 424–597 ms（8 runner 中央値 435 ms）、verify 14–30 ms。
-   fallback と未対応 kernel も安全に確認。
+   fallback と未対応 kernel も安全に確認。Round 12 で Action 同梱 bundle に移行し、
+   release network 遮断下で bundled mount（module-origin=bundled、download_ms なし）、
+   同一 job 内追加操作でも load 1 回、module制御 local 42.6/56.4 ms・action total
+   56.6/70.9 ms を確認（`REQUIREMENTS.md` round 12）。
 2. **Lifecycle 最終検証**: 0/10k/100k/1M × restore/scan/update、反復 20/5 回、
    1M の Clear / Release / 次 workspace 利用可能時間、open fd / dirty mmap +
    writeback / dir fd / 並行操作 / setup 失敗 rollback / Release unlink 失敗 /

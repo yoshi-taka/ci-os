@@ -17,6 +17,12 @@ listed GitHub Actions runs.
   `.attestation.jsonl` bundles for `7.0.0-1020-azure` and `7.0.0-1018-aws`.
 - `rustfs-action` self-test run `50621883838`: 5/5 jobs green, including
   post-cleanup mount ownership.
+- Bundled-action round 12: `module-release` `50859486212` published single
+  `.bundle` assets; self-test `50859863852` (10/10) and third-party
+  `50859868936` (15/15) passed with GitHub release hosts blocked and
+  `module-origin=bundled`; introduction comparison run `50860305736` is under
+  `action-intro-50860305736/` (bundled action total 70.9/56.6 ms median on
+  x86_64/arm64, local 56.4/42.6 ms, with zero module download).
 
 ## Workspace lifecycle
 

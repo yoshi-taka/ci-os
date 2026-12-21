@@ -29,7 +29,8 @@ Inputs: `mount-point` (required), `source`, `checkpoint`
 (default 0), `reuse-backing` (default false), `prebuilt-module`,
 `prebuilt-sha256`, `fallback` (default true).
 Outputs: `mounted`, `fallback`, `module-source` (`prebuilt`, `build`, or
-`fallback`), `timings` (`download_ms`, `verify_ms`, `build_ms`, `insmod_ms`,
+`fallback`), `module-origin` (`bundled`, `release`, `explicit`, `build`, or
+`none`), `timings` (`download_ms`, `verify_ms`, `build_ms`, `insmod_ms`,
 `mount_ms`, `total_ms` for the steps that ran).
 
 ## Module acquisition and verification
@@ -40,23 +41,34 @@ source when no verified module is available:
 1. `prebuilt-module` + `prebuilt-sha256`: the caller pins the exact bytes.
    The hash, `vermagic` for `uname -r`, module name `rustfs_probe`, and
    embedded FS revision (`rustfs_fs_rev`) are checked. The source-build path
-   (headers, `rustc`, rustup target) is not touched.
-2. Automatic release fetch: when the action itself is from
-   `yoshi-taka/ci-os`, it fetches
-   `rustfs_probe-<uname -r>-<arch>-r<rev>.ko`, its `.sha256` and its
-   `.attestation.jsonl` from the `modules` release in parallel. A matching
-   `.sha256` from the same release is treated as consistency checking, not as
-   authenticity: the action verifies the attestation bundle itself with Node
-   crypto against the pinned Sigstore trusted root shipped in the action. It
-   checks the DSSE signature, the Fulcio certificate chain, the certificate
-   workflow SAN (`yoshi-taka/ci-os/.github/workflows/module-release.yml`), the
-   `github-hosted` provenance environment, the Rekor signed entry timestamp,
-   and the SLSA subject SHA-256 bound to the downloaded file name and bytes.
-   The same `vermagic`, module name and FS revision checks apply. This path
-   needs neither kernel headers, `rustc`, nor the `gh` CLI.
-3. Source build: installs headers if needed, requires `rustc`, adds the
+   (headers, `rustc`, rustup target) is not touched. (`module-origin=explicit`.)
+2. Bundled module in the action repository: the action ships a single
+   `.bundle` file per supported kernel/arch under
+   `.github/rustfs-action/modules/` (for the current supported kernels,
+   3 files, about 393-400 KB each). The bundle is one gzip-compressed JSON
+   object containing the module bytes, its sha256 and the signed
+   `.attestation.jsonl` text. The action decodes it, checks the module sha256,
+   checks `vermagic`/name/`rustfs_fs_rev` via `modinfo`, and runs the full
+   offline Sigstore attestation verification (DSSE, Fulcio chain, workflow
+   SAN, `github-hosted`, Rekor SET, subject digest) against the extracted
+   module bytes. No release download or other network request is made on this
+   path (`module-origin=bundled`, no `download_ms`).
+3. Automatic release fetch: when the action itself is from
+   `yoshi-taka/ci-os` and the bundled file does not match the running kernel,
+   it fetches the single
+   `rustfs_probe-<uname -r>-<arch>-r<rev>.bundle` asset from the `modules`
+   release (one request; contains module, sha256 and attestation). It runs the
+   same verification. If no `.bundle` asset exists (older release), it falls
+   back to the legacy three assets (`.ko`, `.sha256`,
+   `.attestation.jsonl`) with the same checks. The release `.sha256` is
+   consistency checking, not the trust anchor; the attestation signature and
+   subject digest bound to the file bytes are verified with Node crypto
+   against the pinned Sigstore trusted root shipped in the action. This path
+   needs neither kernel headers, `rustc`, nor the `gh` CLI
+   (`module-origin=release`).
+4. Source build: installs headers if needed, requires `rustc`, adds the
    bare-metal target, and runs `make`. This is the only path that needs the
-   Rust toolchain and kernel headers.
+   Rust toolchain and kernel headers (`module-origin=build`).
 
 If acquisition or verification fails, the action logs the reason and uses the
 next path. If the build is unavailable or the module cannot be loaded/mounted,
@@ -64,9 +76,17 @@ it falls back as described below. `module-source=fallback` is always used for
 a skipped mount so a fallback success is never reported as a prebuilt success.
 
 `timings` measures the action's own steps in milliseconds; `total_ms` runs
-from the start of the action script to the mounted workspace. `download_ms`
-and `verify_ms` are present only on the release-fetch path, `build_ms` only on
-the source-build path, and `insmod_ms`/`mount_ms` on any mounted path.
+from the first line of the action script to the mounted workspace.
+`download_ms` is present only when the release-fetch path ran (the bundled
+path has no download step), `verify_ms` includes bundle decode + sha256 +
+`modinfo` + Sigstore attestation verification on prebuilt paths, `build_ms`
+only on the source-build path, and `insmod_ms`/`mount_ms` on any mounted path.
+
+`module-release.yml` builds the kernel-matched modules, attests them, and
+publishes both the single `.bundle` distribution asset and legacy `.ko` +
+`.sha256` + `.attestation.jsonl` assets (the latter kept for older action
+references). `experiments/bench/module_bundle.py` creates the deterministic
+gzip JSON bundle.
 
 ## Verification vs performance evaluation
 
@@ -76,19 +96,37 @@ Behavioral verification and timing evaluation are separate:
   `yoshi-taka/ci-os-action-test` workflow) assert only that the workspace
   mounted with the expected source (`prebuilt` / `build` / `fallback`), that
   `findmnt` reports `rustfs` for real mounts, that fallback preserves existing
-  data, and that files can be written/read. They do not fail on timing.
+  data, and that files can be written/read. They do not fail on timing. The
+  bundled jobs block GitHub release hosts after action acquisition, require
+  `module-origin=bundled`, no `download_ms`, and check that the module is
+  loaded exactly once while later workspace operations do not reload it
+  (self-test run `50859863852`, all 10 jobs success; third-party run
+  `50859868936` on the same commit, 15/15 success). A separate job hides the
+  bundled files and verifies the single release `.bundle` path
+  (`module-origin=release`, one bundle request, download 349.5 ms / total
+  416.4 ms).
 - `.github/workflows/action-intro-perf.yml` measures introduction time on
-  x86_64 and arm64 GitHub-hosted runners (3 shards per architecture). It
-  records `download_ms`, `verify_ms`, `insmod_ms`, `mount_ms`,
-  `local_intro_ms` (verify + insmod + mount) and `total_ms` as CSV artifacts.
-  The target remains `< 1000 ms`; the product-controlled local introduction is
-  gated at `< 1000 ms` median, while the network-inclusive total is reported
-  with `total_meets_target` and a warning when GitHub release download latency
-  alone exceeds the target (external network variance is not a behavior-test
-  failure). Run `50801125893` measured local medians of 40.6 ms arm64 and
-  68.9 ms x86_64; end-to-end total medians were 2,538.5 / 2,524.5 ms because
-  release downloads took 2.3-3.2 s on that runner network, while run
-  `50773977510` had measured 657.4 / 447.2 ms.
+  x86_64 and arm64 GitHub-hosted runners (3 shards per architecture) for both
+  the bundled action and the previous release-fetch action ref. It records
+  `download_ms`, `verify_ms`, `insmod_ms`, `mount_ms`, `local_intro_ms`
+  (verify + insmod + mount) and `total_ms` as CSV artifacts. The target remains
+  `< 1000 ms` for end-to-end action time and `< 100 ms` for the
+  module-controlled additional introduction cost. Run `50860305736`:
+  - bundled: x86_64 local median **56.4 ms** / total **70.9 ms**; arm64 local
+    **42.6 ms** / total **56.6 ms**; `download_ms` absent (0 network) on all 6
+    samples.
+  - previous release-fetch ref: x86_64 download median **338.4 ms** / total
+    **393.3 ms**; arm64 download median **414.5 ms** / total **469.9 ms**.
+  - Including GitHub runner Action acquisition (parsed from runner logs;
+    network-noisy): bundled x86_64 median 584.8 ms acquisition + 70.9 ms =
+    **671.6 ms**; arm64 457.8 + 56.6 = **516.3 ms**. Previous fetch ref:
+    x86_64 339.7 + 393.3 = **710.9 ms**; arm64 611.4 + 469.9 = **1122.7 ms**.
+    The bundled repository archive is 2.04 MB gzip vs 0.83 MB before (the
+    three bundle files add 1.2 MB), so Action acquisition itself is still
+    platform/network-dominated; the module runtime cost is below 100 ms and
+    the extra release-download network is gone. Earlier run `50801125893`
+    measured the same old fetch action at local medians 40.6/68.9 ms and
+    network-dependent totals 2.5 s when GitHub release downloads were slow.
 - FS body performance (`fs-body-eval.yml`) and Action workload comparison
   (`action-compare.yml`) are also performance evaluations, not behavior
   gates.
@@ -135,25 +173,26 @@ anything.
 
 Tested on the GitHub-hosted `ubuntu-24.04` x86_64 runners (Linux 7.0 Azure
 and AWS kernels) and `ubuntu-24.04-arm` arm64 runners (Linux 7.0
-`7.0.0-1020-azure`). The `modules` release carries an attested module
-(`.ko`, `.sha256`, `.attestation.jsonl`) for each published kernel release and
-architecture; x86_64 and arm64 prebuilt modules are built by the same
-`module-release` workflow. Any kernel without a matching asset uses the
-source-build path when headers and `rustc` are available, and falls back
-otherwise.
+`7.0.0-1020-azure`). The action repository bundles attested single-file
+`.bundle` modules for these current kernels under
+`.github/rustfs-action/modules/` (x86_64 azure/aws and arm64 azure); the
+`modules` release also carries the same single `.bundle` distribution plus
+legacy `.ko` / `.sha256` / `.attestation.jsonl` assets for older action refs.
+Any kernel without a matching bundled/release module uses the source-build
+path when headers and `rustc` are available, and falls back otherwise.
 
-Third-party verification (`yoshi-taka/ci-os-action-test`, run `50773977510`,
-15/15 jobs success) downloads and offline-verifies the release module without
-`rustc`, kernel headers, or the `gh` CLI on both architectures:
-`mounted=true fallback=false module-source=prebuilt`, actual `findmnt` fstype
-`rustfs`, total 447.2 ms on x86_64 and 657.4 ms on arm64 (network download
-dominates: 395.9 / 602.7 ms; verify 15.5 / 15.0 ms; insmod 10.7 / 13.0 ms;
-mount 10.8 / 10.9 ms). Prebuilt-hit and fallback jobs also pass on both
-architectures. The repository self-test (`rustfs-action.yml`, run
-`50773764777`) is 7/7 success, including explicit prebuilt-module,
-non-empty-mount fallback, existing-backing preservation, and post cleanup.
-`module-release` run `50773383092` published the x86_64 and arm64
-`7.0.0-1020-azure` assets to the `modules` release.
+Third-party verification (`yoshi-taka/ci-os-action-test`, run `50859868936`,
+15/15 jobs success) blocks GitHub release hosts after action acquisition and
+still mounts the prebuilt module from the action bundle without `rustc`,
+kernel headers, or the `gh` CLI on both architectures:
+`mounted=true fallback=false module-source=prebuilt module-origin=bundled`,
+no `download_ms`, actual `findmnt` fstype `rustfs`. The repository self-test
+(`rustfs-action.yml`, run `50859863852`, 10/10 success) includes the same
+blocked-network bundled checks for x86_64 and arm64, verifies one module load
+in the job and no reload after later workspace operations, and exercises the
+single release `.bundle` fallback path (one bundle request, download 349.5 ms /
+total 416.4 ms). `module-release` run `50859486212` published the x86_64
+azure/aws and arm64 azure `.bundle` assets alongside legacy assets.
 
 ## Benchmarks
 
@@ -172,6 +211,15 @@ runner, 4 vCPU, 16 GiB):
   mount): 0.42-0.60 s in single-run timing and 0.34-0.63 s across 8 runners
   (runs `50621757003`, `50621795535`, `50621832065`, `50621881475`); no rustc,
   kernel headers, or `gh` CLI required.
+- Bundled prebuilt introduction (run `50860305736`, x86_64/arm64, 3 shards):
+  no release download; module-controlled runtime median 70.9 ms x86_64 /
+  56.6 ms arm64 (verify+bundle decode+Sigstore+insmod+mount), below the
+  100 ms additional Introduction target. Previous release-fetch action runtime
+  was 393.3 / 469.9 ms (download medians 338.4 / 414.5 ms). Including GitHub
+  Action acquisition parsed from runner logs, median full time was
+  671.6 ms x86_64 / 516.3 ms arm64 bundled vs 710.9 / 1122.7 ms release-fetch;
+  Action acquisition itself is platform/network-noisy and the action archive
+  grew from 0.83 MB to 2.04 MB gzip with the three bundled modules.
 - 100k-file cache restore through the action (same runner, random order, 5
   repeats, run `50621958898`): total p50 3.57 s RustFS vs 12.23 s ext4 (0.29x),
   peak memory 1.29 GiB vs 2.91 GiB, image 15.3 MB vs 1.06 GB. OSS build/test
@@ -187,6 +235,8 @@ is charged to the job. The shared image itself is outside the cgroup
 
 - `experiments/rust-freestanding/vfs_probe/run.sh`: VFS integration suite.
 - `experiments/bench/clone_matrix.sh`: workspace generation matrix.
+- `experiments/bench/module_bundle.py`: packages a `.ko`, `.sha256` and
+  `.attestation.jsonl` into one `.bundle`.
 - `experiments/bench/action_compare.sh`: one-runner ext4 comparison through the
   action's prebuilt path (pnpm cold install, cache restore, OSS build/test).
 - `experiments/bench/lifecycle_sweep.sh` + `lifecycle_refs.sh`: 0/10k/100k/1M

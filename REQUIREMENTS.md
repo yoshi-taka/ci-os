@@ -562,3 +562,55 @@ Core 境界チェックを通過させる。
 
 - **状態**: 実装は固定済み。動作確認・性能評価の分離と残候補の限定を文書化し、
   `action-intro-perf.yml` は登録・実行可能な状態。製品コードの追加変更はない。
+
+### 追加ラウンド 12: 導入の追加ネットワーク削減（Action同梱・単一bundle・全導入時間比較）（2026-12-21）
+
+**実装**（ファイルシステム本体の実装は変えない）:
+
+- Action リポジトリ（`.github/rustfs-action/modules/`）に prebuilt module を同梱。
+  対応 3 kernel/arch（x86_64 `7.0.0-1020-azure` / `7.0.0-1018-aws`、arm64
+  `7.0.0-1020-azure`）を、module bytes + sha256 + `.attestation.jsonl` を 1 ファイルに
+  まとめた gzip JSON `.bundle`（各 393–400 KB、計 1.2 MB）として保持する。
+- `main.js` は explicit prebuilt → 同梱 bundle → release の単一 `.bundle` asset →
+  旧 3 asset → source build の順。同梱 bundle は展開後に sha256、`modinfo`
+  (`vermagic`/名前/`rustfs_fs_rev`)、Sigstore attestation のオフライン検証
+  （DSSE、Fulcio 鎖、workflow SAN、`github-hosted`、Rekor SET、subject digest）を
+  省略しない。`module-origin` output（`bundled`/`release`/`explicit`/`build`/`none`）を
+  追加し、同梱経路では `download_ms` を出さず追加ネットワーク通信を行わない。
+- `module-release.yml` は `experiments/bench/module_bundle.py` で単一 `.bundle` を
+  生成して `modules` release に公開する。旧 action ref 用に legacy 3 asset も残す。
+  run `50859486212` が x86_64 azure/aws・arm64 azure の `.bundle` を公開した。
+- 検証: `rustfs-action.yml` self-test `50859863852` 10/10 成功。bundled job は
+  Action取得後に GitHub release host を `/etc/hosts` で遮断し、`module-origin=bundled`、
+  `download_ms` なし、`mounted=true`/`fallback=false`/`rustfs` mount、同一 job 内の
+  追加ファイル操作後も module load 回数 1・`/proc/modules` 1 件のまま（再ロードなし）
+  を確認。single release bundle job は同梱を隠した状態で `.bundle` 1 asset のみ
+  （download 349.5 ms / verify 29.3 / insmod 10.9 / mount 10.8 / total 416.4 ms）を
+  使い、legacy fallback なしで成功。第三者 `ci-os-action-test` run `50859868936` は
+  15/15 成功（release host 遮断 + rustc/headers なしで `module-origin=bundled`、
+  全 prebuilt hit job も bundled、fallback/unsupported も成功）。
+
+**全導入時間の比較**（run `50860305736`、x86_64/arm64 各 3 shards、同一 runner 内）:
+
+| variant | arch | action取得 median (range) ms | module download median ms | module制御 local median ms | action total median ms | 取得+action median ms |
+|---|---|---:|---:|---:|---:|---:|
+| bundled | x86_64 | 584.8 (489.5–1175.1) | **0** | **56.4** | **70.9** | 671.6 |
+| bundled | arm64 | 457.8 (413.3–565.7) | **0** | **42.6** | **56.6** | 516.3 |
+| fetch (旧 ref) | x86_64 | 339.7 (317.6–2005.3) | 338.4 | 45.5 | 393.3 | 710.9 |
+| fetch (旧 ref) | arm64 | 611.4 (466.9–652.8) | 414.5 | 37.1 | 469.9 | 1122.7 |
+
+- `action total` は action script 開始から mount 完了まで。bundled は download 0、
+  module 制御の追加導入コスト（bundle 展開・sha256・modinfo・attestation 検証・
+  insmod・mount）中央値 **42.6 ms arm64 / 56.4 ms x86_64**、action total 中央値
+  **56.6 / 70.9 ms** で **100 ms 未満目標を満たす**。旧 fetch は download 中央値
+  338–415 ms、action total 393–470 ms だった。
+- Action取得時間は GitHub runner log の `Download action repository 'yoshi-taka/ci-os@…'`
+  から次イベントまでの時間として算出。GitHub の archive 取得は回線・runner で
+  大きく揺れ（旧 ref の x86_64 は 317–2005 ms）、Action archive も同梱 bundle 追加で
+  gzip 0.83→2.04 MB に増えるため、取得込み合計は 516–672 ms（中央値）で
+  プラットフォーム依存。Action取得自体は 100 ms 未満ではないが、action が制御する
+  追加導入コストは <100 ms かつ追加 network はゼロ。全導入時間は旧 fetch と比べ
+  arm64 で約 0.5–1.1 s 短縮、x86_64 は回線ノイズ込みで同等〜短縮（中央値 710.9→671.6 ms）。
+- 旧来の <1 s target は action-controlled total で維持し、`action-intro-perf.yml` は
+  bundled の `local_median < 100 ms` と `total_median < 1000 ms` を検査する。
+  ネットワーク通信の最適化ではなく、実行時 module 取得通信そのものを削除した。
