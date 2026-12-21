@@ -282,7 +282,9 @@ run_mode() {
 		    assert os.pwrite(fd, bytes([i & 0xff]) * 8, i * 8192) == 8
 		for i in range(n):
 		    assert os.pread(fd, 8, i * 8192) == bytes([i & 0xff]) * 8, i
-		    assert os.pread(fd, 16, i * 8192 + 8) == b"\0" * 16, i
+		    if i + 1 < n:
+		        assert os.pread(fd, 16, i * 8192 + 8) == b"\0" * 16, i
+		assert os.fstat(fd).st_size == (n - 1) * 8192 + 8
 		span = b"".join(bytes([(i * 5 + 1) & 0xff]) * 8192 for i in range(200))
 		assert os.pwrite(fd, span, 0) == len(span)
 		assert os.pread(fd, len(span), 0) == span
