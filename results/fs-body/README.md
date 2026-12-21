@@ -103,7 +103,11 @@ Notes:
   cells if the module remains loaded after a timeout instead of poisoning
   later cells with `File exists`. The old 128M timeout observed once under
   concurrent jobs (`50709743081`) did not reproduce in isolated 10/10 runs and
-  remains open.
+  remains open. The harness/sampler now stay outside the cgroup so OOM kills
+  only the workload; the classification fix and timeout logging were verified
+  in `50712594583` (tmpfs 128M oom_kill=3 -> `memory cell oom-killed`, rustfs
+  128M success). Final memory peaks were measured with the earlier harness
+  inside the cgroup, so they may be a few MB high (conservative for RustFS).
 - Create retains one lock for the VFS negative lookup (no `atomic_open`);
   write_new retains two locks for lock-free backing I/O; unlink retains two
   locks for VFS inode eviction. Dense data allocation is bump-only.

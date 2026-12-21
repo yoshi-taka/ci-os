@@ -2249,6 +2249,11 @@ COW clone の分離と base sha256 不変、COW allocation failure をすべて�
   module が後続 cell を `File exists` で汚染しない。final artifact はこの
   修正前の分類で tmpfs 128M の OOM kill（signal 9）を `timeouts.log` に
   記録したが、`cells/*.time` は signal 9・peak なしで OOM と判定できる。
+  さらに harness/sampler を cgroup 外（workload のみ cgroup 内）へ移し、
+  OOM kill で harness が死なず分類できることを `50712594583`（tmpfs 128M
+  oom_kill=3・`memory cell oom-killed`、rustfs 128M 成功）で確認した。
+  final の memory peak は旧 harness が同じ cgroup にいた分だけ数 MB 上振れ
+  し得る（RustFS に不利な保守的値）。
 
 final memory（Xeon 8573C、5 rep、`memory-runs.csv` / `memory-ops.csv` /
 `memory-breakdown.csv`）:

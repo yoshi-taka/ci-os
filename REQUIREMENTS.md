@@ -439,5 +439,8 @@ memory old `50710324405`/`50710063301`、mixed timeout `50709743081`。
 - **計測上の制約**: final は Xeon 8573C、counters は Xeon 6975P-C、old memory は
   EPYC 9V74、new memory 10-rep は Xeon 6975P-C。suite 内比較のみ有効。
   final artifact は修正前分類で tmpfs 128M の OOM kill を `timeouts.log` に
-  含むが、`cells/*.time` の signal 9 と peak なしで OOM と確認。x86 は HW PMU
+  含むが、`cells/*.time` の signal 9 と peak なしで OOM と確認。harness/
+  sampler を cgroup 外に出す修正後の分類は `50712594583`（tmpfs 128M
+  oom_kill=3・oom-killed 記録、rustfs 128M 成功）で検証。final の memory
+  peak は harness 同梱分だけ数 MB 高めの可能性（保守的）。x86 は HW PMU
   なし、arm64 は前ラウンドの L1D/cycles/instructions のみ。
