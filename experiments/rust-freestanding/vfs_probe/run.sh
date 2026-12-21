@@ -391,6 +391,8 @@ run_mode() {
 		        block = bytes([(k + idx * 31) & 0xff]) * 4096
 		        assert os.pwrite(fd, block, off) == 4096
 		        values[(idx, k)] = block
+		for fd in fds:
+		    os.ftruncate(fd, n * 16384)
 		for k in range(n):
 		    for idx, fd in enumerate(fds):
 		        off = k * 16384
