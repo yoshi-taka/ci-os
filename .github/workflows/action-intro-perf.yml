@@ -1,7 +1,7 @@
 name: action-intro-perf
 
 # Performance evaluation of prebuilt workspace introduction through the
-# workspace action. Behavioral verification is separate (rustfs-action.yml).
+# workspace action. Behavioral verification is separate (tmpdskfs-action.yml).
 # Bundled-module action must need no release download at runtime; the old
 # release-fetch action ref is measured in the same workflow for comparison.
 on:
@@ -28,7 +28,7 @@ jobs:
     steps:
       - name: mount bundled prebuilt workspace through the action
         id: ws
-        uses: yoshi-taka/ci-os@instant-clone-kernel
+        uses: yoshi-taka/tmpdskfs@instant-clone-kernel
         with:
           mount-point: ${{ runner.temp }}/ws
 
@@ -49,7 +49,7 @@ jobs:
           test "$FALLBACK" = false
           test "$MODULE_SOURCE" = prebuilt
           test "$MODULE_ORIGIN" = bundled
-          test "$(findmnt -n -o FSTYPE -M "$MOUNT_POINT")" = rustfs
+          test "$(findmnt -n -o FSTYPE -M "$MOUNT_POINT")" = tmpdskfs
           mkdir -p intro
           python3 - <<'PY'
           import csv, os, platform
@@ -110,7 +110,7 @@ jobs:
     steps:
       - name: mount release-fetch workspace through the old action
         id: ws
-        uses: yoshi-taka/ci-os@11d791fa6604dc0a4ee8d5869e6cfef8aa4df414
+        uses: yoshi-taka/tmpdskfs@11d791fa6604dc0a4ee8d5869e6cfef8aa4df414
         with:
           mount-point: ${{ runner.temp }}/ws
 
@@ -129,7 +129,7 @@ jobs:
           test "$MOUNTED" = true
           test "$FALLBACK" = false
           test "$MODULE_SOURCE" = prebuilt
-          test "$(findmnt -n -o FSTYPE -M "$MOUNT_POINT")" = rustfs
+          test "$(findmnt -n -o FSTYPE -M "$MOUNT_POINT")" = tmpdskfs
           mkdir -p intro
           python3 - <<'PY'
           import csv, os, platform

@@ -4,8 +4,8 @@ on:
   workflow_dispatch:
   push:
     paths:
-      - "experiments/rust-fs/crates/kfs-engine/**"
-      - "experiments/rust-fs/crates/kfs-engine-kernel/**"
+      - "experiments/rust-fs/crates/tmpdskfs-engine/**"
+      - "experiments/rust-fs/crates/tmpdstmpdskfs-engine-kernel/**"
       - "experiments/rust-fs/Cargo.toml"
       - "experiments/rust-fs/Cargo.lock"
       - ".github/workflows/rust-engine.yml"
@@ -25,17 +25,28 @@ jobs:
 
       - name: test (property + allocation failure)
         working-directory: experiments/rust-fs
-        run: cargo test -p kfs-engine -p kfs-engine-kernel -- --test-threads=1
+        run: cargo test -p tmpdskfs-engine -p tmpdstmpdskfs-engine-kernel -- --test-threads=1
+
+      - name: core no_std bare-target check (OS/CPU independence)
+        working-directory: experiments/rust-fs
+        run: |
+          rustup target add x86_64-unknown-none aarch64-unknown-none
+          cargo check -p tmpdskfs-engine -p tmpdstmpdskfs-engine-kernel --lib --target x86_64-unknown-none
+          cargo check -p tmpdskfs-engine -p tmpdstmpdskfs-engine-kernel --lib --target aarch64-unknown-none
+          if grep -RInE 'target_os|target_arch|cfg\((unix|linux|windows)|core::arch|asm!' \
+              crates/tmpdskfs-engine/src crates/tmpdstmpdskfs-engine-kernel/src; then
+            echo "OS/CPU-specific code found in Core Engine crates"; exit 1
+          fi
 
       - name: formal (z3)
-        working-directory: experiments/rust-fs/crates/kfs-engine
+        working-directory: experiments/rust-fs/crates/tmpdskfs-engine
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq z3
           bash formal/check.sh
 
       - name: formal (tla+)
-        working-directory: experiments/rust-fs/crates/kfs-engine
+        working-directory: experiments/rust-fs/crates/tmpdskfs-engine
         run: |
           curl -fsSL -o "$RUNNER_TEMP/tla2tools.jar" \
             https://github.com/tlaplus/tlaplus/releases/latest/download/tla2tools.jar
@@ -45,10 +56,10 @@ jobs:
         working-directory: experiments/rust-fs
         run: |
           rustup toolchain install nightly --component miri
-          cargo +nightly miri test -p kfs-engine -p kfs-engine-kernel
+          cargo +nightly miri test -p tmpdskfs-engine -p tmpdstmpdskfs-engine-kernel
 
       - name: fuzz smoke
-        working-directory: experiments/rust-fs/crates/kfs-engine
+        working-directory: experiments/rust-fs/crates/tmpdskfs-engine
         run: |
           cargo install cargo-fuzz --locked
           cargo +nightly fuzz run extent_ops -- -max_total_time=60

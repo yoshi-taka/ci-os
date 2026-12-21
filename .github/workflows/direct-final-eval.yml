@@ -48,11 +48,11 @@ jobs:
       - name: build trace baseline and direct modules
         run: |
           make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe EXTENT_TRACE=1 EXTENT_DIRECT=1
-          cp experiments/rust-freestanding/vfs_probe/rustfs_probe.ko "$RUNNER_TEMP/trace_direct.ko"
+          cp experiments/rust-freestanding/vfs_probe/tmpdskfs.ko "$RUNNER_TEMP/trace_direct.ko"
           BASE="$RUNNER_TEMP/trace-base"
           git worktree add --detach "$BASE" HEAD
           make -j"$(nproc)" -C "$BASE/experiments/rust-freestanding/vfs_probe" EXTENT_TRACE=1 EXTENT_DIRECT=0
-          cp "$BASE/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" "$RUNNER_TEMP/trace_base.ko"
+          cp "$BASE/experiments/rust-freestanding/vfs_probe/tmpdskfs.ko" "$RUNNER_TEMP/trace_base.ko"
       - name: run randomized trace A/B
         run: |
           set -euo pipefail
@@ -63,7 +63,7 @@ jobs:
               mod="$RUNNER_TEMP/trace_base.ko"
               [ "$label" = direct ] && mod="$RUNNER_TEMP/trace_direct.ko"
               sudo env "PATH=$PATH" "HOME=$HOME" \
-                RUSTFS_KO="$mod" \
+                TMPDSKFS_KO="$mod" \
                 WORK="/tmp/direct-trace-work-${label}-${rep}" \
                 TRACE_COMMIT=3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f \
                 timeout -k 20 900 bash experiments/bench/extent_trace.sh \
@@ -111,28 +111,28 @@ jobs:
           sudo apt-get install -y -qq build-essential python3 time util-linux procps git
           sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
           make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
-          cp experiments/rust-freestanding/vfs_probe/rustfs_probe.ko "$RUNNER_TEMP/direct.ko"
+          cp experiments/rust-freestanding/vfs_probe/tmpdskfs.ko "$RUNNER_TEMP/direct.ko"
           BASE="$RUNNER_TEMP/base-86a0bc8"
           git worktree add --detach "$BASE" 86a0bc8
           make -j"$(nproc)" -C "$BASE/experiments/rust-freestanding/vfs_probe"
-          cp "$BASE/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" "$RUNNER_TEMP/base.ko"
+          cp "$BASE/experiments/rust-freestanding/vfs_probe/tmpdskfs.ko" "$RUNNER_TEMP/base.ko"
           cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
           cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_mmap experiments/bench/fs_body_mmap.c
       - name: micro, disk and mmap A/B
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            RUSTFS_KO="$RUNNER_TEMP/direct.ko" RUSTFS_KO_OLD="$RUNNER_TEMP/base.ko" \
-            FS_LIST="rustfs_old rustfs ext4 tmpfs" \
+            TMPDSKFS_KO="$RUNNER_TEMP/direct.ko" TMPDSKFS_KO_OLD="$RUNNER_TEMP/base.ko" \
+            FS_LIST="tmpdskfs_old tmpdskfs ext4 tmpfs" \
             SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '2' }}" \
             bash experiments/bench/fs_body_eval.sh micro "direct-final-${{ matrix.arch }}"
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            RUSTFS_KO="$RUNNER_TEMP/direct.ko" RUSTFS_KO_OLD="$RUNNER_TEMP/base.ko" \
-            FS_LIST="rustfs_old rustfs ext4 tmpfs" \
+            TMPDSKFS_KO="$RUNNER_TEMP/direct.ko" TMPDSKFS_KO_OLD="$RUNNER_TEMP/base.ko" \
+            FS_LIST="tmpdskfs_old tmpdskfs ext4 tmpfs" \
             SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '2' }}" \
             bash experiments/bench/fs_body_eval.sh disk "direct-final-${{ matrix.arch }}"
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            RUSTFS_KO="$RUNNER_TEMP/direct.ko" RUSTFS_KO_OLD="$RUNNER_TEMP/base.ko" \
-            FS_LIST="rustfs_old rustfs ext4 tmpfs" \
+            TMPDSKFS_KO="$RUNNER_TEMP/direct.ko" TMPDSKFS_KO_OLD="$RUNNER_TEMP/base.ko" \
+            FS_LIST="tmpdskfs_old tmpdskfs ext4 tmpfs" \
             SEED="${{ inputs.seed || '1' }}" MMAP_REPS="${{ inputs.reps || '2' }}" \
             bash experiments/bench/fs_body_eval.sh mmap "direct-final-${{ matrix.arch }}"
           sudo chown -R "$(id -u):$(id -g)" "direct-final-${{ matrix.arch }}" || true
@@ -176,17 +176,17 @@ jobs:
           sudo apt-get install -y -qq build-essential python3 time util-linux procps git
           sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
           make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
-          cp experiments/rust-freestanding/vfs_probe/rustfs_probe.ko "$RUNNER_TEMP/direct.ko"
+          cp experiments/rust-freestanding/vfs_probe/tmpdskfs.ko "$RUNNER_TEMP/direct.ko"
           BASE="$RUNNER_TEMP/base-86a0bc8"
           git worktree add --detach "$BASE" 86a0bc8
           make -j"$(nproc)" -C "$BASE/experiments/rust-freestanding/vfs_probe"
-          cp "$BASE/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" "$RUNNER_TEMP/base.ko"
+          cp "$BASE/experiments/rust-freestanding/vfs_probe/tmpdskfs.ko" "$RUNNER_TEMP/base.ko"
           cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
       - name: 128/256/512 MiB memory A/B
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            RUSTFS_KO="$RUNNER_TEMP/direct.ko" RUSTFS_KO_OLD="$RUNNER_TEMP/base.ko" \
-            FS_LIST="rustfs_old rustfs ext4 tmpfs" \
+            TMPDSKFS_KO="$RUNNER_TEMP/direct.ko" TMPDSKFS_KO_OLD="$RUNNER_TEMP/base.ko" \
+            FS_LIST="tmpdskfs_old tmpdskfs ext4 tmpfs" \
             MEM_LIMITS="128M 256M 512M" MEM_REPS="${{ inputs.workload_reps || '2' }}" \
             SEED="${{ inputs.seed || '1' }}" \
             bash experiments/bench/fs_body_eval.sh memory "direct-final-${{ matrix.arch }}"
@@ -235,17 +235,17 @@ jobs:
           sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
           sudo env "PATH=$PATH" npm install -g pnpm
           make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
-          cp experiments/rust-freestanding/vfs_probe/rustfs_probe.ko "$RUNNER_TEMP/direct.ko"
+          cp experiments/rust-freestanding/vfs_probe/tmpdskfs.ko "$RUNNER_TEMP/direct.ko"
           BASE="$RUNNER_TEMP/base-86a0bc8"
           git worktree add --detach "$BASE" 86a0bc8
           make -j"$(nproc)" -C "$BASE/experiments/rust-freestanding/vfs_probe"
-          cp "$BASE/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" "$RUNNER_TEMP/base.ko"
+          cp "$BASE/experiments/rust-freestanding/vfs_probe/tmpdskfs.ko" "$RUNNER_TEMP/base.ko"
           cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
       - name: npm/pnpm/cargo workloads A/B
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            RUSTFS_KO="$RUNNER_TEMP/direct.ko" RUSTFS_KO_OLD="$RUNNER_TEMP/base.ko" \
-            FS_LIST="rustfs_old rustfs ext4 tmpfs" \
+            TMPDSKFS_KO="$RUNNER_TEMP/direct.ko" TMPDSKFS_KO_OLD="$RUNNER_TEMP/base.ko" \
+            FS_LIST="tmpdskfs_old tmpdskfs ext4 tmpfs" \
             WORKLOADS="npm pnpm cargo" WORKLOAD_REPS="${{ inputs.workload_reps || '2' }}" \
             SEED="${{ inputs.seed || '1' }}" \
             bash experiments/bench/fs_body_eval.sh workloads "direct-final-${{ matrix.arch }}"
@@ -260,8 +260,8 @@ jobs:
             CARGO_HOME="$PWORK/cargo-home" PAR_SRC="$PWORK/src" PAR_WORK="$PWORK/work" \
             PAR_REPS="${{ inputs.workload_reps || '2' }}" \
             PAR_WORKLOADS="agent_read agent_p1 agent_p8" \
-            PAR_FS_LIST="rustfs_old rustfs ext4 tmpfs" \
-            RUSTFS_KO="$RUNNER_TEMP/direct.ko" RUSTFS_KO_OLD="$RUNNER_TEMP/base.ko" \
+            PAR_FS_LIST="tmpdskfs_old tmpdskfs ext4 tmpfs" \
+            TMPDSKFS_KO="$RUNNER_TEMP/direct.ko" TMPDSKFS_KO_OLD="$RUNNER_TEMP/base.ko" \
             bash experiments/bench/parallel_workloads.sh "direct-final-${{ matrix.arch }}/agent"
           sudo chown -R "$(id -u):$(id -g)" "direct-final-${{ matrix.arch }}" || true
       - name: kernel log

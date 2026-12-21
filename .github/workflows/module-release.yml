@@ -1,42 +1,138 @@
 name: module-release
 
-# Build a kernel-matched prebuilt module and publish it as a release asset.
-# The workspace action looks for rustfs_probe-<release>-<arch>-r<rev>.ko plus
-# its .sha256 in the "modules" release and falls back to building when absent.
+# Build kernel-matched prebuilt modules for x86_64 and arm64, attest their
+# provenance and publish them as release assets. The workspace action looks
+# for tmpdskfs-<release>-<arch>-r<rev>.ko plus its .sha256 and
+# .attestation.jsonl in the "modules" release, verifies the attestation
+# offline against a pinned Sigstore trusted root and falls back to building
+# when the asset is absent or fails verification.
 on:
   workflow_dispatch:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
+  actions: read
 
 jobs:
-  publish:
-    name: publish-x86_64
-    runs-on: ubuntu-24.04
+  build:
+    name: build-${{ matrix.arch }}-${{ matrix.shard }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: x86_64, rust_target: x86_64-unknown-none, shard: 1 }
+          - { runner: ubuntu-24.04, arch: x86_64, rust_target: x86_64-unknown-none, shard: 2 }
+          - { runner: ubuntu-24.04, arch: x86_64, rust_target: x86_64-unknown-none, shard: 3 }
+          - { runner: ubuntu-24.04, arch: x86_64, rust_target: x86_64-unknown-none, shard: 4 }
+          - { runner: ubuntu-24.04, arch: x86_64, rust_target: x86_64-unknown-none, shard: 5 }
+          - { runner: ubuntu-24.04, arch: x86_64, rust_target: x86_64-unknown-none, shard: 6 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rust_target: aarch64-unknown-none, shard: 1 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rust_target: aarch64-unknown-none, shard: 2 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rust_target: aarch64-unknown-none, shard: 3 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rust_target: aarch64-unknown-none, shard: 4 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rust_target: aarch64-unknown-none, shard: 5 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rust_target: aarch64-unknown-none, shard: 6 }
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-unknown-none
+          targets: ${{ matrix.rust_target }}
       - name: tools
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq build-essential "linux-headers-$(uname -r)"
       - name: build
         run: make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
+      - name: stage
+        run: |
+          set -euo pipefail
+          rel=$(uname -r)
+          name="tmpdskfs-${rel}-${{ matrix.arch }}-r1.ko"
+          mkdir -p /tmp/stage
+          cp experiments/rust-freestanding/vfs_probe/tmpdskfs.ko "/tmp/stage/$name"
+          echo "built $name on $(uname -m)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: module-${{ matrix.arch }}-${{ matrix.shard }}
+          path: /tmp/stage/*.ko
+          retention-days: 1
+
+  publish:
+    name: publish-all
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: module-*
+          merge-multiple: true
+          path: /tmp/modules
+      - name: checksums and names
+        run: |
+          set -euo pipefail
+          ls -l /tmp/modules
+          cd /tmp/modules
+          for f in *.ko; do sha256sum "$f" > "$f.sha256"; done
+          cat *.sha256
+      - name: attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: "/tmp/modules/*.ko"
+      - name: fetch attestation bundles
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd /tmp/modules
+          for f in *.ko; do
+            d=$(mktemp -d)
+            ok=0
+            for _ in 1 2 3 4 5 6 7 8 9 10; do
+              if ( cd "$d" && gh attestation download "/tmp/modules/$f" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 ); then
+                ok=1
+                break
+              fi
+              sleep 2
+            done
+            b=$(ls "$d"/*.jsonl 2>/dev/null | head -1 || true)
+            if [ "$ok" != 1 ] || [ -z "$b" ]; then
+              echo "no attestation bundle for $f"
+              exit 1
+            fi
+            cp "$b" "$f.attestation.jsonl"
+          done
+          ls -l /tmp/modules
+      - name: package single distribution bundles
+        run: |
+          set -euo pipefail
+          cd /tmp/modules
+          for f in *.ko; do
+            base="${f%.ko}"
+            python3 "$GITHUB_WORKSPACE/experiments/bench/module_bundle.py" \
+              "$f" "$f.sha256" "$f.attestation.jsonl" "$base.bundle"
+          done
+          ls -l *.bundle
       - name: publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          rel=$(uname -r)
-          arch=x86_64
-          name="rustfs_probe-${rel}-${arch}-r1.ko"
-          cp experiments/rust-freestanding/vfs_probe/rustfs_probe.ko "/tmp/$name"
-          ( cd /tmp && sha256sum "$name" > "$name.sha256" )
-          gh release view modules > /dev/null 2>&1 || \
-            gh release create modules --title "RustFS modules" \
-              --notes "Kernel-matched prebuilt modules for the workspace action."
-          gh release upload modules "/tmp/$name" "/tmp/$name.sha256" --clobber
-          echo "published $name"
+          cd /tmp/modules
+          gh release view modules -R "$GITHUB_REPOSITORY" > /dev/null 2>&1 || \
+            gh release create modules -R "$GITHUB_REPOSITORY" --title "tmpdskfs modules" \
+              --notes "Kernel-matched prebuilt modules for the workspace action." || true
+          for f in *.ko; do
+            gh release upload modules "$f" "$f.sha256" "$f.attestation.jsonl" \
+              -R "$GITHUB_REPOSITORY" --clobber
+            echo "published $f"
+          done
+          for f in *.bundle; do
+            gh release upload modules "$f" -R "$GITHUB_REPOSITORY" --clobber
+            echo "published $f"
+          done

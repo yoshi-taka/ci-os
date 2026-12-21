@@ -13,7 +13,7 @@ on:
         default: "4G"
       methods:
         description: "methods (space separated)"
-        default: "ext4-tar ext4-zstd erofs erofs-overlay rustfs-checkpoint"
+        default: "ext4-tar ext4-zstd erofs erofs-overlay tmpdskfs-checkpoint"
 
 permissions:
   contents: read
@@ -44,8 +44,8 @@ jobs:
           sudo env "PATH=$PATH" "HOME=$HOME" \
             N_FILES="${{ github.event.inputs.n_files || '10000' }}" \
             MEM_LIMIT="${{ github.event.inputs.mem_limit || '4G' }}" \
-            METHODS="${{ github.event.inputs.methods || 'ext4-tar ext4-zstd erofs erofs-overlay rustfs-checkpoint' }}" \
-            RUSTFS_KO="$PWD/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" \
+            METHODS="${{ github.event.inputs.methods || 'ext4-tar ext4-zstd erofs erofs-overlay tmpdskfs-checkpoint' }}" \
+            TMPDSKFS_KO="$PWD/experiments/rust-freestanding/vfs_probe/tmpdskfs.ko" \
             bash experiments/bench/cache_restore.sh "cache-restore"
           sudo chown -R "$(id -u):$(id -g)" "cache-restore" || true
 

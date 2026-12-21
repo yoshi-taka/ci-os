@@ -1,6 +1,6 @@
 name: action-compare
 
-# Real CI comparison of ext4 vs RustFS on one runner via the workspace action's
+# Real CI comparison of ext4 vs tmpdskfs on one runner via the workspace action's
 # prebuilt auto-fetch path: same inputs, randomized order, multiple repeats,
 # setup through cleanup inside a per-cycle cgroup memory limit.
 on:
@@ -72,7 +72,7 @@ jobs:
           sudo chown -R "$(id -u):$(id -g)" action-compare-results || true
           exit $rc
 
-      - name: assert RustFS cycles used the prebuilt module
+      - name: assert tmpdskfs cycles used the prebuilt module
         if: always()
         run: |
           python3 - action-compare-results/summary.csv <<'PY'
@@ -81,15 +81,15 @@ jobs:
               rows = list(csv.DictReader(open(sys.argv[1], newline="")))
           except OSError as e:
               sys.exit(f"cannot read summary: {e}")
-          rustfs = [r for r in rows if r.get("fs") == "rustfs"]
-          if not rustfs:
-              sys.exit("no RustFS cycles in summary")
+          tmpdskfs = [r for r in rows if r.get("fs") == "tmpdskfs"]
+          if not tmpdskfs:
+              sys.exit("no tmpdskfs cycles in summary")
           bad = [(r.get("label", ""), r.get("module_source", ""), r.get("success", ""))
-                 for r in rustfs if r.get("module_source") != "prebuilt"]
+                 for r in tmpdskfs if r.get("module_source") != "prebuilt"]
           if bad:
-              print("RustFS cycles not using the prebuilt module:", bad)
+              print("tmpdskfs cycles not using the prebuilt module:", bad)
               sys.exit(1)
-          print(f"all {len(rustfs)} RustFS cycles used module-source=prebuilt")
+          print(f"all {len(tmpdskfs)} tmpdskfs cycles used module-source=prebuilt")
           PY
 
       - name: kernel log

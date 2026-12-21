@@ -1,0 +1,262 @@
+name: tmpdskfs-action
+
+# Self-test for the workspace action: a real mount, a refused non-empty
+# mount point, and post-step cleanup.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mount:
+    name: mount and use ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: x86_64, rust_target: x86_64-unknown-none }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rust_target: aarch64-unknown-none }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+      - name: mount workspace
+        id: ws
+        uses: ./
+        with:
+          mount-point: ${{ runner.temp }}/ws
+      - name: use workspace
+        if: steps.ws.outputs.mounted == 'true'
+        run: |
+          set -e
+          echo hello > "${{ runner.temp }}/ws/file"
+          test "$(cat "${{ runner.temp }}/ws/file")" = hello
+          mkdir -p "${{ runner.temp }}/ws/dir"
+          echo nested > "${{ runner.temp }}/ws/dir/n"
+          test "$(cat "${{ runner.temp }}/ws/dir/n")" = nested
+          ls "${{ runner.temp }}/ws"
+      - name: report
+        run: |
+          echo "mounted=${{ steps.ws.outputs.mounted }} fallback=${{ steps.ws.outputs.fallback }} module-source=${{ steps.ws.outputs.module-source }} timings=${{ steps.ws.outputs.timings }}"
+          test "${{ steps.ws.outputs.mounted }}" = true
+          test "${{ steps.ws.outputs.module-source }}" = prebuilt -o "${{ steps.ws.outputs.module-source }}" = build
+          test -n "${{ steps.ws.outputs.timings }}"
+
+  fallback:
+    name: non-empty mount point
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+      - name: keep a file in the directory
+        run: mkdir -p "${{ runner.temp }}/busy" && echo keep > "${{ runner.temp }}/busy/file"
+      - name: mount on a non-empty directory
+        id: ws
+        uses: ./
+        with:
+          mount-point: ${{ runner.temp }}/busy
+      - name: the existing file is untouched
+        run: |
+          test "${{ steps.ws.outputs.mounted }}" = false
+          test "${{ steps.ws.outputs.fallback }}" = true
+          test "${{ steps.ws.outputs.module-source }}" = fallback
+          test "$(cat "${{ runner.temp }}/busy/file")" = keep
+
+  backing:
+    name: existing backing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+      - name: prepare a backing with data
+        run: |
+          mkdir -p "${{ runner.temp }}/bk"
+          printf 'precious' > "${{ runner.temp }}/bk/backing.img"
+          sha256sum "${{ runner.temp }}/bk/backing.img" > "${{ runner.temp }}/bk/hash"
+      - name: mount with an existing backing
+        id: ws
+        uses: ./
+        with:
+          mount-point: ${{ runner.temp }}/bk-ws
+          source: ${{ runner.temp }}/bk/backing.img
+      - name: backing is unchanged
+        run: |
+          test "${{ steps.ws.outputs.mounted }}" = false
+          test "${{ steps.ws.outputs.fallback }}" = true
+          test "${{ steps.ws.outputs.module-source }}" = fallback
+          sha256sum -c "${{ runner.temp }}/bk/hash"
+          test "$(cat "${{ runner.temp }}/bk/backing.img")" = precious
+
+  prebuilt:
+    name: prebuilt module ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: x86_64, rust_target: x86_64-unknown-none }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rust_target: aarch64-unknown-none }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+      - name: build once
+        run: make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
+      - name: pin the module
+        id: pin
+        run: echo "sha=$(sha256sum experiments/rust-freestanding/vfs_probe/tmpdskfs.ko | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: mount with the prebuilt module
+        id: ws
+        uses: ./
+        with:
+          mount-point: ${{ runner.temp }}/ws
+          prebuilt-module: ${{ github.workspace }}/experiments/rust-freestanding/vfs_probe/tmpdskfs.ko
+          prebuilt-sha256: ${{ steps.pin.outputs.sha }}
+      - name: use the workspace
+        if: steps.ws.outputs.mounted == 'true'
+        run: |
+          echo "module-source=${{ steps.ws.outputs.module-source }} timings=${{ steps.ws.outputs.timings }}"
+          test "${{ steps.ws.outputs.module-source }}" = prebuilt
+          echo prebuilt > "${{ runner.temp }}/ws/x"
+          test "$(cat "${{ runner.temp }}/ws/x")" = prebuilt
+
+  bundled:
+    name: bundled module without release network ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: x86_64 }
+          - { runner: ubuntu-24.04-arm, arch: arm64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - name: block GitHub release downloads after action acquisition
+        run: |
+          set -eu
+          for h in github.com objects.githubusercontent.com release-assets.githubusercontent.com; do
+            echo "127.0.0.1 $h" | sudo tee -a /etc/hosts >/dev/null
+          done
+
+      - name: mount bundled workspace
+        id: ws
+        uses: yoshi-taka/tmpdskfs@instant-clone-kernel
+        with:
+          mount-point: ${{ runner.temp }}/ws
+
+      - name: verify bundled path, no download, and no reload in this job
+        run: |
+          set -eu
+          echo "mounted=${{ steps.ws.outputs.mounted }} fallback=${{ steps.ws.outputs.fallback }} module-source=${{ steps.ws.outputs.module-source }} module-origin=${{ steps.ws.outputs.module-origin }} timings=${{ steps.ws.outputs.timings }}"
+          test "${{ steps.ws.outputs.mounted }}" = true
+          test "${{ steps.ws.outputs.fallback }}" = false
+          test "${{ steps.ws.outputs.module-source }}" = prebuilt
+          test "${{ steps.ws.outputs.module-origin }}" = bundled
+          case "${{ steps.ws.outputs.timings }}" in
+            *download_ms=*) echo "bundled path performed a download"; exit 1 ;;
+          esac
+          test "$(findmnt -n -o FSTYPE -M "${{ runner.temp }}/ws")" = tmpdskfs
+          module_count() { awk '$1 == "tmpdskfs" { n++ } END { print n + 0 }' /proc/modules; }
+          load_count() { sudo dmesg | grep -c 'tmpdskfs: registered ctx_size=' || true; }
+          test "$(module_count)" = 1
+          test "$(load_count)" = 1
+          echo first > "${{ runner.temp }}/ws/first"
+          test "$(cat "${{ runner.temp }}/ws/first")" = first
+          mkdir -p "${{ runner.temp }}/ws/dir"
+          echo second > "${{ runner.temp }}/ws/dir/second"
+          test "$(cat "${{ runner.temp }}/ws/dir/second")" = second
+          # Subsequent workspace steps must not trigger another module load.
+          test "$(module_count)" = 1
+          test "$(load_count)" = 1
+
+  release-bundle:
+    name: single release bundle fallback
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: hide bundled modules to exercise the single release bundle
+        run: mv .github/tmpdskfs-action/modules .github/tmpdskfs-action/modules.hidden
+      - name: mount using one release bundle asset
+        run: |
+          set -eu
+          RT="$RUNNER_TEMP/release-bundle-test"
+          mkdir -p "$RT/ws"
+          export RUNNER_TEMP="$RT"
+          export GITHUB_ACTION_PATH="$GITHUB_WORKSPACE"
+          export GITHUB_ACTION_REPOSITORY="yoshi-taka/tmpdskfs"
+          export GITHUB_OUTPUT="$RT/out"
+          : > "$GITHUB_OUTPUT"
+          env "INPUT_MOUNT-POINT=$RT/ws" \
+              "INPUT_SOURCE=$RT/backing.img" \
+              "INPUT_FALLBACK=true" \
+              node "$GITHUB_WORKSPACE/.github/tmpdskfs-action/main.js" > "$RT/action.log" 2>&1
+          cat "$RT/action.log"
+          cat "$GITHUB_OUTPUT"
+          grep -qx 'mounted=true' "$GITHUB_OUTPUT"
+          grep -qx 'module-source=prebuilt' "$GITHUB_OUTPUT"
+          grep -qx 'module-origin=release' "$GITHUB_OUTPUT"
+          grep -q 'Using release module bundle ' "$RT/action.log"
+          if grep -q 'trying legacy assets' "$RT/action.log"; then
+            echo "single release bundle was not used"; exit 1
+          fi
+          test "$(findmnt -n -o FSTYPE -M "$RT/ws")" = tmpdskfs
+          echo bundled-release > "$RT/ws/file"
+          test "$(cat "$RT/ws/file")" = bundled-release
+          node "$GITHUB_WORKSPACE/.github/tmpdskfs-action/post.js"
+
+  post:
+    name: post cleanup ownership
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: mount via the action scripts and verify post unmounts only its own mount
+        run: |
+          set -eu
+          RT="$RUNNER_TEMP/action-post-test"
+          mkdir -p "$RT/ws"
+          export RUNNER_TEMP="$RT"
+          export GITHUB_ACTION_PATH="$GITHUB_WORKSPACE"
+          export GITHUB_ACTION_REPOSITORY="yoshi-taka/tmpdskfs"
+          export GITHUB_OUTPUT="$RT/out"
+          : > "$GITHUB_OUTPUT"
+          env "INPUT_MOUNT-POINT=$RT/ws" \
+              "INPUT_SOURCE=$RT/backing.img" \
+              "INPUT_MEM-BLOCKS=0" \
+              "INPUT_FALLBACK=true" \
+              node "$GITHUB_WORKSPACE/.github/tmpdskfs-action/main.js"
+          cat "$GITHUB_OUTPUT"
+          grep -qx 'mounted=true' "$GITHUB_OUTPUT"
+          grep -qx 'module-source=prebuilt' "$GITHUB_OUTPUT"
+          echo "mountinfo for test workspace:"
+          grep -F " $RT/ws " /proc/self/mountinfo || true
+          test "$(findmnt -n -o FSTYPE -M "$RT/ws")" = tmpdskfs
+          node "$GITHUB_WORKSPACE/.github/tmpdskfs-action/post.js"
+          if findmnt -n -o FSTYPE -M "$RT/ws" 2>/dev/null | grep -qx tmpdskfs; then
+            echo "post did not unmount its tmpdskfs mount"; exit 1
+          fi
+          if lsmod | grep -q '^tmpdskfs '; then
+            echo "post did not unload tmpdskfs"; exit 1
+          fi
+          # A different filesystem at the recorded path must not be unmounted.
+          mkdir -p "$RT/other"
+          sudo mount -t tmpfs tmpfs "$RT/other"
+          echo keep > "$RT/other/file"
+          printf '{"module":false,"mounted":true,"mountPoint":"%s"}\n' "$RT/other" > "$RT/tmpdskfs-action-state.json"
+          node "$GITHUB_WORKSPACE/.github/tmpdskfs-action/post.js"
+          test "$(findmnt -n -o FSTYPE -M "$RT/other")" = tmpfs
+          test "$(cat "$RT/other/file")" = keep
+          sudo umount "$RT/other"

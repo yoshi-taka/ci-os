@@ -1,7 +1,7 @@
 name: final-fs-eval
 
 # Final filesystem-body evaluation (normal writer mount, no Action/checkpoint
-# or clone features). Every job compares ext4, tmpfs and RustFS in randomized
+# or clone features). Every job compares ext4, tmpfs and tmpdskfs in randomized
 # order on one runner, with 5 repetitions per condition by default.
 on:
   workflow_dispatch:
@@ -88,58 +88,58 @@ jobs:
           case "${{ matrix.suite }}" in
             micro)
               sudo env "PATH=$PATH" "HOME=$HOME" WORK="$WORK" \
-                FS_LIST="ext4 tmpfs rustfs" \
+                FS_LIST="ext4 tmpfs tmpdskfs" \
                 SEED="${{ inputs.seed || '1' }}" REPS="$REPS" \
                 bash experiments/bench/fs_body_eval.sh micro "$OUT"
               ;;
             read)
               sudo env "PATH=$PATH" "HOME=$HOME" WORK="$WORK" \
-                FS_LIST="ext4 tmpfs rustfs" \
+                FS_LIST="ext4 tmpfs tmpdskfs" \
                 SEED="${{ inputs.seed || '1' }}" REPS="$REPS" \
                 bash experiments/bench/fs_body_eval.sh read "$OUT"
               ;;
             scale-small)
               sudo env "PATH=$PATH" "HOME=$HOME" WORK="$WORK" \
-                FS_LIST="ext4 tmpfs rustfs" \
+                FS_LIST="ext4 tmpfs tmpdskfs" \
                 SEED="${{ inputs.seed || '1' }}" \
                 SCALE_N="1000 10000 100000" SCALE_REPS="$REPS" SCALE_REPS_LARGE="$REPS" \
                 bash experiments/bench/fs_body_eval.sh scale "$OUT"
               ;;
             scale-1m)
               sudo env "PATH=$PATH" "HOME=$HOME" WORK="$WORK" \
-                FS_LIST="ext4 tmpfs rustfs" \
+                FS_LIST="ext4 tmpfs tmpdskfs" \
                 SEED="${{ inputs.seed || '1' }}" \
                 SCALE_N="1000000" SCALE_REPS="$REPS" SCALE_REPS_LARGE="$REPS" \
                 bash experiments/bench/fs_body_eval.sh scale "$OUT"
               ;;
             memory)
               sudo env "PATH=$PATH" "HOME=$HOME" WORK="$WORK" \
-                FS_LIST="ext4 tmpfs rustfs" \
+                FS_LIST="ext4 tmpfs tmpdskfs" \
                 MEM_LIMITS="128M 256M 512M 1G 4G" \
                 SEED="${{ inputs.seed || '1' }}" MEM_REPS="$REPS" \
                 bash experiments/bench/fs_body_eval.sh memory "$OUT"
               ;;
             disk)
               sudo env "PATH=$PATH" "HOME=$HOME" WORK="$WORK" \
-                FS_LIST="ext4 tmpfs rustfs" \
+                FS_LIST="ext4 tmpfs tmpdskfs" \
                 SEED="${{ inputs.seed || '1' }}" REPS="$REPS" \
                 bash experiments/bench/fs_body_eval.sh disk "$OUT"
               ;;
             mmap)
               sudo env "PATH=$PATH" "HOME=$HOME" WORK="$WORK" \
-                FS_LIST="ext4 tmpfs rustfs" \
+                FS_LIST="ext4 tmpfs tmpdskfs" \
                 SEED="${{ inputs.seed || '1' }}" MMAP_REPS="$REPS" \
                 bash experiments/bench/fs_body_eval.sh mmap "$OUT"
               ;;
             lifecycle)
               sudo env "PATH=$PATH" "HOME=$HOME" WORK="$WORK" \
-                FS_LIST="ext4 tmpfs rustfs" \
+                FS_LIST="ext4 tmpfs tmpdskfs" \
                 SEED="${{ inputs.seed || '1' }}" LIFE_REPS="$REPS" \
                 bash experiments/bench/fs_body_eval.sh lifecycle "$OUT"
               ;;
             workloads)
               sudo env "PATH=$PATH" "HOME=$HOME" WORK="$WORK" \
-                FS_LIST="ext4 tmpfs rustfs" \
+                FS_LIST="ext4 tmpfs tmpdskfs" \
                 WORKLOADS="npm pnpm cargo git agent" \
                 SEED="${{ inputs.seed || '1' }}" WORKLOAD_REPS="$REPS" \
                 bash experiments/bench/fs_body_eval.sh workloads "$OUT"

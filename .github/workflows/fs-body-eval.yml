@@ -1,7 +1,7 @@
 name: fs-body-eval
 
 # FS-body evaluation (normal writer mount, no checkpoint/clone) for ext4,
-# tmpfs and RustFS. Each job compares the three filesystems on one runner.
+# tmpfs and tmpdskfs. Each job compares the three filesystems on one runner.
 # Results are labeled FS-body, separate from Action/workspace lifecycle claims.
 on:
   workflow_dispatch:
@@ -15,15 +15,58 @@ on:
       workload_reps:
         description: "repetitions for npm/pnpm/cargo suite"
         default: "3"
+      cargo_diag_modes:
+        description: "arm64 cargo diag modes: timing strace detail"
+        default: "timing strace"
+      cargo_diag_timing_fs:
+        description: "filesystems for cargo diag timing cells"
+        default: "ext4 tmpfs tmpdskfs"
+      cargo_diag_src_dir:
+        description: "optional tmpfs mount dir for tmpdskfs backing source in cargo diag"
+        default: ""
+      pnpm_reps:
+        description: "repetitions for the pnpm syscall/counter probe"
+        default: "3"
+      pnpm_ab_reps:
+        description: "repetitions per config for the same-runner pnpm A/B"
+        default: "10"
+      old_ref:
+        description: "old commit for the same-runner pnpm A/B"
+        default: "f24fded"
+      workload_mmap_stats:
+        description: "enable mmap folio stats during workloads (1/0)"
+        default: "0"
+      workload_fs:
+        description: "space separated fs/configs for workloads (e.g. 'single multi4 ext4 tmpfs')"
+        default: "ext4 tmpfs tmpdskfs"
+      backend_cfgs:
+        description: "space separated configs for backend suite (empty=script default)"
+        default: ""
+      backend_mmap_read_mem:
+        description: "run read-only mmap cgroup peak cell in backend suite (1/0)"
+        default: "0"
+      memory_limits:
+        description: "space separated cgroup limits for memory suite"
+        default: "128M 256M 512M 1G 4G"
+      memory_reps:
+        description: "repetitions per limit/fs for memory suite"
+        default: "2"
+      memory_fs:
+        description: "space separated filesystems for memory suite"
+        default: "tmpdskfs_old tmpdskfs ext4 tmpfs"
       scale_n:
         description: "file counts for the scale suite"
         default: "1000 10000 100000 1000000"
+      suites:
+        description: "space separated suites to run (arm64-body / x86-body / arm64-cargodiag run per-arch body or cargo-decomposition jobs)"
+        default: "micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend lifecycle longrun pnpm-ab"
 
 permissions:
   contents: read
 
 jobs:
   micro:
+    if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads', 'micro')
     name: fs-body-micro
     runs-on: ubuntu-24.04
     timeout-minutes: 150
@@ -57,6 +100,7 @@ jobs:
           if-no-files-found: warn
 
   read:
+    if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads', 'read')
     name: fs-body-read
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -90,6 +134,7 @@ jobs:
           if-no-files-found: warn
 
   perf:
+    if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads', 'perf')
     name: fs-body-perf
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -125,7 +170,42 @@ jobs:
           retention-days: 30
           if-no-files-found: warn
 
+  counters:
+    if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads', 'counters')
+    name: fs-body-counters
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+      - name: build module and benchmark
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential python3 time util-linux
+          sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
+          make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
+          cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
+      - name: run data-path counters
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '3' }}" \
+            bash experiments/bench/fs_body_eval.sh counters fs-body-counters
+          sudo chown -R "$(id -u):$(id -g)" fs-body-counters || true
+      - name: kernel log
+        if: always()
+        run: sudo sh -c 'mkdir -p fs-body-counters && dmesg > fs-body-counters/dmesg-runner.txt' || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fs-body-counters
+          path: fs-body-counters/
+          retention-days: 30
+          if-no-files-found: warn
+
   scale:
+    if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads', 'scale')
     name: fs-body-scale
     runs-on: ubuntu-24.04
     timeout-minutes: 240
@@ -161,25 +241,36 @@ jobs:
           if-no-files-found: warn
 
   memory:
+    if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads', 'memory')
     name: fs-body-memory
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-unknown-none
       - name: build module and benchmark
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq build-essential python3 time util-linux
+          sudo apt-get install -y -qq build-essential python3 time git util-linux
           sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
           make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
           cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
+          OLD="$RUNNER_TEMP/tmpdskfs-old"
+          git worktree add --detach "$OLD" "${{ inputs.old_ref || 'f24fded' }}"
+          make -j"$(nproc)" -C "$OLD/experiments/rust-freestanding/vfs_probe"
+          cp "$OLD/experiments/rust-freestanding/vfs_probe/tmpdskfs.ko" "$RUNNER_TEMP/tmpdskfs_old.ko"
       - name: run memory budget matrix
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" \
-            SEED="${{ inputs.seed || '1' }}" MEM_REPS=2 \
+            "TMPDSKFS_KO_OLD=$RUNNER_TEMP/tmpdskfs_old.ko" \
+            "FS_LIST=${{ inputs.memory_fs || 'tmpdskfs_old tmpdskfs ext4 tmpfs' }}" \
+            "MEM_LIMITS=${{ inputs.memory_limits || '128M 256M 512M' }}" \
+            SEED="${{ inputs.seed || '1' }}" \
+            MEM_REPS="${{ inputs.memory_reps || '2' }}" \
             bash experiments/bench/fs_body_eval.sh memory fs-body-memory
           sudo chown -R "$(id -u):$(id -g)" fs-body-memory || true
       - name: kernel log
@@ -194,24 +285,33 @@ jobs:
           if-no-files-found: warn
 
   disk:
+    if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads', 'disk')
     name: fs-body-disk
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-unknown-none
       - name: build module and benchmark
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq build-essential python3 time util-linux
+          sudo apt-get install -y -qq build-essential python3 time git util-linux
           sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
           make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
           cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
+          OLD="$RUNNER_TEMP/tmpdskfs-old"
+          git worktree add --detach "$OLD" "${{ inputs.old_ref || 'f24fded' }}"
+          make -j"$(nproc)" -C "$OLD/experiments/rust-freestanding/vfs_probe"
+          cp "$OLD/experiments/rust-freestanding/vfs_probe/tmpdskfs.ko" "$RUNNER_TEMP/tmpdskfs_old.ko"
       - name: run disk footprint/IO
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" \
+            "TMPDSKFS_KO_OLD=$RUNNER_TEMP/tmpdskfs_old.ko" \
+            "FS_LIST=tmpdskfs_old tmpdskfs ext4 tmpfs" \
             SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '3' }}" \
             bash experiments/bench/fs_body_eval.sh disk fs-body-disk
           sudo chown -R "$(id -u):$(id -g)" fs-body-disk || true
@@ -226,10 +326,48 @@ jobs:
           retention-days: 30
           if-no-files-found: warn
 
-  workloads:
-    name: fs-body-workloads
+  lifecycle:
+    if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend lifecycle longrun pnpm-ab', 'lifecycle')
+    name: fs-body-lifecycle
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+      - name: build module and benchmarks
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential python3 time util-linux
+          sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
+          make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
+          cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
+      - name: run image/mount/populate/export/destroy lifecycle
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            "FS_LIST=${{ inputs.workload_fs || 'ext4 tmpfs tmpdskfs' }}" \
+            SEED="${{ inputs.seed || '1' }}" LIFE_REPS="${{ inputs.reps || '3' }}" \
+            bash experiments/bench/fs_body_eval.sh lifecycle fs-body-lifecycle || true
+          sudo chown -R "$(id -u):$(id -g)" fs-body-lifecycle || true
+      - name: kernel log
+        if: always()
+        run: sudo sh -c 'mkdir -p fs-body-lifecycle && dmesg > fs-body-lifecycle/dmesg-runner.txt' || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fs-body-lifecycle
+          path: fs-body-lifecycle/
+          retention-days: 30
+          if-no-files-found: warn
+
+  longrun:
+    if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend lifecycle longrun pnpm-ab', 'longrun')
+    name: fs-body-longrun
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      WORK: /tmp/fs-body-work-longrun
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -238,10 +376,65 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - name: build module and benchmark
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential python3 time util-linux nodejs npm
+          sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
+          make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
+          cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
+      - name: run repeated churn and real npm-ci cycles
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            "FS_LIST=${{ inputs.workload_fs || 'ext4 tmpfs tmpdskfs' }}" \
+            SEED="${{ inputs.seed || '1' }}" LONGRUN_REPS="${{ inputs.reps || '2' }}" \
+            LONGRUN_NPM=1 bash experiments/bench/fs_body_eval.sh longrun fs-body-longrun || true
+          sudo chown -R "$(id -u):$(id -g)" fs-body-longrun || true
+      - name: kernel log
+        if: always()
+        run: sudo sh -c 'mkdir -p fs-body-longrun && dmesg > fs-body-longrun/dmesg-runner.txt' || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fs-body-longrun
+          path: fs-body-longrun/
+          retention-days: 30
+          if-no-files-found: warn
+
+  workloads:
+    if: >-
+      contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend lifecycle longrun pnpm-ab', 'workloads') ||
+      contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend lifecycle longrun pnpm-ab', 'pnpmprobe')
+    name: fs-body-workloads-${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+            rust_target: x86_64-unknown-none
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            rust_target: aarch64-unknown-none
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    env:
+      WORK: /tmp/fs-body-work-actions
+      WORKLOAD_MMAP_STATS: "${{ inputs.workload_mmap_stats || '0' }}"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - name: build module and tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq build-essential python3 time git ripgrep zstd util-linux
+          sudo apt-get install -y -qq build-essential python3 time git ripgrep zstd util-linux strace
           sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
           sudo env "PATH=$PATH" npm install -g pnpm
           node --version
@@ -249,12 +442,31 @@ jobs:
           pnpm --version
           make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
           cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
+          if [ "${{ matrix.arch }}" = x86_64 ]; then
+            OLD="$RUNNER_TEMP/tmpdskfs-old"
+            git worktree add --detach "$OLD" "${{ inputs.old_ref || 'f24fded' }}"
+            make -j"$(nproc)" -C "$OLD/experiments/rust-freestanding/vfs_probe"
+            cp "$OLD/experiments/rust-freestanding/vfs_probe/tmpdskfs.ko" "$RUNNER_TEMP/tmpdskfs_old.ko"
+          fi
+
       - name: run npm/pnpm/cargo workloads
+        if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend pnpm-ab', 'workloads')
         run: |
-          sudo env "PATH=$PATH" "HOME=$HOME" \
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            "TMPDSKFS_KO_OLD=$RUNNER_TEMP/tmpdskfs_old.ko" \
+            "WORKLOAD_MMAP_STATS=${{ inputs.workload_mmap_stats || '0' }}" \
+            "FS_LIST=${{ inputs.workload_fs || 'ext4 tmpfs tmpdskfs' }}" \
             SEED="${{ inputs.seed || '1' }}" \
             WORKLOAD_REPS="${{ inputs.workload_reps || '3' }}" \
             bash experiments/bench/fs_body_eval.sh workloads fs-body-workloads
+          sudo chown -R "$(id -u):$(id -g)" fs-body-workloads || true
+      - name: run pnpm syscall/counter attribution
+        if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend pnpm-ab', 'pnpmprobe')
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            SEED="${{ inputs.seed || '1' }}" \
+            PNPMPROBE_REPS="${{ inputs.pnpm_reps || '3' }}" \
+            bash experiments/bench/fs_body_eval.sh pnpmprobe fs-body-workloads
           sudo chown -R "$(id -u):$(id -g)" fs-body-workloads || true
       - name: kernel log
         if: always()
@@ -262,7 +474,736 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: fs-body-workloads
+          name: fs-body-workloads-${{ matrix.arch }}
           path: fs-body-workloads/
           retention-days: 30
           if-no-files-found: warn
+
+  isolation:
+    if: >-
+      contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend pnpm-ab', 'par') ||
+      contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend pnpm-ab', 'mmap')
+    name: fs-body-isolation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+      - name: build module and benchmarks
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential python3 time git util-linux
+          sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
+          make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
+          cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
+          cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_par experiments/bench/fs_body_par.c
+          cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_mmap experiments/bench/fs_body_mmap.c
+          cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_pwrite experiments/bench/fs_body_pwrite.c
+          OLD="$RUNNER_TEMP/tmpdskfs-old"
+          git worktree add --detach "$OLD" "${{ inputs.old_ref || 'f24fded' }}"
+          make -j"$(nproc)" -C "$OLD/experiments/rust-freestanding/vfs_probe"
+          cp "$OLD/experiments/rust-freestanding/vfs_probe/tmpdskfs.ko" "$RUNNER_TEMP/tmpdskfs_old.ko"
+
+      - name: run parallel isolation suite
+        if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend pnpm-ab', 'par')
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            SEED="${{ inputs.seed || '1' }}" \
+            PAR_REPS="${{ inputs.reps || '3' }}" \
+            bash experiments/bench/fs_body_eval.sh par fs-body-isolation
+          sudo chown -R "$(id -u):$(id -g)" fs-body-isolation || true
+      - name: run mmap suite
+        if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend pnpm-ab', 'mmap')
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            "TMPDSKFS_KO_OLD=$RUNNER_TEMP/tmpdskfs_old.ko" \
+            "FS_LIST=tmpdskfs_old tmpdskfs ext4 tmpfs" \
+            SEED="${{ inputs.seed || '1' }}" \
+            MMAP_REPS="${{ inputs.reps || '3' }}" \
+            bash experiments/bench/fs_body_eval.sh mmap fs-body-isolation
+          sudo chown -R "$(id -u):$(id -g)" fs-body-isolation || true
+      - name: kernel log
+        if: always()
+        run: sudo sh -c 'mkdir -p fs-body-isolation && dmesg > fs-body-isolation/dmesg-runner.txt' || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fs-body-isolation
+          path: fs-body-isolation/
+          retention-days: 30
+          if-no-files-found: warn
+
+  backend:
+    if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend pnpm-ab', 'backend')
+    name: fs-body-backend
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+      - name: build module and benchmarks
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential python3 time util-linux
+          sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
+          make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
+          cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
+          cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_par experiments/bench/fs_body_par.c
+          cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_mmap experiments/bench/fs_body_mmap.c
+      - name: run storage backend comparison
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            "BACKEND_CFGS=${{ inputs.backend_cfgs || '' }}" \
+            "BACKEND_MMAP_READ_MEM=${{ inputs.backend_mmap_read_mem || '0' }}" \
+            SEED="${{ inputs.seed || '1' }}" \
+            BACKEND_REPS="${{ inputs.reps || '3' }}" \
+            bash experiments/bench/fs_body_eval.sh backend fs-body-backend || true
+          sudo chown -R "$(id -u):$(id -g)" fs-body-backend || true
+      - name: kernel log
+        if: always()
+        run: sudo sh -c 'mkdir -p fs-body-backend && dmesg > fs-body-backend/dmesg-runner.txt' || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fs-body-backend
+          path: fs-body-backend/
+          retention-days: 30
+          if-no-files-found: warn
+
+  pnpm-ab:
+    if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend pnpm-ab', 'pnpm-ab')
+    name: fs-body-pnpm-ab
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      WORK: /tmp/fs-body-work-actions
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: build current and old modules
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential python3 time git util-linux zstd
+          sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
+          sudo env "PATH=$PATH" npm install -g pnpm
+          make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
+          OLD="$RUNNER_TEMP/tmpdskfs-old"
+          git worktree add --detach "$OLD" "${{ inputs.old_ref || 'f24fded' }}"
+          make -j"$(nproc)" -C "$OLD/experiments/rust-freestanding/vfs_probe"
+          cp "$OLD/experiments/rust-freestanding/vfs_probe/tmpdskfs.ko" "$RUNNER_TEMP/tmpdskfs_old.ko"
+          cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
+      - name: run interleaved pnpm A/B
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            "TMPDSKFS_KO_OLD=$RUNNER_TEMP/tmpdskfs_old.ko" \
+            SEED="${{ inputs.seed || '1' }}" \
+            PNPM_AB_REPS="${{ inputs.pnpm_ab_reps || '10' }}" \
+            bash experiments/bench/fs_body_eval.sh pnpm-ab fs-body-pnpm-ab || true
+          sudo chown -R "$(id -u):$(id -g)" fs-body-pnpm-ab || true
+      - name: kernel log
+        if: always()
+        run: sudo sh -c 'mkdir -p fs-body-pnpm-ab && dmesg > fs-body-pnpm-ab/dmesg-runner.txt' || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fs-body-pnpm-ab
+          path: fs-body-pnpm-ab/
+          retention-days: 30
+          if-no-files-found: warn
+
+  final:
+    if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe engine arm64-pmu par mmap backend pnpm-ab final', 'final')
+    name: fs-body-final
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      WORK: /tmp/fs-body-work-final
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: build current and old tmpdskfs and benches
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential python3 time git ripgrep zstd util-linux strace
+          sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
+          sudo env "PATH=$PATH" npm install -g pnpm
+          make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
+          OLD="$RUNNER_TEMP/tmpdskfs-old"
+          git worktree add --detach "$OLD" "${{ inputs.old_ref || 'f24fded' }}"
+          make -j"$(nproc)" -C "$OLD/experiments/rust-freestanding/vfs_probe"
+          cp "$OLD/experiments/rust-freestanding/vfs_probe/tmpdskfs.ko" "$RUNNER_TEMP/tmpdskfs_old.ko"
+          for b in fs_body_bench fs_body_par fs_body_mmap fs_body_pwrite; do
+            cc -O2 -pthread -Wall -Wextra -o "experiments/bench/$b" "experiments/bench/$b.c"
+          done
+          RUSTFLAGS='--cfg kernel_build' cargo build --release \
+            --manifest-path experiments/rust-fs/Cargo.toml \
+            -p tmpdstmpdskfs-engine-kernel --example ns_engine
+      - name: final micro
+        continue-on-error: true
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            "TMPDSKFS_KO_OLD=$RUNNER_TEMP/tmpdskfs_old.ko" \
+            "FS_LIST=tmpdskfs_old tmpdskfs ext4 tmpfs" \
+            SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '2' }}" \
+            timeout 900 bash experiments/bench/fs_body_eval.sh micro fs-body-final
+      - name: final read
+        continue-on-error: true
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            "TMPDSKFS_KO_OLD=$RUNNER_TEMP/tmpdskfs_old.ko" \
+            "FS_LIST=tmpdskfs_old tmpdskfs ext4 tmpfs" \
+            SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '2' }}" \
+            timeout 600 bash experiments/bench/fs_body_eval.sh read fs-body-final
+      - name: final scale
+        continue-on-error: true
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            "TMPDSKFS_KO_OLD=$RUNNER_TEMP/tmpdskfs_old.ko" \
+            "FS_LIST=tmpdskfs_old tmpdskfs ext4 tmpfs" \
+            SEED="${{ inputs.seed || '1' }}" SCALE_REPS=1 \
+            timeout 1200 bash experiments/bench/fs_body_eval.sh scale fs-body-final
+      - name: final memory
+        continue-on-error: true
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            "TMPDSKFS_KO_OLD=$RUNNER_TEMP/tmpdskfs_old.ko" \
+            "FS_LIST=${{ inputs.memory_fs || 'tmpdskfs_old tmpdskfs ext4 tmpfs' }}" \
+            "MEM_LIMITS=${{ inputs.memory_limits || '128M 256M 512M 1G 4G' }}" \
+            SEED="${{ inputs.seed || '1' }}" MEM_REPS="${{ inputs.memory_reps || '2' }}" \
+            timeout 3000 bash experiments/bench/fs_body_eval.sh memory fs-body-final
+      - name: final disk
+        continue-on-error: true
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            "TMPDSKFS_KO_OLD=$RUNNER_TEMP/tmpdskfs_old.ko" \
+            "FS_LIST=tmpdskfs_old tmpdskfs ext4 tmpfs" \
+            SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '2' }}" \
+            timeout 1200 bash experiments/bench/fs_body_eval.sh disk fs-body-final
+      - name: final workloads
+        continue-on-error: true
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            "TMPDSKFS_KO_OLD=$RUNNER_TEMP/tmpdskfs_old.ko" \
+            "FS_LIST=tmpdskfs_old tmpdskfs ext4 tmpfs" \
+            SEED="${{ inputs.seed || '1' }}" WORKLOAD_REPS="${{ inputs.workload_reps || '2' }}" \
+            WORKLOAD_MMAP_STATS=1 \
+            timeout 1800 bash experiments/bench/fs_body_eval.sh workloads fs-body-final
+      - name: final mmap
+        continue-on-error: true
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            "TMPDSKFS_KO_OLD=$RUNNER_TEMP/tmpdskfs_old.ko" \
+            "FS_LIST=tmpdskfs_old tmpdskfs ext4 tmpfs" \
+            SEED="${{ inputs.seed || '1' }}" MMAP_REPS=2 \
+            timeout 900 bash experiments/bench/fs_body_eval.sh mmap fs-body-final
+      - name: final backend
+        continue-on-error: true
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            "TMPDSKFS_KO_OLD=$RUNNER_TEMP/tmpdskfs_old.ko" \
+            "BACKEND_CFGS=single ext4 tmpfs" \
+            "BACKEND_MMAP_READ_MEM=1" \
+            SEED="${{ inputs.seed || '1' }}" BACKEND_REPS=1 \
+            timeout 1800 bash experiments/bench/fs_body_eval.sh backend fs-body-final
+      - name: final par
+        continue-on-error: true
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            "TMPDSKFS_KO_OLD=$RUNNER_TEMP/tmpdskfs_old.ko" \
+            "FS_LIST=tmpdskfs_old tmpdskfs ext4 tmpfs" \
+            SEED="${{ inputs.seed || '1' }}" PAR_REPS="${{ inputs.reps || '2' }}" \
+            timeout 1200 bash experiments/bench/fs_body_eval.sh par fs-body-final
+      - name: final lifecycle
+        continue-on-error: true
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            "FS_LIST=tmpdskfs ext4 tmpfs" \
+            SEED="${{ inputs.seed || '1' }}" LIFE_REPS="${{ inputs.reps || '3' }}" \
+            timeout 900 bash experiments/bench/fs_body_eval.sh lifecycle fs-body-final
+      - name: final longrun
+        continue-on-error: true
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            "FS_LIST=tmpdskfs ext4 tmpfs" \
+            SEED="${{ inputs.seed || '1' }}" LONGRUN_REPS="${{ inputs.reps || '1' }}" \
+            LONGRUN_NPM=1 timeout 1800 bash experiments/bench/fs_body_eval.sh longrun fs-body-final
+      - name: final chown
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" fs-body-final || true
+      - name: run Core Engine standalone bench (x86_64)
+        run: |
+          mkdir -p fs-body-final/engine
+          BIN=experiments/rust-fs/target/release/examples/ns_engine
+          for wk in npm pnpm cargo; do
+            for lay in fixed16 packed; do
+              for mode in build lookup readdir rename unlink churn; do
+                ops=2000000
+                [ "$mode" = churn ] && ops=100000
+                timeout 120 "$BIN" "$lay" "$mode" "$wk" 200000 "$ops" \
+                  results/fs-body/workloads-names.csv \
+                  > "fs-body-final/engine/out-${wk}-${lay}-${mode}.txt" 2>&1 || true
+              done
+            done
+          done
+      - name: run old Core Engine standalone bench (x86_64, same runner)
+        run: |
+          OLD="$RUNNER_TEMP/tmpdskfs-engine-old"
+          git worktree add --detach "$OLD" 4875b2e
+          RUSTFLAGS='--cfg kernel_build' cargo build --release \
+            --manifest-path "$OLD/experiments/rust-fs/Cargo.toml" \
+            -p tmpdstmpdskfs-engine-kernel --example ns_engine \
+            --target-dir "$RUNNER_TEMP/kfs-old-target"
+          mkdir -p fs-body-final/engine-old
+          BIN="$RUNNER_TEMP/kfs-old-target/release/examples/ns_engine"
+          for wk in npm pnpm cargo; do
+            for lay in fixed16 packed; do
+              for mode in build lookup readdir rename unlink churn; do
+                ops=2000000
+                [ "$mode" = churn ] && ops=100000
+                timeout 120 "$BIN" "$lay" "$mode" "$wk" 200000 "$ops" \
+                  results/fs-body/workloads-names.csv \
+                  > "fs-body-final/engine-old/out-${wk}-${lay}-${mode}.txt" 2>&1 || true
+              done
+            done
+          done
+      - name: kernel log
+        if: always()
+        run: sudo sh -c 'mkdir -p fs-body-final && dmesg > fs-body-final/dmesg-runner.txt' || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fs-body-final
+          path: fs-body-final/
+          retention-days: 30
+          if-no-files-found: warn
+
+  engine:
+
+    if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe engine arm64-pmu par mmap backend pnpm-ab', 'engine')
+    name: fs-body-engine
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: build real Core Engine layout bench
+        run: |
+          RUSTFLAGS='--cfg kernel_build' cargo build --release \
+            --manifest-path experiments/rust-fs/Cargo.toml \
+            -p tmpdstmpdskfs-engine-kernel --example ns_engine
+      - name: run real Core Engine layout bench
+        run: |
+          mkdir -p fs-body-engine/engine
+          BIN=experiments/rust-fs/target/release/examples/ns_engine
+          for wk in npm pnpm cargo; do
+            for lay in fixed16 packed; do
+              for mode in build lookup readdir rename unlink churn; do
+                ops=2000000
+                [ "$mode" = churn ] && ops=100000
+                "$BIN" "$lay" "$mode" "$wk" 200000 "$ops" results/fs-body/workloads-names.csv \
+                  > "fs-body-engine/engine/out-${wk}-${lay}-${mode}.txt" 2>&1
+              done
+            done
+          done
+          cat fs-body-engine/engine/out-*.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fs-body-engine
+          path: fs-body-engine/
+          retention-days: 14
+          if-no-files-found: warn
+
+  arm64-cargodiag:
+    # Explicit arm64 cargo decomposition job (suites=arm64-cargodiag):
+    # per-step CPU/cgroup memory, tmpdskfs data/mmap counters, and strace -c -w
+    # syscall attribution for clean build, incremental build, and test.
+    if: contains(github.event.inputs.suites || '', 'arm64-cargodiag')
+    name: fs-body-arm64-cargodiag
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    env:
+      WORK: /tmp/fs-body-work-cargodiag
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-none
+      - name: build arm64 module and tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential python3 time git ripgrep zstd util-linux strace
+          sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
+          make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
+          cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
+          cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_mmap experiments/bench/fs_body_mmap.c
+      - name: run arm64 cargo breakdown timing and strace cells
+        continue-on-error: true
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            TIMING_REPS="${{ inputs.reps || '2' }}" STRACE_REPS=1 \
+            DETAIL_REPS=1 RUN_MODES="${{ inputs.cargo_diag_modes || 'timing strace' }}" \
+            TIMING_FS="${{ inputs.cargo_diag_timing_fs || 'ext4 tmpfs tmpdskfs' }}" \
+            TMPDSKFS_SRC_DIR="${{ inputs.cargo_diag_src_dir || '' }}" \
+            timeout -k 10 3000 bash experiments/bench/cargo_diag.sh cargo-diag-arm64
+          sudo chown -R "$(id -u):$(id -g)" cargo-diag-arm64 || true
+      - name: run arm64 mmap suite
+        continue-on-error: true
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            "FS_LIST=ext4 tmpfs tmpdskfs" SEED="${{ inputs.seed || '1' }}" MMAP_REPS=2 \
+            timeout 900 bash experiments/bench/fs_body_eval.sh mmap fs-body-mmap-arm64
+          sudo chown -R "$(id -u):$(id -g)" fs-body-mmap-arm64 || true
+      - name: kernel log and upload
+        if: always()
+        run: sudo sh -c 'mkdir -p cargo-diag-arm64 && dmesg > cargo-diag-arm64/dmesg-runner.txt' || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fs-body-cargo-diag-arm64
+          path: cargo-diag-arm64/
+          retention-days: 30
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fs-body-mmap-arm64
+          path: fs-body-mmap-arm64/
+          retention-days: 30
+          if-no-files-found: warn
+
+  arm64-body:
+    # Explicit arm64 full-body run (suites=arm64-body): normal ops, read,
+    # cgroup memory budgets, disk footprint/write amp, and real CI workloads
+    # on ext4/tmpfs/tmpdskfs in one Neoverse-N2 runner.
+    if: contains(github.event.inputs.suites || '', 'arm64-body')
+    name: fs-body-arm64-body
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 240
+    env:
+      WORK: /tmp/fs-body-work-arm64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-none
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: build arm64 module and tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential python3 time git ripgrep zstd util-linux strace
+          sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
+          sudo env "PATH=$PATH" npm install -g pnpm
+          node --version
+          npm --version
+          pnpm --version
+          make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
+          cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
+      - name: arm64 micro and read
+        continue-on-error: true
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            "FS_LIST=ext4 tmpfs tmpdskfs" \
+            SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '2' }}" \
+            timeout 1800 bash experiments/bench/fs_body_eval.sh micro fs-body-arm64
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            "FS_LIST=ext4 tmpfs tmpdskfs" \
+            SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '2' }}" \
+            timeout 1200 bash experiments/bench/fs_body_eval.sh read fs-body-arm64
+          sudo chown -R "$(id -u):$(id -g)" fs-body-arm64 || true
+      - name: arm64 cgroup memory budgets
+        continue-on-error: true
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            "FS_LIST=ext4 tmpfs tmpdskfs" \
+            "MEM_LIMITS=${{ inputs.memory_limits || '128M 256M 512M 1G 4G' }}" \
+            SEED="${{ inputs.seed || '1' }}" MEM_REPS="${{ inputs.memory_reps || '2' }}" \
+            timeout 2400 bash experiments/bench/fs_body_eval.sh memory fs-body-arm64
+          sudo chown -R "$(id -u):$(id -g)" fs-body-arm64 || true
+      - name: arm64 disk footprint and write amp
+        continue-on-error: true
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            "FS_LIST=ext4 tmpfs tmpdskfs" \
+            SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '2' }}" \
+            timeout 1800 bash experiments/bench/fs_body_eval.sh disk fs-body-arm64
+          sudo chown -R "$(id -u):$(id -g)" fs-body-arm64 || true
+      - name: arm64 real CI workloads
+        continue-on-error: true
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            "FS_LIST=ext4 tmpfs tmpdskfs" \
+            SEED="${{ inputs.seed || '1' }}" WORKLOAD_REPS="${{ inputs.workload_reps || '2' }}" \
+            timeout 2400 bash experiments/bench/fs_body_eval.sh workloads fs-body-arm64
+          sudo chown -R "$(id -u):$(id -g)" fs-body-arm64 || true
+      - name: arm64 lifecycle
+        continue-on-error: true
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            "FS_LIST=ext4 tmpfs tmpdskfs" \
+            SEED="${{ inputs.seed || '1' }}" LIFE_REPS="${{ inputs.reps || '2' }}" \
+            timeout 600 bash experiments/bench/fs_body_eval.sh lifecycle fs-body-arm64
+          sudo chown -R "$(id -u):$(id -g)" fs-body-arm64 || true
+      - name: kernel log and upload
+        if: always()
+        run: sudo sh -c 'mkdir -p fs-body-arm64 && dmesg > fs-body-arm64/dmesg-runner.txt' || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fs-body-arm64
+          path: fs-body-arm64/
+          retention-days: 30
+          if-no-files-found: warn
+
+  x86-body:
+    # Explicit x86 full-body run (suites=x86-body): normal ops, read,
+    # cgroup memory budgets, disk footprint/write amp, and real CI workloads
+    # on ext4/tmpfs/tmpdskfs in one same x86_64 runner.
+    if: contains(github.event.inputs.suites || '', 'x86-body')
+    name: fs-body-x86-body
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      WORK: /tmp/fs-body-work-x86-body
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: build x86 module and tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential python3 time git ripgrep zstd util-linux strace
+          sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
+          sudo env "PATH=$PATH" npm install -g pnpm
+          node --version
+          npm --version
+          pnpm --version
+          make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
+          cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
+      - name: x86 micro and read
+        continue-on-error: true
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            "FS_LIST=ext4 tmpfs tmpdskfs" \
+            SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '2' }}" \
+            timeout 1800 bash experiments/bench/fs_body_eval.sh micro fs-body-x86
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            "FS_LIST=ext4 tmpfs tmpdskfs" \
+            SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '2' }}" \
+            timeout 1200 bash experiments/bench/fs_body_eval.sh read fs-body-x86
+          sudo chown -R "$(id -u):$(id -g)" fs-body-x86 || true
+      - name: x86 cgroup memory budgets
+        continue-on-error: true
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            "FS_LIST=ext4 tmpfs tmpdskfs" \
+            "MEM_LIMITS=${{ inputs.memory_limits || '128M 256M 512M 1G 4G' }}" \
+            SEED="${{ inputs.seed || '1' }}" MEM_REPS="${{ inputs.memory_reps || '2' }}" \
+            timeout 2400 bash experiments/bench/fs_body_eval.sh memory fs-body-x86
+          sudo chown -R "$(id -u):$(id -g)" fs-body-x86 || true
+      - name: x86 disk footprint and write amp
+        continue-on-error: true
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            "FS_LIST=ext4 tmpfs tmpdskfs" \
+            SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '2' }}" \
+            timeout 1800 bash experiments/bench/fs_body_eval.sh disk fs-body-x86
+          sudo chown -R "$(id -u):$(id -g)" fs-body-x86 || true
+      - name: x86 real CI workloads
+        continue-on-error: true
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            "FS_LIST=ext4 tmpfs tmpdskfs" \
+            SEED="${{ inputs.seed || '1' }}" WORKLOAD_REPS="${{ inputs.workload_reps || '2' }}" \
+            timeout 2400 bash experiments/bench/fs_body_eval.sh workloads fs-body-x86
+          sudo chown -R "$(id -u):$(id -g)" fs-body-x86 || true
+      - name: x86 lifecycle
+        continue-on-error: true
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            "FS_LIST=ext4 tmpfs tmpdskfs" \
+            SEED="${{ inputs.seed || '1' }}" LIFE_REPS="${{ inputs.reps || '2' }}" \
+            timeout 600 bash experiments/bench/fs_body_eval.sh lifecycle fs-body-x86
+          sudo chown -R "$(id -u):$(id -g)" fs-body-x86 || true
+      - name: kernel log and upload
+        if: always()
+        run: sudo sh -c 'mkdir -p fs-body-x86 && dmesg > fs-body-x86/dmesg-runner.txt' || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fs-body-x86
+          path: fs-body-x86/
+          retention-days: 30
+          if-no-files-found: warn
+
+  arm64-pmu:
+    if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend pnpm-ab', 'arm64-pmu')
+    name: fs-body-arm64-pmu
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - name: probe arm64 PMU availability
+        run: |
+          sudo apt-get update -qq || true
+          sudo apt-get install -y -qq strace linux-tools-common linux-tools-generic \
+            linux-tools-$(uname -r) linux-perf || true
+          mkdir -p arm64-pmu
+          sudo env PATH="$PATH" bash -c '
+            echo "date=$(date -u)"
+            uname -a
+            lscpu || true
+            echo "paranoid=$(cat /proc/sys/kernel/perf_event_paranoid 2>/dev/null)"
+            echo "--- event_source devices ---"
+            ls -1 /sys/bus/event_source/devices/ 2>&1 || true
+            echo "--- armv8_pmuv3_0 type ---"
+            cat /sys/bus/event_source/devices/armv8_pmuv3_0/type 2>&1 || true
+            command -v perf || echo "perf not found"
+            perf --version 2>&1 || true
+            for ev in cycles instructions cache-references cache-misses \
+              L1-dcache-loads L1-dcache-load-misses L1-icache-load-misses \
+              LLC-loads LLC-load-misses dTLB-loads dTLB-load-misses \
+              branch-instructions branch-misses page-faults context-switches task-clock; do
+              if perf stat -x, -e "$ev" -- true > /dev/null 2>&1; then
+                echo "OK $ev"
+              else
+                echo "FAIL $ev"
+              fi
+            done
+            echo "--- sample cycles,instructions ---"
+            perf stat -x, -e cycles,instructions,cache-misses -- true 2>&1 || true
+          ' > arm64-pmu/probe.txt 2>&1
+          cat arm64-pmu/probe.txt
+      - name: build independent engine PMU bench
+        run: |
+          RUSTFLAGS='--cfg kernel_build' cargo build --release \
+            --manifest-path experiments/rust-fs/Cargo.toml \
+            -p tmpdstmpdskfs-engine-kernel --example ns_pmu
+      - name: run independent engine PMU bench
+        run: |
+          mkdir -p arm64-pmu/engine
+          BIN=experiments/rust-fs/target/release/examples/ns_pmu
+          EVENTS="cycles,instructions,L1-dcache-loads,L1-dcache-load-misses"
+          for n in 10000 100000 1000000; do
+            dirs=$(( n / 100 ))
+            [ "$dirs" -gt 128 ] && dirs=128
+            [ "$dirs" -lt 1 ] && dirs=1
+            sudo perf stat -x, -e "$EVENTS" \
+              -o "arm64-pmu/engine/perf-build-n${n}.csv" -- \
+              "$BIN" build "$n" "$dirs" 0 1 \
+              > "arm64-pmu/engine/out-build-n${n}.txt" 2>&1
+            sudo perf stat -x, -e "$EVENTS" \
+              -o "arm64-pmu/engine/perf-lookup-n${n}.csv" -- \
+              "$BIN" lookup "$n" "$dirs" 10000000 1 \
+              > "arm64-pmu/engine/out-lookup-n${n}.txt" 2>&1
+            reps=$(( (10000000 + n - 1) / n ))
+            [ "$reps" -gt 10000 ] && reps=10000
+            sudo perf stat -x, -e "$EVENTS" \
+              -o "arm64-pmu/engine/perf-readdir-n${n}.csv" -- \
+              "$BIN" readdir "$n" "$dirs" 0 "$reps" \
+              > "arm64-pmu/engine/out-readdir-n${n}.txt" 2>&1
+            sudo perf stat -x, -e "$EVENTS" \
+              -o "arm64-pmu/engine/perf-readdir_nodes-n${n}.csv" -- \
+              "$BIN" readdir_nodes "$n" "$dirs" 0 "$reps" \
+              > "arm64-pmu/engine/out-readdir_nodes-n${n}.txt" 2>&1
+          done
+          cat arm64-pmu/engine/out-*.txt
+      - name: run namespace layout model with arm64 PMU
+        run: |
+          RUSTFLAGS='--cfg kernel_build' cargo build --release \
+            --manifest-path experiments/rust-fs/Cargo.toml \
+            -p tmpdstmpdskfs-engine-kernel --example ns_layouts
+          mkdir -p arm64-pmu/layouts
+          BIN=experiments/rust-fs/target/release/examples/ns_layouts
+          EVENTS="cycles,instructions,cache-references,cache-misses,L1-dcache-loads,L1-dcache-load-misses"
+          for wk in npm pnpm cargo; do
+            for lay in arena fixed16 packed split; do
+              sudo perf stat -x, -e "$EVENTS" \
+                -o "arm64-pmu/layouts/perf-${wk}-${lay}.csv" -- \
+                "$BIN" "$wk" "$lay" 200000 results/fs-body/workloads-names.csv \
+                > "arm64-pmu/layouts/out-${wk}-${lay}.txt" 2>&1
+            done
+          done
+          cat arm64-pmu/layouts/out-*.txt
+      - name: run real engine layout bench with arm64 PMU
+        run: |
+          RUSTFLAGS='--cfg kernel_build' cargo build --release \
+            --manifest-path experiments/rust-fs/Cargo.toml \
+            -p tmpdstmpdskfs-engine-kernel --example ns_engine
+          mkdir -p arm64-pmu/engine-layouts
+          BIN=experiments/rust-fs/target/release/examples/ns_engine
+          EVENTS="cycles,instructions,L1-dcache-loads,L1-dcache-load-misses"
+          for wk in npm pnpm cargo; do
+            for lay in fixed16 packed; do
+              for mode in build lookup readdir rename unlink churn; do
+                ops=1000000
+                [ "$mode" = churn ] && ops=100000
+                sudo perf stat -x, -e "$EVENTS" \
+                  -o "arm64-pmu/engine-layouts/perf-${wk}-${lay}-${mode}.csv" -- \
+                  "$BIN" "$lay" "$mode" "$wk" 100000 "$ops" results/fs-body/workloads-names.csv \
+                  > "arm64-pmu/engine-layouts/out-${wk}-${lay}-${mode}.txt" 2>&1
+              done
+            done
+          done
+          cat arm64-pmu/engine-layouts/out-*.txt
+      - name: build and run old Core Engine layout bench (same runner)
+        run: |
+          OLD="$RUNNER_TEMP/tmpdskfs-engine-old"
+          git worktree add --detach "$OLD" 4875b2e
+          RUSTFLAGS='--cfg kernel_build' cargo build --release \
+            --manifest-path "$OLD/experiments/rust-fs/Cargo.toml" \
+            -p tmpdstmpdskfs-engine-kernel --example ns_engine \
+            --target-dir "$RUNNER_TEMP/kfs-old-target"
+          mkdir -p arm64-pmu/engine-layouts-old
+          BIN="$RUNNER_TEMP/kfs-old-target/release/examples/ns_engine"
+          EVENTS="cycles,instructions,L1-dcache-loads,L1-dcache-load-misses"
+          for wk in npm pnpm cargo; do
+            for lay in fixed16 packed; do
+              for mode in build lookup readdir rename unlink churn; do
+                ops=1000000
+                [ "$mode" = churn ] && ops=100000
+                sudo perf stat -x, -e "$EVENTS" \
+                  -o "arm64-pmu/engine-layouts-old/perf-${wk}-${lay}-${mode}.csv" -- \
+                  "$BIN" "$lay" "$mode" "$wk" 100000 "$ops" results/fs-body/workloads-names.csv \
+                  > "arm64-pmu/engine-layouts-old/out-${wk}-${lay}-${mode}.txt" 2>&1
+              done
+            done
+          done
+          cat arm64-pmu/engine-layouts-old/out-*.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fs-body-arm64-pmu
+          path: arm64-pmu/
+          retention-days: 30
+          if-no-files-found: warn
+

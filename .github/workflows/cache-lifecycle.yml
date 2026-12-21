@@ -3,7 +3,7 @@ name: cache-lifecycle
 # End-to-end cache save/restore through the GitHub cache service (Azure
 # Blob): generate a workspace image, upload it, download it in a fresh job,
 # restore it and use it. Compares actions/cache, fast-cache-action, EROFS +
-# OverlayFS and the RustFS checkpoint.
+# OverlayFS and the tmpdskfs checkpoint.
 on:
   workflow_dispatch:
     inputs:
@@ -39,8 +39,8 @@ jobs:
       - name: upload module
         uses: actions/upload-artifact@v4
         with:
-          name: rustfs-ko
-          path: experiments/rust-freestanding/vfs_probe/rustfs_probe.ko
+          name: tmpdskfs-ko
+          path: experiments/rust-freestanding/vfs_probe/tmpdskfs.ko
           retention-days: 1
 
       - name: prepare artifacts
@@ -64,7 +64,7 @@ jobs:
                       break
                   size = rnd.choice([0, 64, 256, 1024, 4096, 16384, 65536])
                   with open(os.path.join(dp, f"f{i:04d}.bin"), "wb") as f:
-                      f.write((f"{d}-{i}-".encode() * 512)[:size].ljust(size, b"x"))
+                      f.write(rnd.randbytes(size))
                   made += 1
           PY
           t0=$(date +%s%N)
@@ -79,27 +79,26 @@ jobs:
           mkfs.erofs --quiet "$ART/tree.erofs" "$SRC"
           t1=$(date +%s%N)
           echo "erofs_gen_ms,$(( (t1 - t0) / 1000000 ))" >> "$ART/metrics.csv"
-          truncate -s $(( $(du -sb "$SRC" | cut -f1) + 64*1024*1024 )) "$ART/rustfs.back"
-          sudo insmod experiments/rust-freestanding/vfs_probe/rustfs_probe.ko \
-            rustfs_mem_blocks=0 rustfs_checkpoint="$ART/rustfs.ckpt"
-          mkdir -p /tmp/rustfs-mnt
+          truncate -s $(( $(du -sb "$SRC" | cut -f1) + 64*1024*1024 )) "$ART/tmpdskfs.back"
+          sudo insmod experiments/rust-freestanding/vfs_probe/tmpdskfs.ko \
+            tmpdskfs_checkpoint="$ART/tmpdskfs.ckpt"
+          mkdir -p /tmp/tmpdskfs-mnt
           t0=$(date +%s%N)
-          sudo mount -t rustfs "$ART/rustfs.back" /tmp/rustfs-mnt
-          sudo cp -a "$SRC/." /tmp/rustfs-mnt/
+          sudo mount -t tmpdskfs -o build="$ART/tree.tar" "$ART/tmpdskfs.back" /tmp/tmpdskfs-mnt
           t1=$(date +%s%N)
-          echo "rustfs_ingest_ms,$(( (t1 - t0) / 1000000 ))" >> "$ART/metrics.csv"
+          echo "tmpdskfs_ingest_ms,$(( (t1 - t0) / 1000000 ))" >> "$ART/metrics.csv"
           t0=$(date +%s%N)
-          sudo umount /tmp/rustfs-mnt
+          sudo umount /tmp/tmpdskfs-mnt
           t1=$(date +%s%N)
-          echo "rustfs_save_ms,$(( (t1 - t0) / 1000000 ))" >> "$ART/metrics.csv"
-          sudo rmmod rustfs_probe
-          mkdir -p "$ART/ac" "$ART/fc"
-          cp "$ART/rustfs.ckpt" "$ART/ac/"
-          cp "$ART/rustfs.back" "$ART/ac/"
-          cp "$ART/rustfs.ckpt" "$ART/fc/"
-          cp "$ART/rustfs.back" "$ART/fc/"
+          echo "tmpdskfs_save_ms,$(( (t1 - t0) / 1000000 ))" >> "$ART/metrics.csv"
+          sudo rmmod tmpdskfs
           sudo chown -R "$(id -u):$(id -g)" "$ART"
-          for f in tree.tar tree.erofs rustfs.ckpt; do
+          mkdir -p "$ART/ac" "$ART/fc"
+          cp "$ART/tmpdskfs.ckpt" "$ART/ac/"
+          cp "$ART/tmpdskfs.back" "$ART/ac/"
+          cp "$ART/tmpdskfs.ckpt" "$ART/fc/"
+          cp "$ART/tmpdskfs.back" "$ART/fc/"
+          for f in tree.tar tree.erofs tmpdskfs.ckpt; do
             echo "${f}_bytes,$(stat -c %s "$ART/$f")" >> "$ART/metrics.csv"
           done
           cat "$ART/metrics.csv"
@@ -116,17 +115,17 @@ jobs:
           path: /tmp/cache-art/tree.erofs
           key: cl-${{ github.run_id }}-erofs
 
-      - name: save rustfs checkpoint (actions/cache)
+      - name: save tmpdskfs checkpoint (actions/cache)
         uses: actions/cache/save@v4
         with:
           path: /tmp/cache-art/ac
-          key: cl-${{ github.run_id }}-rustfs-ac
+          key: cl-${{ github.run_id }}-tmpdskfs-ac
 
-      - name: save rustfs checkpoint (fast-cache-action)
+      - name: save tmpdskfs checkpoint (fast-cache-action)
         uses: yoshi-taka/fast-cache-action/save@main
         with:
           path: /tmp/cache-art/fc
-          key: fc-${{ github.run_id }}-rustfs-fc
+          key: fc-${{ github.run_id }}-tmpdskfs-fc
 
       - name: upload metrics
         uses: actions/upload-artifact@v4
@@ -151,7 +150,7 @@ jobs:
       - name: download module
         uses: actions/download-artifact@v4
         with:
-          name: rustfs-ko
+          name: tmpdskfs-ko
           path: /tmp/ko
 
       - name: restore tar (actions/cache)
@@ -166,17 +165,17 @@ jobs:
           path: /tmp/cache-art/tree.erofs
           key: cl-${{ github.run_id }}-erofs
 
-      - name: restore rustfs checkpoint (actions/cache)
+      - name: restore tmpdskfs checkpoint (actions/cache)
         uses: actions/cache/restore@v4
         with:
           path: /tmp/cache-art/ac
-          key: cl-${{ github.run_id }}-rustfs-ac
+          key: cl-${{ github.run_id }}-tmpdskfs-ac
 
-      - name: restore rustfs checkpoint (fast-cache-action)
+      - name: restore tmpdskfs checkpoint (fast-cache-action)
         uses: yoshi-taka/fast-cache-action/restore@main
         with:
           path: /tmp/cache-art/fc
-          key: fc-${{ github.run_id }}-rustfs-fc
+          key: fc-${{ github.run_id }}-tmpdskfs-fc
 
       - name: restore and use
         run: |
@@ -216,24 +215,24 @@ jobs:
           sudo umount "$MNT/ovl" || true
           sudo umount "$MNT/lower" || true
 
-          # rustfs checkpoint (actions/cache copy)
-          export CKPT=$ART/ac/rustfs.ckpt BACK=$ART/ac/rustfs.back
-          timed rustfs_insmod sudo insmod /tmp/ko/rustfs_probe.ko rustfs_mem_blocks=0 rustfs_checkpoint="$CKPT"
-          mkdir -p "$MNT/rustfs"
-          timed rustfs_mount sudo mount -t rustfs "$BACK" "$MNT/rustfs"
-          timed rustfs_first cat "$(find "$MNT/rustfs" -type f | head -1)"
-          timed rustfs_scan bash -c "find '$MNT/rustfs' -type f -print0 | xargs -0 -r cat > /dev/null"
-          timed rustfs_umount sudo umount "$MNT/rustfs"
-          sudo rmmod rustfs_probe || true
+          # tmpdskfs checkpoint (actions/cache copy)
+          export CKPT=$ART/ac/tmpdskfs.ckpt BACK=$ART/ac/tmpdskfs.back
+          timed tmpdskfs_insmod sudo insmod /tmp/ko/tmpdskfs.ko tmpdskfs_checkpoint="$CKPT"
+          mkdir -p "$MNT/tmpdskfs"
+          timed tmpdskfs_mount sudo mount -t tmpdskfs "$BACK" "$MNT/tmpdskfs"
+          timed tmpdskfs_first cat "$(find "$MNT/tmpdskfs" -type f | head -1)"
+          timed tmpdskfs_scan bash -c "find '$MNT/tmpdskfs' -type f -print0 | xargs -0 -r cat > /dev/null"
+          timed tmpdskfs_umount sudo umount "$MNT/tmpdskfs"
+          sudo rmmod tmpdskfs || true
 
-          # rustfs checkpoint downloaded by fast-cache-action
-          export CKPT=$ART/fc/rustfs.ckpt BACK=$ART/fc/rustfs.back
-          timed rustfs_fc_insmod sudo insmod /tmp/ko/rustfs_probe.ko rustfs_mem_blocks=0 rustfs_checkpoint="$CKPT"
-          mkdir -p "$MNT/rustfs-fc"
-          timed rustfs_fc_mount sudo mount -t rustfs "$BACK" "$MNT/rustfs-fc"
-          timed rustfs_fc_scan bash -c "find '$MNT/rustfs-fc' -type f -print0 | xargs -0 -r cat > /dev/null"
-          timed rustfs_fc_umount sudo umount "$MNT/rustfs-fc"
-          sudo rmmod rustfs_probe || true
+          # tmpdskfs checkpoint downloaded by fast-cache-action
+          export CKPT=$ART/fc/tmpdskfs.ckpt BACK=$ART/fc/tmpdskfs.back
+          timed tmpdskfs_fc_insmod sudo insmod /tmp/ko/tmpdskfs.ko tmpdskfs_checkpoint="$CKPT"
+          mkdir -p "$MNT/tmpdskfs-fc"
+          timed tmpdskfs_fc_mount sudo mount -t tmpdskfs "$BACK" "$MNT/tmpdskfs-fc"
+          timed tmpdskfs_fc_scan bash -c "find '$MNT/tmpdskfs-fc' -type f -print0 | xargs -0 -r cat > /dev/null"
+          timed tmpdskfs_fc_umount sudo umount "$MNT/tmpdskfs-fc"
+          sudo rmmod tmpdskfs || true
 
           cat "$MET"
 

@@ -29,7 +29,7 @@ jobs:
           set -euo pipefail
           RUSTFLAGS='--cfg kernel_build' cargo build --release \
             --manifest-path experiments/rust-fs/Cargo.toml \
-            -p kfs-engine-kernel --example ns_ws
+            -p tmpdstmpdskfs-engine-kernel --example ns_ws
           BIN=experiments/rust-fs/target/release/examples/ns_ws
           mkdir -p ws-eval
           python3 - "$BIN" "$ARCH" > ws-eval/ws-eval.csv <<'PY'

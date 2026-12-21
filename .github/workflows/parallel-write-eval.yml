@@ -50,11 +50,11 @@ jobs:
           sudo apt-get install -y -qq build-essential python3 time util-linux procps git
           sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
           make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
-          cp experiments/rust-freestanding/vfs_probe/rustfs_probe.ko "$RUNNER_TEMP/rustfs_candidate.ko"
-          BASE="$RUNNER_TEMP/rustfs-base"
+          cp experiments/rust-freestanding/vfs_probe/tmpdskfs.ko "$RUNNER_TEMP/tmpdskfs_candidate.ko"
+          BASE="$RUNNER_TEMP/tmpdskfs-base"
           git worktree add --detach "$BASE" 86a0bc8
           make -j"$(nproc)" -C "$BASE/experiments/rust-freestanding/vfs_probe"
-          cp "$BASE/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" "$RUNNER_TEMP/rustfs_base.ko"
+          cp "$BASE/experiments/rust-freestanding/vfs_probe/tmpdskfs.ko" "$RUNNER_TEMP/tmpdskfs_base.ko"
           cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
           cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_par experiments/bench/fs_body_par.c
           cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_pwrite experiments/bench/fs_body_pwrite.c
@@ -67,9 +67,9 @@ jobs:
       - name: micro parallel matrix
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            RUSTFS_KO="$RUNNER_TEMP/rustfs_candidate.ko" \
-            RUSTFS_KO_OLD="$RUNNER_TEMP/rustfs_base.ko" \
-            FS_LIST="rustfs_old rustfs ext4 tmpfs" \
+            TMPDSKFS_KO="$RUNNER_TEMP/tmpdskfs_candidate.ko" \
+            TMPDSKFS_KO_OLD="$RUNNER_TEMP/tmpdskfs_base.ko" \
+            FS_LIST="tmpdskfs_old tmpdskfs ext4 tmpfs" \
             PAR_REPS="${{ inputs.par_reps || '2' }}" PAR_ITERS=100 \
             PAR_THREADS="1 2 4 8 16 32" \
             PAR_SIZE=65536 SEED="${{ inputs.seed || '1' }}" \
@@ -81,9 +81,9 @@ jobs:
             CARGO_HOME="$WORK/cargo-home" \
             PAR_SRC="$WORK/src" PAR_WORK="$WORK/par-real" \
             PAR_REPS="${{ inputs.real_reps || '2' }}" \
-            PAR_FS_LIST="rustfs_old rustfs ext4 tmpfs" \
-            RUSTFS_KO="$RUNNER_TEMP/rustfs_candidate.ko" \
-            RUSTFS_KO_OLD="$RUNNER_TEMP/rustfs_base.ko" \
+            PAR_FS_LIST="tmpdskfs_old tmpdskfs ext4 tmpfs" \
+            TMPDSKFS_KO="$RUNNER_TEMP/tmpdskfs_candidate.ko" \
+            TMPDSKFS_KO_OLD="$RUNNER_TEMP/tmpdskfs_base.ko" \
             bash experiments/bench/parallel_workloads.sh "parallel-real-${{ matrix.arch }}"
           sudo chown -R "$(id -u):$(id -g)" "parallel-real-${{ matrix.arch }}" || true
       - name: kernel log

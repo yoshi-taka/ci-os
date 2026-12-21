@@ -1,7 +1,7 @@
 name: clone-matrix
 
 # Workspace generation comparison: full copy, EROFS+OverlayFS, reflink and
-# shared-image RustFS clones, at several workspace counts and change rates.
+# shared-image tmpdskfs clones, at several workspace counts and change rates.
 on:
   workflow_dispatch:
     inputs:
@@ -9,7 +9,7 @@ on:
         description: "file counts (space separated)"
         default: "10000"
       clones:
-        description: "workspace counts (space separated, rustfs max 64)"
+        description: "workspace counts (space separated, tmpdskfs max 64)"
         default: "1 4 16"
       pcts:
         description: "change rates in percent (space separated)"
@@ -19,10 +19,31 @@ on:
         default: "concentrated random"
       methods:
         description: "methods (space separated)"
-        default: "rustfs ext4-copy erofs-overlay reflink"
+        default: "tmpdskfs ext4-copy erofs-overlay reflink"
       mem_limit:
         description: "cgroup memory limit per configuration"
         default: "8G"
+      order:
+        description: "configuration order: fixed or random"
+        default: "fixed"
+      repeat:
+        description: "repetitions (medians are shown by the summary tool)"
+        default: "1"
+      seed:
+        description: "seed for random order"
+        default: "1"
+      oss_repo:
+        description: "clone this OSS repo instead of generating a tree"
+        default: ""
+      agent_mode:
+        description: "agent workload: rewrite or build"
+        default: "rewrite"
+      tmpdskfs_build:
+        description: "checkpoint generation: vfs copy or tar ingest"
+        default: "vfs"
+      drop_caches:
+        description: "drop caches before each image generation (1) or run warm (0)"
+        default: "1"
 
 permissions:
   contents: read
@@ -46,7 +67,7 @@ jobs:
           sudo timeout 300 apt-get install -y -qq "linux-headers-$(uname -r)" || true
 
       - name: build
-        run: make -C experiments/rust-freestanding/vfs_probe
+        run: make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
 
       - name: run clone matrix
         run: |
@@ -55,9 +76,16 @@ jobs:
             CLONES="${{ github.event.inputs.clones || '1 4 16' }}" \
             PCTS="${{ github.event.inputs.pcts || '0 10' }}" \
             PATTERNS="${{ github.event.inputs.patterns || 'concentrated random' }}" \
-            METHODS="${{ github.event.inputs.methods || 'rustfs ext4-copy erofs-overlay reflink' }}" \
+            METHODS="${{ github.event.inputs.methods || 'tmpdskfs ext4-copy erofs-overlay reflink' }}" \
             MEM_LIMIT="${{ github.event.inputs.mem_limit || '8G' }}" \
-            RUSTFS_KO="$PWD/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" \
+            ORDER="${{ github.event.inputs.order || 'fixed' }}" \
+            REPEAT="${{ github.event.inputs.repeat || '1' }}" \
+            SEED="${{ github.event.inputs.seed || '1' }}" \
+            OSS_REPO="${{ github.event.inputs.oss_repo || '' }}" \
+            AGENT_MODE="${{ github.event.inputs.agent_mode || 'rewrite' }}" \
+            TMPDSKFS_BUILD="${{ github.event.inputs.tmpdskfs_build || 'vfs' }}" \
+            DROP_CACHES="${{ github.event.inputs.drop_caches || '1' }}" \
+            TMPDSKFS_KO="$PWD/experiments/rust-freestanding/vfs_probe/tmpdskfs.ko" \
             bash experiments/bench/clone_matrix.sh "clone-matrix"
           sudo chown -R "$(id -u):$(id -g)" "clone-matrix" || true
 

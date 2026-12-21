@@ -2,10 +2,10 @@ name: action-overhead-eval
 
 # Same-runner comparison of GitHub Actions step fixed costs:
 # normal shell step, inline node startup, empty node24 JS action, empty
-# composite action and the RustFS Action. remote-cold runs the remote RustFS
+# composite action and the tmpdskfs Action. remote-cold runs the remote tmpdskfs
 # Action before any other Node action; remote-empty-first runs a remote empty
 # JS action first; remote-warm/local-warm run the comparison steps after
-# checkout and then the RustFS Action.
+# checkout and then the tmpdskfs Action.
 on:
   workflow_dispatch:
     inputs:
@@ -85,12 +85,12 @@ jobs:
       - name: remote-empty-js-first
         if: matrix.variant == 'remote-empty-first'
         id: empty_cold
-        uses: yoshi-taka/ci-os/experiments/bench/empty_js_action@action-overhead
+        uses: yoshi-taka/tmpdskfs/experiments/bench/empty_js_action@action-overhead
 
       - name: tmpdskfs-cold
         if: matrix.variant == 'remote-cold'
         id: rfs_cold
-        uses: yoshi-taka/ci-os@instant-clone-kernel
+        uses: yoshi-taka/tmpdskfs@instant-clone-kernel
         with:
           mount-point: ${{ runner.temp }}/ws
           fallback: false
@@ -137,7 +137,7 @@ jobs:
       - name: tmpdskfs-warm-remote
         if: matrix.variant == 'remote-warm'
         id: rfs_warm_remote
-        uses: yoshi-taka/ci-os@instant-clone-kernel
+        uses: yoshi-taka/tmpdskfs@instant-clone-kernel
         with:
           mount-point: ${{ runner.temp }}/ws
           fallback: false

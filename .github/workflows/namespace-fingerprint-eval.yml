@@ -38,15 +38,15 @@ jobs:
         run: |
           RUSTFLAGS='--cfg kernel_build' cargo build --release \
             --manifest-path experiments/rust-fs/Cargo.toml \
-            -p kfs-engine-kernel --example ns_ws_dist
+            -p tmpdskfs-engine-kernel --example ns_ws_dist
           cp experiments/rust-fs/target/release/examples/ns_ws_dist "$RUNNER_TEMP/ns_candidate"
           BASE="$RUNNER_TEMP/ns-base"
           git worktree add --detach "$BASE" 86a0bc8
-          cp experiments/rust-fs/crates/kfs-engine-kernel/examples/ns_ws_dist.rs \
-            "$BASE/experiments/rust-fs/crates/kfs-engine-kernel/examples/ns_ws_dist.rs"
+          cp experiments/rust-fs/crates/tmpdskfs-engine-kernel/examples/ns_ws_dist.rs \
+            "$BASE/experiments/rust-fs/crates/tmpdskfs-engine-kernel/examples/ns_ws_dist.rs"
           RUSTFLAGS='--cfg kernel_build' cargo build --release \
             --manifest-path "$BASE/experiments/rust-fs/Cargo.toml" \
-            -p kfs-engine-kernel --example ns_ws_dist
+            -p tmpdskfs-engine-kernel --example ns_ws_dist
           cp "$BASE/experiments/rust-fs/target/release/examples/ns_ws_dist" "$RUNNER_TEMP/ns_baseline"
       - name: run real-distribution working-set A/B
         env:
