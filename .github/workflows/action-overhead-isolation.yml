@@ -1,0 +1,100 @@
+name: action-overhead-isolation-eval
+
+# Isolated runner / acquisition / first-action measurements without unrelated action references.
+
+on:
+  workflow_dispatch:
+    inputs:
+      reps:
+        description: "repetitions per (arch, variant)"
+        default: "5"
+
+permissions:
+  contents: read
+
+jobs:
+
+  runner-only:
+    name: isolation-runner-only-${{ matrix.arch }}-r${{ matrix.rep }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: x86_64, rep: 1 }
+          - { runner: ubuntu-24.04, arch: x86_64, rep: 2 }
+          - { runner: ubuntu-24.04, arch: x86_64, rep: 3 }
+          - { runner: ubuntu-24.04, arch: x86_64, rep: 4 }
+          - { runner: ubuntu-24.04, arch: x86_64, rep: 5 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rep: 1 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rep: 2 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rep: 3 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rep: 4 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rep: 5 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - name: normal-shell-1
+        run: echo normal-shell-1
+      - name: node-inline-1
+        run: |
+          node -e 'const t0=process.hrtime.bigint(); console.log(`node-inline: start node=${process.version} uptime_ms=${Math.round(process.uptime()*1000)}`); console.log(`node-inline: end internal_ms=${(Number(process.hrtime.bigint()-t0)/1e6).toFixed(2)}`)'
+      - name: normal-shell-2
+        run: echo normal-shell-2
+      - name: normal-shell-3
+        run: echo normal-shell-3
+
+  rustfs-only:
+    name: isolation-rustfs-only-${{ matrix.arch }}-r${{ matrix.rep }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: x86_64, rep: 1 }
+          - { runner: ubuntu-24.04, arch: x86_64, rep: 2 }
+          - { runner: ubuntu-24.04, arch: x86_64, rep: 3 }
+          - { runner: ubuntu-24.04, arch: x86_64, rep: 4 }
+          - { runner: ubuntu-24.04, arch: x86_64, rep: 5 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rep: 1 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rep: 2 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rep: 3 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rep: 4 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rep: 5 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - name: tmpdskfs-only
+        id: rfs_only
+        uses: yoshi-taka/ci-os@instant-clone-kernel
+        with:
+          mount-point: ${{ runner.temp }}/ws
+          fallback: false
+      - name: record rustfs outputs
+        run: |
+          echo "variant=rustfs-only arch=${{ matrix.arch }} rep=${{ matrix.rep }}"
+          echo "mounted=${{ steps.rfs_only.outputs.mounted }} source=${{ steps.rfs_only.outputs.module-source }} origin=${{ steps.rfs_only.outputs.module-origin }} timings=${{ steps.rfs_only.outputs.timings }}"
+      - name: normal-shell-after-rustfs
+        run: echo normal-shell-after-rustfs
+
+  empty-js-only:
+    name: isolation-empty-js-only-${{ matrix.arch }}-r${{ matrix.rep }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: x86_64, rep: 1 }
+          - { runner: ubuntu-24.04, arch: x86_64, rep: 2 }
+          - { runner: ubuntu-24.04, arch: x86_64, rep: 3 }
+          - { runner: ubuntu-24.04, arch: x86_64, rep: 4 }
+          - { runner: ubuntu-24.04, arch: x86_64, rep: 5 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rep: 1 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rep: 2 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rep: 3 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rep: 4 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rep: 5 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - name: remote-empty-js-only
+        uses: yoshi-taka/ci-os/experiments/bench/empty_js_action@action-overhead
+      - name: normal-shell-after-empty-js
+        run: echo normal-shell-after-empty-js
