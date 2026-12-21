@@ -27,6 +27,17 @@ jobs:
         working-directory: experiments/rust-fs
         run: cargo test -p kfs-engine -p kfs-engine-kernel -- --test-threads=1
 
+      - name: core no_std bare-target check (OS/CPU independence)
+        working-directory: experiments/rust-fs
+        run: |
+          rustup target add x86_64-unknown-none aarch64-unknown-none
+          cargo check -p kfs-engine -p kfs-engine-kernel --lib --target x86_64-unknown-none
+          cargo check -p kfs-engine -p kfs-engine-kernel --lib --target aarch64-unknown-none
+          if grep -RInE 'target_os|target_arch|cfg\((unix|linux|windows)|core::arch|asm!' \
+              crates/kfs-engine/src crates/kfs-engine-kernel/src; then
+            echo "OS/CPU-specific code found in Core Engine crates"; exit 1
+          fi
+
       - name: formal (z3)
         working-directory: experiments/rust-fs/crates/kfs-engine
         run: |
