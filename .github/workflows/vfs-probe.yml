@@ -74,50 +74,21 @@ jobs:
           if-no-files-found: warn
   arm64-diag:
     if: github.event.inputs.arm64_diag == '1'
-    name: arm64-diag-${{ matrix.variant }}
-    strategy:
-      fail-fast: false
-      matrix:
-        variant: [wp_r, wp_n, wp_d]
+    name: arm64-diag-io
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 4
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-unknown-none
-      - name: build and bounded operation
+      - name: build and normal io
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq build-essential python3
           sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
-          python3 - "${{ matrix.variant }}" <<'PATCH'
-          import sys
-          v = sys.argv[1]
-          p = "experiments/rust-freestanding/vfs_probe/vfs_probe_main.c"
-          s = open(p).read()
-          a = "while (left) {\n\t\tu64 doffs[RUSTFS_IO_SEGS], lens[RUSTFS_IO_SEGS];"
-          b = "if (left) {\n\t\tu64 d2[2], l2[2]; u8 n2[2]; u32 c2 = 0;\n\t\ts64 rr = rustfs_write_prepare(ctx, h, (u64)pos, (u64)left, d2, l2, n2, 2, &c2);\n\t\tpr_info(\"rustfs: diag wp rr=%lld c=%u l0=%llu new0=%u\\n\", (long long)rr, c2, (unsigned long long)l2[0], n2[0]);\n\t\treturn -EIO;\n\t}\n\twhile (left) {\n\t\tu64 doffs[RUSTFS_IO_SEGS], lens[RUSTFS_IO_SEGS];"
-          if a not in s:
-              raise SystemExit("prep_log anchor")
-          s = s.replace(a, b, 1)
-          open(p, "w").write(s)
-          rp = "experiments/rust-freestanding/vfs_probe/vfs_probe_rust.rs"
-          r = open(rp).read()
-          a = "    let Some(end) = pos.checked_add(len) else { return -75 };"
-          if v == "wp_r":
-              b = "    let v = reusable_extent(ctx, h, pos); unsafe { *count = v.is_some() as u32; }\n    return -22;\n    let Some(end) = pos.checked_add(len) else { return -75 };"
-          elif v == "wp_n":
-              b = "    let end = pos.saturating_add(len); let v = next_reusable_start(ctx, h, pos, end); unsafe { *count = v as u32; }\n    return -22;\n    let Some(end) = pos.checked_add(len) else { return -75 };"
-          else:
-              b = "    let v = dense_alloc(ctx, len); unsafe { *count = v.unwrap_or(0) as u32; }\n    return -22;\n    let Some(end) = pos.checked_add(len) else { return -75 };"
-          if a not in r:
-              raise SystemExit("helper anchor")
-          r = r.replace(a, b, 1)
-          open(rp, "w").write(r)
-          PATCH
           make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
-          sudo env VARIANT="${{ matrix.variant }}" sh -c '
+          sudo sh -c '
             set -x
             dmesg -c > /dev/null 2>&1 || true
             rm -rf /tmp/rf-m /tmp/rf.img /tmp/rf.img.priv.*
@@ -125,15 +96,9 @@ jobs:
             insmod experiments/rust-freestanding/vfs_probe/rustfs_probe.ko
             truncate -s 128M /tmp/rf.img
             mount -t rustfs /tmp/rf.img /tmp/rf-m
-            case "$VARIANT" in
-              wp_early|wp_noguard|wp_nox|wp_fixed|wp_r|wp_n|wp_d)
-                touch /tmp/rf-m/f
-                echo hello > /tmp/rf-m/f || true
-                dmesg | tail -8
-                echo DIAG_OK
-                exit 0
-                ;;
-            esac
+            echo hello > /tmp/rf-m/f
+            cat /tmp/rf-m/f
+            rm /tmp/rf-m/f
             umount /tmp/rf-m
             rmmod rustfs_probe
             echo DIAG_OK
