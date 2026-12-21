@@ -2570,26 +2570,30 @@ static void rustfs_put_super(struct super_block *sb)
 	if (!m->clone)
 		rustfs_save_checkpoint(m->ctx);
 	if (rustfs_defer_release) {
-		sb->s_fs_info = NULL;
-		mutex_lock(&rustfs_global_lock);
-		rustfs_mounts[m->ctx] = NULL;
-		rustfs_reserved[m->ctx] = true;
-		mutex_unlock(&rustfs_global_lock);
-		mutex_lock(&rustfs_retired_lock);
-		list_add_tail(&m->node, &rustfs_retired);
-		WRITE_ONCE(rustfs_release_pending, rustfs_release_pending + 1);
-		{
-			u64 dur = ktime_get_ns() - t0;
+		if (!rustfs_ensure_release_thread()) {
+			sb->s_fs_info = NULL;
+			mutex_lock(&rustfs_global_lock);
+			rustfs_mounts[m->ctx] = NULL;
+			rustfs_reserved[m->ctx] = true;
+			mutex_unlock(&rustfs_global_lock);
+			mutex_lock(&rustfs_retired_lock);
+			list_add_tail(&m->node, &rustfs_retired);
+			WRITE_ONCE(rustfs_release_pending,
+				   rustfs_release_pending + 1);
+			{
+				u64 dur = ktime_get_ns() - t0;
 
-			WRITE_ONCE(rustfs_clear_last_ns, dur);
-			WRITE_ONCE(rustfs_clear_total_ns,
-				   rustfs_clear_total_ns + dur);
-			pr_info("rustfs: cleared ctx=%d in %llu ns (release deferred)\n",
-				m->ctx, dur);
+				WRITE_ONCE(rustfs_clear_last_ns, dur);
+				WRITE_ONCE(rustfs_clear_total_ns,
+					   rustfs_clear_total_ns + dur);
+				pr_info("rustfs: cleared ctx=%d in %llu ns (release deferred)\n",
+					m->ctx, dur);
+			}
+			mutex_unlock(&rustfs_retired_lock);
+			wake_up(&rustfs_release_wait);
+			return;
 		}
-		mutex_unlock(&rustfs_retired_lock);
-		wake_up(&rustfs_release_wait);
-		return;
+		pr_warn("rustfs: deferred release worker unavailable; releasing synchronously\n");
 	}
 	rustfs_ctx_destroy(m->ctx);
 	mutex_lock(&rustfs_global_lock);
@@ -2804,6 +2808,28 @@ static struct file_system_type rustfs_fs_type = {
 	.kill_sb = kill_anon_super,
 };
 
+/* Start the deferred-release worker only when a mount actually defers
+ * Clear. Normal CI/Agent mounts release synchronously and do not need a
+ * module-lifetime kthread. */
+static int rustfs_ensure_release_thread(void)
+{
+	int err = 0;
+
+	mutex_lock(&rustfs_retired_lock);
+	if (!rustfs_release_task) {
+		struct task_struct *t = kthread_run(rustfs_release_thread, NULL,
+						    "rustfs-release");
+
+		if (IS_ERR(t)) {
+			err = PTR_ERR(t);
+		} else {
+			rustfs_release_task = t;
+		}
+	}
+	mutex_unlock(&rustfs_retired_lock);
+	return err;
+}
+
 static int __init rustfs_probe_init(void)
 {
 	int ret, i;
@@ -2812,13 +2838,6 @@ static int __init rustfs_probe_init(void)
 
 	for (i = 0; i < RUSTFS_MAX_CTX; i++)
 		mutex_init(&rustfs_ctx_locks[i]);
-	rustfs_release_task = kthread_run(rustfs_release_thread, NULL,
-					  "rustfs-release");
-	if (IS_ERR(rustfs_release_task)) {
-		ret = PTR_ERR(rustfs_release_task);
-		rustfs_release_task = NULL;
-		return ret;
-	}
 	ret = register_filesystem(&rustfs_fs_type);
 	if (ret)
 		return ret;
