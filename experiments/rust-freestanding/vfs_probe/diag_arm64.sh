@@ -50,13 +50,13 @@ dd)
 esac
 p=$!
 stage() {
-	cat /sys/module/rustfs_probe/parameters/rustfs_diag_stage 2>/dev/null || echo NA
+	timeout -k 1 1 cat /sys/module/rustfs_probe/parameters/rustfs_diag_stage 2>/dev/null || echo NA
 }
 for i in 1 2 3; do
 	sleep 1
 	if [ -e "/proc/$p" ]; then
 		state=$(awk '/^State:/{print $2,$3}' "/proc/$p/status" 2>/dev/null || echo gone)
-		wchan=$(cat "/proc/$p/wchan" 2>/dev/null || echo NA)
+		wchan=$(timeout -k 1 1 cat "/proc/$p/wchan" 2>/dev/null || echo NA)
 	else
 		state=gone
 		wchan=NA
@@ -68,29 +68,19 @@ cat /tmp/w.err 2>/dev/null || true
 echo "file_size=$(timeout -k 1 2 stat -c %s /tmp/rf-m/f 2>/dev/null || echo NA)"
 if [ -e "/proc/$p" ]; then
 	echo SECTION_syscall
-	cat "/proc/$p/syscall" 2>&1 || true
+	timeout -k 1 2 cat "/proc/$p/syscall" 2>&1 || echo "syscall_rc=$?"
 	echo "status:"
-	cat "/proc/$p/status" 2>&1 || true
+	timeout -k 1 2 cat "/proc/$p/status" 2>&1 || echo "status_rc=$?"
 	echo "stat:"
-	cat "/proc/$p/stat" 2>&1 || true
+	timeout -k 1 2 cat "/proc/$p/stat" 2>&1 || echo "stat_rc=$?"
 	echo SECTION_kprobe_err
-	cat /tmp/kprobe.err 2>/dev/null || true
+	timeout -k 1 2 cat /tmp/kprobe.err 2>/dev/null || true
 	echo SECTION_trace_tail
 	if [ -r "$tr/trace" ]; then
-		tail -120 "$tr/trace" 2>&1 | head -240
+		timeout -k 1 2 cat "$tr/trace" 2>&1 | tail -120
 	fi
 	echo SECTION_kprobe_profile
-	cat "$tr/kprobe_profile" 2>/dev/null || true
-	echo SECTION_sysrq
-	echo "sysrq=$(cat /proc/sys/kernel/sysrq 2>/dev/null || echo NA)"
-	dmesg -c > /dev/null 2>&1 || true
-	echo 1 > /proc/sys/kernel/sysrq 2>&1 || true
-	echo TRIGGER_SYSRQ_T
-	echo t > /proc/sysrq-trigger 2>&1 || true
-	sleep 1
-	dmesg -c > /tmp/dm_t 2>/dev/null || true
-	echo "dm_t_lines=$(wc -l < /tmp/dm_t 2>/dev/null || echo 0)"
-	grep -B2 -A80 "pid:$p " /tmp/dm_t | head -120 || true
+	timeout -k 1 2 cat "$tr/kprobe_profile" 2>/dev/null || true
 fi
 echo DIAG_DONE
 exit 0

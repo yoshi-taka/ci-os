@@ -25,21 +25,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-unknown-none
-      - name: build with stage markers and trace write
+      - name: build module with stage markers
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq build-essential python3
-          sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
+          timeout -k 2 90 sudo apt-get update -qq
+          timeout -k 2 60 sudo apt-get install -y -qq build-essential python3
+          timeout -k 2 90 sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
           python3 experiments/rust-freestanding/vfs_probe/diag_stage.py "${{ matrix.variant }}"
-          make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
-          cd experiments/rust-freestanding/vfs_probe
-          objdump --version | head -1
-          gcc --version | head -1
-          readelf -sW vfs_probe_main.o | grep -E "rustfs_write_iter|rustfs_backing_write|rustfs_write_prepare"
-          objdump -dr --no-show-raw-insn vfs_probe_main.o > /tmp/main.dis
-          echo ====DIS_WRITE_ITER====
-          awk '/<rustfs_write_iter>:/,/^$/' /tmp/main.dis
-          echo ====DIS_WRITE_ITER_DIRECT====
-          objdump -dr --no-show-raw-insn --disassemble=rustfs_write_iter_direct.constprop.0.isra.0 vfs_probe_main.o
-          cd "$GITHUB_WORKSPACE"
-          sudo timeout -k 2 25 bash experiments/rust-freestanding/vfs_probe/diag_arm64.sh python6 || echo "diag_outer_rc=$?"
+          timeout -k 2 60 make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
+      - name: run kprobe trace of hung write
+        run: |
+          sudo timeout -k 2 20 bash experiments/rust-freestanding/vfs_probe/diag_arm64.sh python6 || echo "diag_outer_rc=$?"
