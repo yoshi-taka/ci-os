@@ -23,6 +23,17 @@ release candidate `v0.1.0-rc2` として固定。次のセッションはこの�
 
 ## 直近の green
 
+- Research Round 2（fused 構造比較・working set・VFS寄与・extent baseline）:
+  - `ws-eval` `50880554734`（working set 8KB→107MB latency curve、L1/L2境界、
+    random/sequential/local）
+  - `extent-eval` `50880559978`（1..100k extent lookup/insert/overwrite/truncate、
+    moved bytes/memory/arm PMU）。空 map insert と単一 extent lookup の直接経路を
+    実装（`183c214` / test fix `fa89d7e`）
+  - vfs-probe `50879882891`（fused 候補 code で x86_64/arm64 成功）
+  - cargo strace `50880945952`（metadata syscall は traced time の約 0.3–0.5%）
+  - fused 候補はプロセス経路短縮・state 不変・退行なしだが、net +78 行/API +4 の
+    ため RC 未採用（`research/hotpaths.md` Round 2）。次は extent 例外表現と
+    並列 write の single backing inode 定量化。
 - Research Round 1（hotpath-eval `50874263140` / `50874763777`）:
   - Core metadata fusion 候補: arm64 instructions/op lookup 507→414、
     stat 136→88、create 1642→1443、write-size 115→87。VFS/実 workload は

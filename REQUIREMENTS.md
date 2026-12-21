@@ -748,3 +748,42 @@ Core 境界チェックを通過させる。
   ノイズ混在。VFS/実 workload で明確な勝ちが未確認のため **RC へは未採用**。
   次ラウンドで extent 最小化（単一 extent 経路・1/2/8/100/1k/25k/100k
   ベンチ）と並列 write 分離、VFS 再現性確認を実施する。
+
+### 13.6 研究 Round 2（2026-12-22）: 構造比較・working set・VFS寄与・extent baseline
+
+詳細表は `research/hotpaths.md`、raw は `results/hotpath/`。
+
+- **fused 実装の構造比較**: baseline `86a0bc8` に対し Core+Adapter は
+  +137/-59 行（net +78、テスト +32）、公開 Core メソッド +4、stored field /
+  state / lock 追加 0（Node 40B・Child 16B・FileData 40B・Extent 24B 不変）。
+  VFS の Core 呼び出し経路は lookup 4→1、iget 3→1、existing create/open 4→2、
+  create miss probe 3→2、write size 2→1 に短縮。namespace tests + vfs-probe
+  `50879882891`（x86_64/arm64）成功。プロセス経路は簡素化・退行なしだが、
+  総コード/API が増えており「構造が簡素化された」とは言い切れないため **RC 未採用**。
+- **working set**: `ws-eval` `50880554734`。arm64 は mem 57KB (n=512) まで
+  random lookup ~42–43ns、115KB 50ns、0.86–3.4MB 54–93ns、6.8MB 108ns、
+  13.6MB 129ns、27MB 225ns、107MB 331ns。L1 境界付近は平坦、L1→L2 で徐々に
+  上昇し、L2 超過後 (64k→128k→256k entries) に急増。sequential/local は 1M で
+  170/186ns と random 331ns より小さい。L2/LLC miss 数は PMU 非対応のため
+  推測しない。
+- **VFS寄与**: Core stat 46.6→14.7ns の 31.9ns 削減は VFS stat ~1,036ns に対し
+  上限 3.1%（warm cache ではさらに小）。lookup/create/write も Core 削減分は
+  VFS syscall/backing の 1% 前後以下で、VFS の ±3–5% ノイズに埋もれる。
+  cargo strace `50880945952`（RustFS clean/inc/test）では clean build の
+  openat 13,952 calls/0.18%、statx 11,678/0.11%、fstat 10,110/0.12%、
+  newfstatat 4,770/0.04%、unlinkat 1,499/0.02%、mkdirat 602/0.01%、
+  getdents64 834/0.01%、renameat 91/<0.01% で、metadata 合計は traced time の
+  約 0.3–0.5%。read/lseek/write が支配的で、Core metadata 深掘りの VFS wall
+  上限は小さい。
+- **extent**: `extent.rs` に空 map 直接 insert（探索/merge なし）と単一 extent
+  lookup 直接経路（store get 1 回）を実装、境界 test 追加。`extent-eval`
+  `50880559978` の arm64 で lookup 1.9ns(1)→67ns(25k)→128ns(100k)、
+  random insert 25k 3.49µs/100k 14.76µs（moved 3.75/59.8GB）、overwrite
+  25k 13.2µs/100k 56.4µs（moved 60/240GB）、truncate 1.8–17.8ns。sorted array +
+  bulk shift の O(n) は残り、次に 0/1-extent を複雑化しない例外表現を比較する。
+  また overwrite 時の `try_reserve(1)` が全容量 map で Vec 容量を倍化する観測あり。
+- **並列 write**: 既存 `par.csv`/`host-inode.csv` では Core lock wait は 1600 ops
+  合計 1.7µs、T16 diff-inode write 6.94µs（host diff 2.47 / same 6.84）、
+  same-file T16 19.9µs。backing inode 直列化が律速で、32 threads・p95/p99・
+  実並列 build の頻度は未計測。Core mutex 再最適化はせず、single backing
+  inode 制約の実測と最小分割/予約の要否だけを次に評価する。
