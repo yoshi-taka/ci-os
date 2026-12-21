@@ -1,6 +1,15 @@
 # Minimal VFS filesystem: C shim + freestanding no_std Rust data path.
 KDIR ?= /lib/modules/$(shell uname -r)/build
 RUSTC ?= rustc
+# Evaluation-only extent-generation trace build. Default 0 keeps production
+# FileData at 40 B and compiles all trace code out.
+EXTENT_TRACE ?= 0
+ifeq ($(EXTENT_TRACE),1)
+ccflags-y += -DRUSTFS_EXTENT_TRACE
+RUST_TRACE := --cfg rustfs_extent_trace
+else
+RUST_TRACE :=
+endif
 # Kbuild may leave ARCH unset on a native arm64 runner; detect it for the
 # Rust target so a plain `make -C ...` works on both runner architectures.
 ARM64_ARCH := $(if $(filter arm64 aarch64,$(if $(ARCH),$(ARCH),$(shell uname -m))),1,)
@@ -37,7 +46,7 @@ RUSTFLAGS := --edition 2021 --target $(RUST_TARGET) --cfg kernel_build \
 	-C panic=abort -C opt-level=2 -C codegen-units=1 -C debug-assertions=off \
 	$(RUST_SIMD) \
 	$(RUST_X18) \
-	$(RUST_PLT) --crate-type lib --emit=obj
+	$(RUST_PLT) $(RUST_TRACE) --crate-type lib --emit=obj
 
 ifneq ($(KERNELRELEASE),)
 obj-m := rustfs_probe.o
