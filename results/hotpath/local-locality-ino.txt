@@ -1,0 +1,9 @@
+arch host=arm64-apple-darwin name_len=10 ops=300000
+mode=random,n=64,dirs=1,ops=300000,name_len=10,ns=27398000,ns_per_op=91.327,build_ns=19167,mem_bytes=8192
+mode=ino,n=64,dirs=1,ops=300000,name_len=10,ns=12899292,ns_per_op=42.998,build_ns=12000,mem_bytes=8192
+mode=random,n=8000,dirs=80,ops=300000,name_len=10,ns=21066292,ns_per_op=70.221,build_ns=2034292,mem_bytes=860160
+mode=ino,n=8000,dirs=80,ops=300000,name_len=10,ns=12521125,ns_per_op=41.737,build_ns=1814083,mem_bytes=860160
+mode=random,n=128000,dirs=128,ops=300000,name_len=10,ns=18822292,ns_per_op=62.741,build_ns=20105375,mem_bytes=13565952
+mode=ino,n=128000,dirs=128,ops=300000,name_len=10,ns=11032292,ns_per_op=36.774,build_ns=19236375,mem_bytes=13565952
+mode=random,n=1000000,dirs=128,ops=300000,name_len=10,ns=39507959,ns_per_op=131.693,build_ns=196227292,mem_bytes=107487232
+mode=ino,n=1000000,dirs=128,ops=300000,name_len=10,ns=20685375,ns_per_op=68.951,build_ns=206289750,mem_bytes=107487232

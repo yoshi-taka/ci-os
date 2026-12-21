@@ -787,3 +787,72 @@ Core 境界チェックを通過させる。
   same-file T16 19.9µs。backing inode 直列化が律速で、32 threads・p95/p99・
   実並列 build の頻度は未計測。Core mutex 再最適化はせず、single backing
   inode 制約の実測と最小分割/予約の要否だけを次に評価する。
+
+### 13.7 研究 Round 3（2026-12-22）: extent 生成理由・例外表現・直接疎マッピング・並列 tail
+
+詳細表・全生データは `research/hotpaths.md` Round 3 と `results/hotpath/`。
+baseline RC `v0.1.0-rc2`（製品コード `86a0bc8`）は変更していない。
+
+- **実リンカの extent 生成（評価専用 trace: `extent-trace.yml` `50888201466`、
+  ベースライン `50885879275`）**: ripgrep pinned `3e85c6c` の clean cargo build /
+  test --no-run を RustFS 上で計測。arm64 は write 51,028 回・400.7MB、ftruncate
+  先行ファイル 0、総 extent 36,401・最大 18,954（`rg` 52.1MB）。上書き bytes は
+  1,120 のみ、物理分断 34,824 対 論理 hole 128 で、99.6% は「論理順でない
+  write 順序 + ページ-aligned dense allocation」による merge 不能だった（offset
+  分類 append 7,356 / 既存範囲内 rewrite 42,123 / offset0 1,666 / gap 216）。
+  x86_64 は write 5,408 回・284.2MB、ftruncate 先行 15 ファイル（120.9MB）と
+  複数 write 出力があり、総 extent 3,932・最大 298・物理分断 2,450 対 論理 30。
+  ftruncate だけを見る direct map は原因に合わないため棄却。
+- **extent 表現比較（`extent-variants.rs`、`extent-eval` `50885880080`）**:
+  1/2/8/100/1k/25k/100k で現行 sorted array、sparse index、独立 chunk
+  (16/32/64) を同一意味論・8,000 random differential check 付きで比較。arm64
+  100k で chunked32 は insert 9.14µs→218ns（moved 59.8GB→70.1MB、instructions
+  85,072→1,189、cycles 29,266→754）、overwrite 37.1µs→250ns（moved 240GB→
+  87.9MB、instructions 319,705→1,331）、truncate 20.1→7.2ns・memory
+  2.40→1.25MB。代償は lookup 8–14% 低下（100k 87.2→94.7ns）と random-build
+  memory +48%（3.54 vs 2.40MB）、userspace allocation 4,484 vs 1。1/2/8 では
+  424–1,576B と大きく、通常ファイルには不向き。sparse index は lookup 14–18%
+  改善だが overwrite 3–7% 低下・memory +1–2%・余分な状態のため単独候補は棄却。
+  chunked32 は例外候補として保持したが、直接疎マッピングで実リンカの最大
+  extent が 48/9 に下がったため production へは未採用（ベンチ・check は保持）。
+- **疎線形 direct mapping 候補（`b48d55d`、`d36c415`、`394b5b9`）**:
+  非 clone で既に 4KiB 以上 mapped のファイルの未カバー range を、ページ整列した
+  sparse backing span に `base + (foff - start)` で直接対応付ける。予約は
+  4KiB から最大 16MiB の幾何級数、次の既存 extent で上限、未書き込み hole は
+  backing hole（実ブロック 0）。小ファイルは dense packing のまま、clone /
+  base limit / 確保失敗は旧 extent 経路へ fallback、truncate は extent を切り詰め
+  旧データを復活させない。Extent 24B・FileData 40B・field/state/lock 追加なし。
+  x86 で露見した direct mmap の dirty folio coherence 不整合を修正し回帰 test
+  追加。trace では arm64 build/test の extent 36,401→2,253 / 31,076→658、最大
+  18,954→48、物理分断 34,824→781、x86 3,932→1,745 / 1,335→455、最大 298→9。
+  最終 `vfs-probe` `50888196013` は両 arch 成功（pre-sized sparse / mmap coherence /
+  ENOSPC / COW / truncate / bulk reclaim 含む）。A/B `extent-direct-eval`
+  `50888191234`（同 runner・乱順 2 reps・baseline/ext4/tmpfs 比較）では disk
+  割当は全 pattern 同一（small64 3,203,072B、small4k 81,920,000B、large64m
+  67,108,864B）、real workload は npm/pnpm/cargo が概ね同等〜数 % 改善（arm
+  cargo 18.79 vs 19.16s、x86 13.56 vs 13.59s、npm 1.245 vs 1.270 / 0.870 vs
+  0.895s、pnpm 同等）。一方 micro 1MiB/16MiB create/write に最大 5% の差、並列
+  micro write に両 arch T4 1.28x の説明不能な分散、arm cargo peak 1 反復
+  1.655 vs 1.600GB があり、**RC へは未採用**。fused 候補（core +79 行/API +4、
+  旧 API は FUSE/tests の異なる意味論のため削除不能、実 workload 勝ちなし）は
+  **棄却**。direct 候補を採用するには fused を含まない clean baseline 抽出と
+  再反復が必要。
+- **並列 write（`parallel-write-eval` `50888944709`）**: host single inode の
+  pwrite は T16/T32 mean 9.0–11.3µs・p95 9.6–10.6µs・p99 32–38µs、diff inode は
+  mean 2.5–3.6µs・p95 2.5–4.1µs・p99 6–9µs で直列化は実在。しかし RustFS の
+  diff_inode_write T32 は 11.0–12.4µs（ext4 3.2–4.0、tmpfs 3.7–7.6）、Core lock
+  wait は 3,200 ops 合計 ≤6.6µs と無視でき、p95/p99 の差は backing inode 側。
+  実 parallel cargo は j1→j4 で arm 27.3→9.65s / x86 25.0→11.6s（ext4/tmpfs と
+  1–2% 差）、Agent 1→8 は arm 0.081→0.041s / x86 0.157→0.074s（ext4/tmpfs と
+  同等）。real workload で single backing が wall を支配していないため、backing
+  分割・range reservation は **管理状態/fsync/空間増幅に見合う根拠なしとして棄却**。
+  Core mutex は再最適化しない。
+- **Lookup 局所性**: Child-only `lookup` は既に Node を避ける。local arm64
+  `ns_ws ino` vs `lookup_open` は 1M random 69.0 vs 131.7ns で Node 参照は大きいが、
+  stat/open には必須で hard link 共有・FileData 分離理由があり、Node+FileData
+  統合は全 node に 40B 追加・重複状態・lifecycle 問題を生む。L2/LLC/TLB miss は
+  PMU 非対応で推測しないため、配置変更は **未採用（保留）**。VFS metadata 寄与上限
+  (~3.1% stat / traced 0.3–0.5%) のため VFS 深掘りもしない。
+- **追加 workflow**: `extent-trace.yml`、`extent-direct-eval.yml`、
+  `parallel-write-eval.yml` を登録し、`extent-eval.yml` を表現比較版へ更新。
+  実行: `gh workflow run extent-trace.yml --ref instant-clone-kernel` 等。

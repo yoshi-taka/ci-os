@@ -1,10 +1,10 @@
 # HANDOFF: Phase 1（GitHub-hosted Linux x86_64 / arm64 Actions）
 
 最終更新: 2026-12-22
-状態: **Phase 1 完了 + RC 固定 + 3領域研究 Round 2 完了**。現行の簡素な実装を
+状態: **Phase 1 完了 + RC 固定 + 3領域研究 Round 3 完了**。現行の簡素な実装を
 release candidate `v0.1.0-rc2`（製品コード `86a0bc8`）として固定。次のセッションは
-`AGENTS.md`、`REQUIREMENTS.md` §11・§13（round 10–13.6）、
-`research/hotpaths.md`（Round 1–2）、`research/fs-body.md` §22、
+`AGENTS.md`、`REQUIREMENTS.md` §11・§13（round 10–13.7）、
+`research/hotpaths.md`（Round 1–3）、`research/fs-body.md` §22、
 `results/hotpath/` から始める。
 
 ## 立場
@@ -24,6 +24,29 @@ release candidate `v0.1.0-rc2`（製品コード `86a0bc8`）として固定。�
 
 ## 直近の green
 
+- Research Round 3（extent 生成 trace・表現比較・疎線形 direct mapping 候補・並列 tail）:
+  - `extent-trace` `50885879275`（baseline `86a0bc8`）→ `50888201466`（direct
+    candidate、x86/arm 両方成功）。arm64 の `rg` は 18,954 extents から最大 48、
+    全ファイル extent 36,401→2,253（x86 3,932→1,745、最大 298→9）。ftruncate
+    先行は arm 0 件で、原因は write 順序と physical alignment/dense allocation
+    の不一致（物理分断 34,824 対 論理 hole 128）と特定。
+  - `extent-eval` `50885880080`: chunked32 は 100k insert 9.14µs→218ns
+    (moved 59.8GB→70.1MB, instr 85,072→1,189)、overwrite 37.1µs→250ns
+    (moved 240GB→87.9MB, instr 319,705→1,331)。lookup は 8–14% 低下・memory
+    +48%（random build）なので exception 候補に限定。sparse index は単独棄却。
+  - direct mapping candidate: Extent 24B/FileData 40B/state 追加 0、小ファイル
+    dense 維持、clone/ENOSPC fallback、truncate で旧データ非復活、direct mmap
+    dirty-folio coherence 修正。`vfs-probe` `50888196013` 両 arch 成功。
+  - `extent-direct-eval` `50888191234`: disk 割当は全 pattern 同一、real
+    workload は同等〜数 % 改善。micro 1/16MiB に最大 5% 差、並列 micro T4 write
+    1.28x の分散、arm cargo peak 1 反復 1.655 vs 1.600GB があり **RC 未採用**。
+  - `parallel-write-eval` `50888944709`: host same-inode T32 p95 9.6–10.6µs /
+    p99 32–38µs vs diff 2.5–4.1/6–9µs で直列化は実在だが、Core lock wait は
+    3,200 ops 合計 ≤6.6µs、real parallel cargo j1→j4 は RustFS が ext4/tmpfs
+    に 1–2% 以内、Agent 8 並列も同等。backing 分割/range reservation は棄却。
+  - fused 候補は旧 API の意味論を置換できず +65〜79 行/API +4 のため **棄却**。
+  - 追加 workflow: `extent-trace.yml`、`extent-direct-eval.yml`、
+    `parallel-write-eval.yml`（main 登録済み）。
 - Research Round 2（fused 構造比較・working set・VFS寄与・extent baseline）:
   - `ws-eval` `50880554734`（working set 8KB→107MB latency curve、L1/L2境界、
     random/sequential/local）
@@ -164,64 +187,37 @@ ext4/tmpfs と再評価した。詳細は `research/fs-body.md`、集約は
 
 ## 次のセッションへの指令（2026-12-22 時点）
 
-1. **最初に読む**: `AGENTS.md` → `REQUIREMENTS.md` §13（特に §13.5–13.6）→
-   `research/hotpaths.md` Round 1–2 → `results/hotpath/`。
+1. **最初に読む**: `AGENTS.md` → `REQUIREMENTS.md` §13（特に §13.6–13.7）→
+   `research/hotpaths.md` Round 1–3 → `results/hotpath/`。
    ブランチは `instant-clone-kernel`。RC tag `v0.1.0-rc2` は baseline のまま
    動かさない。候補実装は研究ブランチに置き、採用時だけ RC を更新する。
-2. **fused 候補の扱い（未決着）**: `69b0507` + `3c483c5` + `9e8d7b9` は
-   Adapter の呼び出し経路を短縮し、Core の命令数/stat 時間を下げたが、
-   production net +78 行・公開 API +4 で全体のコード量は増えている。
-   VFS/実 workload は ±3–5% ノイズで明確な勝ちなし。次セッションは
-   「旧 API を残したまま増やす」のを避け、重複 API の削除・内部整理で
-   構造が本当に簡素化するか検討する。簡素化できない、または退行があれば
-   棄却して baseline `86a0bc8` を維持する。実 CI wall time だけを採用条件にしない。
-3. **最優先の実装課題は extent 管理の最小化**:
-   - 0/1 extent fast path は候補 branch に実装済み（空 map insert、単一 extent
-     lookup 1 get）。次は通常ファイルを複雑化せず、例外表現を最小実験する。
-   - 現行 sorted array + bulk shift は 25k/100k で O(n) 移動が残る
-     （`results/hotpath/extent-arm64.csv`: insert_random 25k 3.49µs/100k
-     14.76µs、moved 3.75/59.8GB、overwrite 25k 13.2µs/100k 56.4µs、
-     moved 60/240GB）。以下を 1/2/8/100/1k/25k/100k で比較:
-     現行連続配列、小さな独立 chunk 管理、sparse index、分断時だけ使う追加表現。
-     lookup/insert/overwrite/truncate の時間・命令数・moved bytes・メモリ量。
-     B-tree/汎用 allocator を最初から入れない。
-   - `insert_ctx` の overwrite が満杯 map で `try_reserve(1)` により Vec 容量を
-     倍化する観測あり。予約/trim の順序で不要容量を削れるか確認する（fallible
-     契約は維持）。
-   - extent 数そのものを減らす配置（append 配置、allocation policy、merge 条件、
-     COW split）を実測してから変更する。事前割当で空間/IO を増やさない。
-4. **並列 write は single backing inode の直列化に限定**:
-   - 既存 `par.csv`/`host-inode.csv`: Core lock wait は 1600 ops 合計 1.7µs、
-     T16 diff-inode write 6.94µs、host ext4 diff-inode 2.47 / same-inode 6.84µs、
-     same-file T16 19.9µs。Core mutex の再最適化はしない。
-   - 不足している 32 threads、p50/p95/p99、sequential/random/append/mixed、
-     実 parallel cargo build / package install / 複数 Agent 更新の頻度と
-     wall 寄与を測定する。Core lock / allocation / backing inode / host page-cache
-     / writeback / disk I/O を分離する。期待値が十分な場合だけ最小の range
-     reservation / backing 分割を実装し、管理機構・メモリ・fsync 回数・空間増幅を
-     A/B する。multi4/multi16/CPU専有は理由なく復活させない。
-5. **Lookup メモリアクセス構造を更に詰める場合**:
-   - 既知: arm64 lookup instructions -18% に対し cycles -3%、L1D miss/op は
-     2.74→2.67 でほぼ不変。working set curve は `ws-eval` `50880554734`、
-     L1 内は平坦、L2 超過後 27MB/107MB で 225/331ns、1M の sequential/local は
-     170/186ns。L2/LLC/TLB miss は PMU 非対応のため推測しない。
-   - 次は圧縮ではなく参照削除を検討: lookup 時に Node を本当に取得する必要があるか、
-     Node と FileData を別取得にしている理由、名前比較の追加参照（長名 arena）、
-     ディレクトリ局所配置。Child は ino/kind/名前しか持たず stat/aux/kind に Node が
-     必要、FileData はデータ extent 用で分離理由あり、を出発点に、必要なら
-     directory 局所配置や hot/cold 分離を実ワークロード名分布で最小実験する。
-   - VFS 寄与は上限が小さい: Core stat 31.9ns 削減は VFS stat ~1036ns の 3.1% 上限、
-     cargo strace `50880945952` で metadata 合計は traced time の約 0.3–0.5%。
-     Core metadata を VFS wall のために深追いしない。
-6. **研究対象外**: Action の追加最適化、Workspace 管理機能追加、CAS、Lazy Restore、
-   GC、世代管理、独自キャッシュ、Windows/macOS Adapter、汎用 FS 化。
-   SIMD は scalar 比較後、本当に効く場合のみ（kernel SIMD 制約の状態保存を増やさない）。
-7. **報告・検証の必須条件**: 各ラウンドで削除した処理/state/field/メモリ参照/
-   命令/lock/copy/allocation、メモリ・disk 変化、実 workload 改善、棄却設計を報告。
-   変更は baseline/改善後/ext4/tmpfs を同一 runner・ランダム順・反復で A/B し、
-   重要変更は複数 runner で再現。小ファイル disk 効率、低メモリ完走、通常 I/O、
-   整合性、初期化破棄、総メモリを退行させない。PMU が無い環境で値を推測しない。
-   有望候補は実装・検証・比較まで行い、文書だけ・候補列挙だけで終えない。
+2. **direct mapping 候補の扱い（RC 未採用・最優先で決着）**:
+   現 research branch の direct mapping (`b48d55d` + `d36c415` + `394b5b9`) は
+   実リンカの extent を大幅削減し disk 退行なし・real workload 同等〜数 % 改善
+   だが、fused 棄却候補が同居し、micro 並列 write の分散・16MiB write +4.5%・
+   arm cargo peak の 1 反復増がある。fused を含まない clean baseline へ direct
+   部分だけを抽出し、別 commit として同じ runner/乱順/反復で再 A/B する。
+   合格した場合だけ RC 更新時の採用候補にする。fused API (`open_stat` /
+   `lookup_open` / `lookup_or_create` / `set_size_if_larger`) は削除不能・
+   コード増のため棄却済み。旧 API を残したままの採用はしない。
+3. **extent 例外表現**: `extent-variants.rs` の chunked32 は 25k/100k で大きな
+   移動削減（moved bytes 854–2,730x、instructions 71–240x）だが、lookup 8–14%
+   低下・random-build memory +48%・userspace alloc 増。direct mapping で実
+   linker の最大 extent が 48/9 に減ったためproduction 未採用。将来 direct
+   mapping を採らない/例外ファイルが実 workload で出る場合のみ、0/1 inline を
+   維持する例外 threshold 付きで実装比較する。sparse index 単独は棄却。
+4. **並列 write**: single backing inode の直列化は host micro で確認（same
+   inode T32 p95 ~10µs/p99 ~35µs vs diff ~4/8µs）だが、real parallel cargo /
+   Agent で RustFS は ext4/tmpfs と 1–2% 以内、Core lock wait も無視可能。
+   backing 分割/range reservation は追加しない。新しい実 workload で p99 tail
+   が wall を支配する証拠が出た場合だけ再検討。
+5. **Lookup**: Child-only lookup は既に Node を避ける。Node+FileData 統合は
+   全 node +40B・重複状態、hard link 共有のため不採用。L2/LLC/TLB は PMU 非対応
+   のため推測しない。VFS metadata 上限 (~3.1% stat / traced 0.3–0.5%) も継続。
+6. **旧 fused セクションの扱い**: 69b0507/3c483c5/9e8d7b9 は棄却済み。
+   §13.5–13.6 は履歴として残し、新規作業では direct mapping の clean 抽出と
+   再検証だけを進める。研究対象外（Action/Workspace/CAS/Lazy Restore/GC/
+   世代/独自キャッシュ/Windows/macOS/汎用 FS）は引き続き着手しない。
 
 ## 主なコマンド
 
@@ -256,10 +252,13 @@ gh workflow run clone-matrix.yml --ref instant-clone-kernel \
 # Engine tests
 cd experiments/rust-fs && cargo test -p kfs-engine -p kfs-engine-kernel --release
 
-# Research Round 1/2 harnesses (new workflow files need a main registration commit)
+# Research Round 1/2/3 harnesses
 gh workflow run hotpath-eval.yml --ref instant-clone-kernel
 gh workflow run ws-eval.yml --ref instant-clone-kernel
 gh workflow run extent-eval.yml --ref instant-clone-kernel
+gh workflow run extent-trace.yml --ref instant-clone-kernel
+gh workflow run extent-direct-eval.yml --ref instant-clone-kernel
+gh workflow run parallel-write-eval.yml --ref instant-clone-kernel
 ```
 
 ## Backlog（現行 RC は固定。追加するのは実 CI/Agent で効果が見込めるものだけ）

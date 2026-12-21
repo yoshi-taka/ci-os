@@ -265,3 +265,232 @@ Next: measure 1/2/4/8/16/32 threads (same/diff file/dir, sequential/random/appen
 mixed metadata) with p50/p95/p99 plus a parallel cargo/build/install workload,
 separate backing-inode vs Core lock vs page-cache costs, and only then consider a
 minimal backing split/reservation; no Core mutex rework.
+
+## Round 3 (2026-12-22): extent creation trace, exception representations, direct sparse linear mapping, parallel tails
+
+Scope unchanged: baseline `v0.1.0-rc2` / product code `86a0bc8` stays frozen.
+Raw artifacts are in `results/hotpath/`; workflow run IDs are recorded below.
+
+### 1. Why real linker outputs generate thousands of extents
+
+Evaluation-only build (`make ... EXTENT_TRACE=1`, compiles out in the normal
+module; FileData stays 40 B). `extent-trace.yml` runs a clean Cargo build and
+`cargo test --no-run` for ripgrep pinned at commit `3e85c6c` inside RustFS on
+x86_64 and arm64. Trace resets after source copy, so only writes after reset
+are counted. Raw: `results/hotpath/extent-trace-baseline-{arm64,x86_64}.txt`.
+
+| metric (baseline `86a0bc8`, build / test) | arm64 | x86_64 |
+|---|---:|---:|
+| traced files | 1,449 / 388 | 1,452 / 402 |
+| write events | 51,028 / 35,726 | 5,408 / 16,750 |
+| write bytes | 400.7 / 171.8 MB | 284.2 / 148.1 MB |
+| overwrite bytes | 1,120 / 128 | 1,152 / 128 |
+| files pre-sized by ftruncate before first write | 0 | 15 (120.9 MB pre-truncate sum) |
+| total extents (all traced files) | 36,401 / 31,076 | 3,932 / 1,335 |
+| max extents in one file | 18,954 / 13,480 | 298 / 246 |
+| physical discontinuities (`prev.end == next.foff` but doff gap) | 34,824 / 30,639 | 2,450 / 923 |
+| logical discontinuities (foff gaps) | 128 / 49 | 30 / 10 |
+| interleave events / intervening allocations (top file) | 0 / 0 | 53 / 627 |
+
+arm64 top file `target/debug/build/ripgrep/.../out/rg`: 52.14 MB final size,
+18,954 extents, 25,400 writes, 0 overwrite bytes, 18,943 physical-gap merges,
+10 logical gaps, 0 interleave allocations. Write sizes were dominated by
+small writes: 17,518 events <= 4 KiB, 14,238 <= 64 B, 7,691 <= 256 B; only 55
+> 16 MiB. Offset classes were: offset 0 = 1,666, append (`pos == max_end`) =
+7,356, rewrite inside already-extended file = 42,123, forward gap = 216.
+Thus 99.6% of final merge failures were not holes/sparse files: the linker
+wrote logical pieces out of order (or page-alignment padding separated
+allocations), while `dense_alloc` placed them in write-allocation order.
+Unlinking the pre-size hypothesis: arm64 had **zero** ftruncate-before-write
+files; x86_64 had 15 pre-sized files (mmap/work-output pattern), but the
+dominant fragmentation there was also multi-write allocation/discontinuity
+(298 extents on one incremental file; 2,450 physical vs 30 logical gaps).
+Therefore a ftruncate-only direct map was rejected as insufficient.
+
+### 2. Extent representation comparison (1 / 2 / 8 / 100 / 1k / 25k / 100k)
+
+`extent-variants.rs` implements identical overwrite/split/merge semantics for:
+`array` (current dense sorted Vec), `sparse` (dense Vec + 32-entry sparse
+first-offset index), and independent sorted chunks (`chunked16/32/64`, split
+at half, directory of chunk pointers). `extent_variants check` performs 8,000
+randomized differential operations against `ExtentMap` before every run.
+Benchmark is randomized order x 2 reps for n <= 1,000 and 1 rep for
+n = 25k/100k; moved bytes count actual shifts/splits/index writes, allocations
+count map growth/chunk allocations (userspace Box model; shared-arena kernel
+allocations are not identical). Arm64 PMU is setup-subtracted; x86 PMU is
+unavailable and reported blank. Raw:
+`results/hotpath/extent-variants-{arm64,x86_64}.csv`, run `50885880080`.
+
+arm64 ns/op (all 7 sizes; full 5 variants and instructions/cycles in CSV):
+
+| n | lookup array / sparse / c16 / c32 / c64 | insert_random array / sparse / c32 | overwrite array / sparse / c32 | truncate array / sparse / c32 |
+|---:|---|---|---|---|
+| 1 | 2.1 / 3.2 / 2.6 / 2.6 / 2.7 | 182 / 364 / 1552 | 7.3 / 13.7 / 23.9 | 1.8 / 1.6 / 3.1 |
+| 2 | 6.1 / 8.7 / 8.0 / 7.9 / 7.8 | 107 / 199 / 659 | 15.4 / 21.7 / 22.8 | 1.8 / 1.6 / 3.2 |
+| 8 | 13.6 / 17.6 / 16.7 / 16.7 / 16.9 | 88 / 139 / 238 | 28.8 / 35.0 / 37.4 | 3.1 / 2.4 / 4.3 |
+| 100 | 30.7 / 34.8 / 33.4 / 32.4 / 32.7 | 94 / 106 / 96 | 74.7 / 90.6 / 86.5 | 7.2 / 5.1 / 6.9 |
+| 1,000 | 44.3 / 41.3 / 48.3 / 47.4 / 47.5 | 185 / 200 / 117 | 334 / 373 / 131 | 11.2 / 6.9 / 6.9 |
+| 25,000 | 70.6 / 60.5 / 77.3 / 76.4 / 76.3 | 2,276 / 2,415 / 180 | 8,883 / 9,431 / 205 | 17.9 / 11.6 / 7.0 |
+| 100,000 | 87.2 / 72.3 / 98.8 / 94.7 / 92.4 | 9,138 / 9,694 / 218 | 37,097 / 39,683 / 250 | 20.1 / 13.8 / 7.2 |
+
+Key 100k arm64 deltas (array -> chunked32): insert_random moved bytes
+59.8 GB -> 70.1 MB (854x less), instructions/op 85,072 -> 1,189 (71.5x),
+cycles/op 29,266 -> 754; overwrite moved 239.9 GB -> 87.9 MB (2,730x),
+instructions 319,705 -> 1,331, cycles 118,586 -> 799; truncate memory
+2.40 MB -> 1.25 MB after truncation. Costs: lookup is 8-14% slower than array
+at 25k/100k (94.7 vs 87.2 ns at 100k; instructions similar 241 vs 243, cycles
+303 vs 278); random-build memory is ~1.3-1.5x (3.54 MB vs 2.40 MB at 100k),
+and userspace allocations are 4,484 vs 1. At 1/2/8 extents chunked costs
+424-1,576 B and 2-100k allocations (including overwrite chunk churn at n=1),
+so it must remain an exception-only path; normal 0/1 files stay inline.
+`chunked16` trades slightly more allocations/memory for similar latency;
+`chunked64` has more moved bytes per split. Sparse index improves arm64 lookup
+by 14-18% (60.5 vs 70.6 ns at 25k; 72.3 vs 87.2 at 100k; 217 vs 243 instr),
+but adds 1-2% memory, extra index state, and is 3-7% slower for overwrite with
+slightly more moved bytes; rejected as a standalone representation. x86 shows
+the same shape (25k insert 2,540 ns array vs 204 ns chunked32, overwrite
+82,769 vs 237 ns; lookup 83.9 vs 86.8 ns).
+
+**Decision:** keep inline 0/1 fast path unchanged. The dense array remains the
+baseline for now; chunked32 is the best exception candidate if a future
+workload still creates many extents, but after direct mapping below, the real
+linker trace has max 48 extents (arm) / 9 (x86), so adding chunk metadata now
+would add state/memory without real-workload value. Rejected for production
+this round; benchmark and differential check retained as a research harness.
+
+### 3. Sparse linear direct mapping for multi-write files (candidate)
+
+Implemented on the research branch (not promoted; baseline RC unchanged):
+for a non-clone file that already has >= 4 KiB mapped, a write into an
+uncovered gap maps the gap linearly to a freshly reserved page-aligned sparse
+backing span (`base + (foff - start)`). Reservation grows geometrically from
+4 KiB up to 16 MiB, is capped at the next existing extent, and maps holes in
+the logical range without touching backing blocks. Small files (< 4 KiB
+mapped) continue through dense pack allocation; clone, base-limit failure and
+allocation failure fall back to the old extent path. Truncate trims the
+reserved extent so regrow cannot resurrect old bytes. `Extent`/`FileData`
+layout is unchanged (24 B / 40 B, no new per-file state), `direct_reserve`
+only advances the existing `data_next` cursor. The C write path updates the
+namespace size via `rustfs_write_set_size` when a direct-mapped write extends
+i_size without a normal extent commit. A direct-mmap dirty-folio coherence
+bug was exposed on x86_64 (`ld.so` assertion on a freshly built binary); the
+fix makes direct faults fall back to `filemap_fault` while the inode has dirty
+or writeback folios, and a new mmap coherence regression test covers it.
+
+Trace after candidate (`extent-trace.yml` run `50888201466`, final 4 KiB
+mapped threshold rule; raw `results/hotpath/extent-trace-direct-{arm64,x86_64}.txt`):
+
+| metric | arm64 build / test | x86_64 build / test |
+|---|---:|---:|
+| total extents | 2,253 / 658 (from 36,401 / 31,076) | 1,745 / 455 (from 3,932 / 1,335) |
+| max extents/file | 48 / 55 (from 18,954 / 13,480) | 9 / 8 (from 298 / 246) |
+| physical-gap pairs | 781 / 262 (from 34,824 / 30,639) | 263 / 52 (from 2,450 / 923) |
+| logical-gap pairs | 23 / 8 (from 128 / 49) | 30 / 12 (from 30 / 10) |
+| virtual mapped bytes | 646.7 MB / 242.4 MB | 501.3 MB / 137.3 MB |
+| trace wall build/test | 6.68 s / 4.00 s (baseline trace 12.23 / 6.85) | 10.71 s / 4.57 s (baseline 11.85 / 6.37) |
+
+Virtual extent bytes grew (sparse reservations cover holes; +~60% in build),
+but disk `st_blocks`/image allocation was unchanged in the disk suite below;
+DRAM metadata did not grow and extent count fell by 16-19x in total / 395x in
+the worst file. Trace wall numbers are single-run and include runner noise;
+they identify work deleted, not an adoption wall claim.
+
+### 4. Direct candidate A/B against RC baseline (`86a0bc8`), ext4 and tmpfs
+
+`extent-direct-eval.yml` run `50888191234` (x86_64 and arm64, same runner,
+randomized filesystem order, 2 reps; raw `results/hotpath/extent-direct-*`).
+Micro 4 KiB/10k (median ns/op, candidate/baseline): x86 create 0.956, stat
+0.985, open 0.995, read 0.982, read_path 0.979, write 0.919, readdir 0.975,
+rename 0.947, unlink 1.002; arm create 0.966, stat 0.971, open 0.983, read
+0.948, read_path 0.977, write 0.970, readdir 1.017, rename 1.017, unlink
+0.983. Size cells were mostly within noise (x86 1 MiB create/write 1.05/1.05
+and arm 16 MiB create/write 1.027/1.045 are the largest regressions; 64 B/4
+KiB were ~1.0). Concurrent micro cells were noisy in both directions (T4
+write 1.28x on both runners; T16 write 0.66x arm/0.97x x86); the direct path
+is not exercised by these single-write 4 KiB fixtures, so this is
+unexplained variance and a promotion blocker until repeated. Disk suite was
+unchanged: small64 image 3,203,072 B, small4k 81,920,000 B, large64m
+67,108,864 B on both candidate/baseline, create/unlink ms within noise.
+Real workloads (2 reps median elapsed s candidate vs baseline): arm npm
+1.245 vs 1.270, pnpm 0.150 vs 0.145, cargo 18.79 vs 19.16; x86 npm 0.870 vs
+0.895, pnpm 0.130 vs 0.130, cargo 13.56 vs 13.59; all within a few percent
+and generally at or better than ext4/tmpfs (ext4 cargo arm 19.50, tmpfs 18.23;
+x86 14.00 / 13.33). One arm cargo rep peaked at 1.655 GB vs baseline 1.600 GB
+(one rep; x86 was lower, 1.19 vs 1.25 GB), so total memory needs more reps.
+**Verdict:** the mechanism deletes substantial extent work with no measured
+disk/real-workload regression, but it is not promoted to the RC yet: the
+research branch also carries the rejected fused candidate, micro noise/size
+regressions need a clean baseline extraction and repeat, and total-memory
+peaks need confirmation.
+
+### 5. Parallel write at 1..32 threads, p50/p95/p99, real build / Agent edits
+
+`parallel-write-eval.yml` run `50888944709` (x86_64/arm64, 2 reps,
+randomized order; raw `results/hotpath/parallel-*`). Host same-inode vs
+different inode pwrite (isolating single backing inode, 64 KiB):
+arm64 T16/T32 same mean 9.0/10.1 us, p95 ~9.6 us, p99 34.6/32.4 us vs diff
+inode mean 2.49/2.51 us, p95 ~2.47 us, p99 5.8/6.3 us; x86 T16/T32 same mean
+10.1/11.3 us, p95 10.1/10.6 us, p99 38.3/34.7 us vs diff mean 3.67/3.60 us,
+p95 4.07/4.11 us, p99 8.5/8.3 us. The host inode lock is real and tail-heavy.
+RustFS `diff_inode_write` T32 (mean/p95/p99): arm 10,974/9,780/14,516 ns vs
+ext4 3,181/2,488/7,272 and tmpfs 3,659/3,416/7,708; x86 12,413/11,351/25,212
+vs ext4 3,977/4,238/8,802 and tmpfs 7,643/7,865/12,724. Core lock wait total
+in these runs was <= 6.6 us over 3,200 ops (e.g. arm same_file_write T16
+1,000 ns total, diff_inode_write T32 588 ns), so the Core mutex is not the
+bottleneck; append and mixed metadata cells have much larger p99 tails on
+RustFS (both baseline and candidate) than ext4/tmpfs, but this is single
+backing growth behavior and does not by itself justify sharding.
+Real workloads (median elapsed s, 2 reps): Cargo build -j1 -> -j4 scales
+arm rustfs 27.32 -> 9.65 (baseline 27.75 -> 9.78; ext4 27.15 -> 9.49; tmpfs
+27.12 -> 9.55) and x86 rustfs 25.04 -> 11.62 (baseline 25.18 -> 11.63; ext4
+24.96 -> 11.59; tmpfs 24.86 -> 11.57). Parallel Agent edits (1 -> 8 processes)
+arm rustfs 0.081 -> 0.041 s (baseline 0.080 -> 0.040; tmpfs 0.076 -> 0.037;
+ext4 0.188 -> 0.084), x86 rustfs 0.157 -> 0.074 (baseline 0.155 -> 0.074;
+tmpfs 0.164 -> 0.075; ext4 0.361 -> 0.155). RustFS is within ~1-2% of
+ext4/tmpfs on parallel Cargo and comparable on Agent edits; backing-inode
+contention does not dominate real parallel wall time. **Decision:** do not add
+backing sharding or range reservation; it would add management state, fsync
+and space complexity without measured real-workload value. Core mutex left
+unchanged.
+
+### 6. Lookup locality and fused cleanup decision
+
+Child-only `lookup` already avoids Node fetch; local arm64 `ns_ws ino` vs
+`lookup_open` (300k ops, random, 10-byte names; `results/hotpath/local-locality-ino.txt`):
+n=64 43.0 vs 91.3 ns, n=8k 41.7 vs 70.2, n=128k 36.8 vs 62.7, n=1M 69.0 vs
+131.7 ns. Node fetch is a large share of stat/open lookup, but it cannot be
+deleted: stat/iget require Node fields, hard links share one Node across
+Child entries, and merging FileData into Node would add 40 B to every node
+including dirs/symlinks and create duplicate/stale lifecycle state. Child-only
+operations already stop at Child. Directory-local layout and Node/FileData
+merging would add state or large layout changes without measured L2/LLC
+evidence; PMU for L2/LLC/TLB remains unavailable on the runners and is not
+guessed. VFS metadata ceiling remains ~3.1% (stat) / ~0.3-0.5% traced time;
+no further VFS metadata digging.
+
+Fused candidate review: old `stat` (immutable read, no open), `lookup`
+(ino-only), `create` (duplicate -> Exists), `set_size` (exact set) all have
+different semantics required by FUSE/tests/adapters, so the four fused APIs
+cannot replace them. Factoring the two open helpers would save only a few
+lines; the candidate would still add ~65+ Core lines and four public methods
+with no workload win. **Rejected; baseline RC stays unchanged.**
+
+### 7. Workflow commands and rejected designs
+
+Added/updated and run:
+`gh workflow run extent-trace.yml --ref instant-clone-kernel` (`50888201466`),
+`gh workflow run extent-eval.yml --ref instant-clone-kernel` (`50885880080`),
+`gh workflow run extent-direct-eval.yml --ref instant-clone-kernel`
+(`50888191234`), `gh workflow run parallel-write-eval.yml --ref
+instant-clone-kernel` (`50888944709`), `gh workflow run vfs-probe.yml --ref
+instant-clone-kernel` (`50888196013`, both arch success including pre-sized
+sparse, mmap dirty coherence, ENOSPC and COW tests).
+
+Rejected: ftruncate-only direct map (wrong cause; arm had 0 pre-sized
+files); production chunked split map this round (memory/alloc/lookup cost, no
+remaining real-workload extents after direct); standalone sparse index;
+backing sharding/range reservation (no real-workload wall gap); fused API
+cleanup (cannot delete old semantics without net code growth); Node+FileData
+merge / duplicated locality cache (duplicate state, no L2/LLC measurements).
+Out-of-scope areas (Action, Workspace, CAS, Lazy Restore, GC, generations,
+custom caches, Windows/macOS adapters, generic FS) were not touched.

@@ -1,0 +1,27 @@
+variant=direct commit=394b5b9 source=3e85c6c arch=arm64
+files=1449 pre_trunc_files=0 pre_trunc_exact=0 write_only=1449 trunc_only=0 writes=51028 write_bytes=400722447 overwrite_bytes=262397298 new_bytes=138325149 allocs=1736 alloc_bytes=62612412 interleave_events=1 interleave_allocs=2 extents=2253 mapped_bytes=646721724 holes_bytes=0 phys_gap_pairs=781 logical_gap_pairs=23 files_gt1=174 files_gt8=16 max_extents=48 pre_trunc_size_sum=0 pre_trunc_mapped_sum=0
+ wsize=14238,7691,7869,17518,505,480,505,1047,1029,424,55,0 offset=1666,7356,42123,216 align=11612,15578,24171
+files=388 pre_trunc_files=0 pre_trunc_exact=0 write_only=388 trunc_only=0 writes=35726 write_bytes=171832539 overwrite_bytes=133048911 new_bytes=38783628 allocs=494 alloc_bytes=24745744 interleave_events=0 interleave_allocs=0 extents=658 mapped_bytes=242405958 holes_bytes=0 phys_gap_pairs=262 logical_gap_pairs=8 files_gt1=35 files_gt8=5 max_extents=55 pre_trunc_size_sum=0 pre_trunc_mapped_sum=0
+ wsize=9267,6390,6336,11902,224,248,250,499,580,150,4,0 offset=455,3004,32323,68 align=7571,8962,19317
+--- build top
+ino,extents,trace_size,trace_mapped,stat_size,path
+611,48,6201224,7052078,6201224,oss/target/debug/build/rustversion/b74d15a80d9660f5/out/librustversion-b74d15a80d9660f5.so
+698,48,5836984,14164146,5836984,oss/target/debug/build/multiversion_no_op/ff592575b890dbaa/out/libmultiversion_no_op-ff592575b890dbaa.so
+2026,40,52137144,53889764,52137144,oss/target/debug/build/ripgrep/dee0600721c844c1/out/rg
+567,36,4873976,5934679,4873976,oss/target/debug/build/libc/c0967435fe00f4ae/out/build_script_build
+603,36,4768928,5873987,4768928,oss/target/debug/build/serde_core/e67d8febe8785334/out/build_script_build
+743,36,4767680,5871959,4767680,oss/target/debug/build/serde/33cbb515b5d6e234/out/build_script_build
+1394,36,4700704,5858891,4700704,oss/target/debug/build/ripgrep/b05a59eb5ab12af4/out/build_script_build
+656,36,4690736,5855707,4690736,oss/target/debug/build/zmij/04c9ee48e7945453/out/build_script_build
+--- test top
+ino,extents,trace_size,trace_mapped,stat_size,path
+2341,55,39343704,43215382,39343704,oss/target/debug/build/ripgrep/3cfdc80cf05d6746/out/rg-3cfdc80cf05d6746
+2466,52,27055640,27840504,27055640,oss/target/debug/build/ripgrep/977ef281f7801282/out/integration-977ef281f7801282
+2154,49,9319520,25522938,9319520,oss/target/debug/build/serde_derive/cfb60184cff4deb3/out/libserde_derive-cfb60184cff4deb3.so
+2089,36,4687944,5852343,4687944,oss/target/debug/build/quote/20ed865c3e629bc1/out/build_script_build
+2094,35,4779520,5885943,4779520,oss/target/debug/build/proc-macro2/7437b68defe9b482/out/build_script_build
+2142,7,16136818,16711741,16136818,oss/target/debug/incremental/rg-1j7dqmipywiu6/s-hpaoeeo6on-1pb2if2-9206a2q6ajtxqgptbdojqwb1m/dep-graph.bin
+2145,7,15153680,16711762,15153680,oss/target/debug/incremental/integration-3g1wyunky6v9h/s-hpaoeeo6av-0m2bq9i-d3lpafg1ehnwrtwvyoou7xn7j/dep-graph.bin
+2460,4,12084101,16777204,12084101,oss/target/debug/incremental/integration-3g1wyunky6v9h/s-hpaoeeo6av-0m2bq9i-d3lpafg1ehnwrtwvyoou7xn7j/query-cache.bin
+timing build (s,user,sys,maxrss_kb): 6.68,15.66,2.94,374204
+timing test  (s,user,sys,maxrss_kb): 4.00,6.28,1.07,345312
