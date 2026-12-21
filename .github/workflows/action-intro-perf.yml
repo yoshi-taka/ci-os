@@ -110,7 +110,7 @@ jobs:
     steps:
       - name: mount release-fetch workspace through the old action
         id: ws
-        uses: yoshi-taka/ci-os@11d791f
+        uses: yoshi-taka/ci-os@11d791fa6604dc0a4ee8d5869e6cfef8aa4df414
         with:
           mount-point: ${{ runner.temp }}/ws
 
