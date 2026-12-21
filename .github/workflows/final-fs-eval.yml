@@ -12,20 +12,39 @@ on:
       seed:
         description: "shuffle seed"
         default: "1"
+      arches:
+        description: "architectures to run (default both)"
+        default: "x86_64 arm64"
 
 permissions:
   contents: read
 
 jobs:
   fs:
+    if: contains(inputs.arches || 'x86_64 arm64', matrix.arch)
     name: final-fs-${{ matrix.arch }}-${{ matrix.suite }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { runner: ubuntu-24.04, arch: x86_64, rust_target: x86_64-unknown-none }
-          - { runner: ubuntu-24.04-arm, arch: arm64, rust_target: aarch64-unknown-none }
-        suite: [micro, read, scale-small, scale-1m, memory, disk, mmap, lifecycle, workloads]
+          - { runner: ubuntu-24.04, arch: x86_64, rust_target: x86_64-unknown-none, suite: micro }
+          - { runner: ubuntu-24.04, arch: x86_64, rust_target: x86_64-unknown-none, suite: read }
+          - { runner: ubuntu-24.04, arch: x86_64, rust_target: x86_64-unknown-none, suite: scale-small }
+          - { runner: ubuntu-24.04, arch: x86_64, rust_target: x86_64-unknown-none, suite: scale-1m }
+          - { runner: ubuntu-24.04, arch: x86_64, rust_target: x86_64-unknown-none, suite: memory }
+          - { runner: ubuntu-24.04, arch: x86_64, rust_target: x86_64-unknown-none, suite: disk }
+          - { runner: ubuntu-24.04, arch: x86_64, rust_target: x86_64-unknown-none, suite: mmap }
+          - { runner: ubuntu-24.04, arch: x86_64, rust_target: x86_64-unknown-none, suite: lifecycle }
+          - { runner: ubuntu-24.04, arch: x86_64, rust_target: x86_64-unknown-none, suite: workloads }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rust_target: aarch64-unknown-none, suite: micro }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rust_target: aarch64-unknown-none, suite: read }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rust_target: aarch64-unknown-none, suite: scale-small }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rust_target: aarch64-unknown-none, suite: scale-1m }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rust_target: aarch64-unknown-none, suite: memory }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rust_target: aarch64-unknown-none, suite: disk }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rust_target: aarch64-unknown-none, suite: mmap }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rust_target: aarch64-unknown-none, suite: lifecycle }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rust_target: aarch64-unknown-none, suite: workloads }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 360
     env:
