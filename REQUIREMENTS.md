@@ -1,7 +1,7 @@
 # REQUIREMENTS
 
-最終更新: 2026-12-21
-状態: 要件の再整理（新機能の設計・実装は行わない）
+最終更新: 2026-12-22
+状態: 要件の再整理（新機能の設計・実装は行わない）。正式名称 **tmpdskfs（Temporary Disk File System）**（2026-12-22 改名。下の計測記録の旧名は計測当時のもの）。
 
 ## 1. 製品の目的
 
@@ -586,7 +586,7 @@ Core 境界チェックを通過させる。
   追加ファイル操作後も module load 回数 1・`/proc/modules` 1 件のまま（再ロードなし）
   を確認。single release bundle job は同梱を隠した状態で `.bundle` 1 asset のみ
   （download 349.5 ms / verify 29.3 / insmod 10.9 / mount 10.8 / total 416.4 ms）を
-  使い、legacy fallback なしで成功。第三者 `ci-os-action-test` run `50859868936` は
+  使い、legacy fallback なしで成功。第三者 `tmpdskfs-action-test` run `50859868936` は
   15/15 成功（release host 遮断 + rustc/headers なしで `module-origin=bundled`、
   全 prebuilt hit job も bundled、fallback/unsupported も成功）。
 

@@ -1,14 +1,19 @@
 # HANDOFF: Phase 1（GitHub-hosted Linux x86_64 / arm64 Actions）
 
-最終更新: 2026-12-22
-状態: **Phase 1 完了 + 3領域研究 Round 4 完了（sparse linear direct mapping 採用）**。
-clean baseline `86a0bc8` + sparse linear direct mapping を最小構成として確定し、
-評価専用 trace/切替 knob と棄却済み実験実装を製品経路から除去した。最終製品コードは
-`3383750`、prebuilt module を含む branch HEAD は `instant-clone-kernel` /
-`final-minimal`。最新の x86_64/arm64 回帰は `vfs-probe` `50899653365`、
-Core `rust-engine` `50897967595`、module 再生成は `module-release` `50897972602`、
-bundled Action 自己試験は `tmpdskfs-action` `50899619405` が成功。README.md に最新の
-FS 性能、実 CI 性能、メモリ・ディスク効率、既知の制約を集約した。
+最終更新: 2026-12-22（tmpdskfs 改名）
+状態: **Phase 1 完了 + 3領域研究 Round 4 完了 + tmpdskfs 改名・最終回帰**。
+正式名称を **tmpdskfs（Temporary Disk File System）** に統一した:
+リポジトリ `yoshi-taka/tmpdskfs`、Cargo crate `tmpdskfs-engine` /
+`tmpdskfs-engine-kernel`、kernel module `tmpdskfs.ko`（name `tmpdskfs`）、
+mount type `tmpdskfs`、GitHub Action `tmpdskfs`、第三者テスト
+`yoshi-taka/tmpdskfs-action-test`。FS 本体のアルゴリズムは clean baseline `86a0bc8`
++ sparse linear direct mapping（product code `3383750`）から変えていない。
+改名後の product branch は `instant-clone-kernel`（rename commit `7a1f84d`）で、
+`vfs-probe` `50926000484`（x86_64/arm64）、`rust-engine` `50926005425`、
+`module-release` `50925424536`（署名付き prebuilt module 再生成）、
+`tmpdskfs-action` `50926010515`（10/10）、第三者 `tmpdskfs-action-test` `50926015192`
+（15/15）が成功。README.md は FS 本体性能と Action 導入性能を分離して掲載し、
+対応環境・耐久性・領域回収の制約を明記した。
 歴史的 baseline は `v0.1.0-rc2`（製品コード `86a0bc8`）。次のセッションは `AGENTS.md`、`REQUIREMENTS.md` §11・§13
 （round 10–13.8）、`research/hotpaths.md`（Round 1–4）、
 `research/fs-body.md` §22、`results/hotpath/` から始める。
@@ -104,7 +109,7 @@ FS 性能、実 CI 性能、メモリ・ディスク効率、既知の制約を�
     local_intro median 68.9 / 40.6 ms、target <1000 ms を維持。release download は
     その run で 2.3–3.2 s と network 依存のため total は 2,524.5 / 2,538.5 ms）
 - Round 10（arm64 cargo 残差解消・Core 境界・最終評価・RC2）:
-  - 第三者 Action `use.yml` `50773977510`（`ci-os-action-test`、15/15、
+  - 第三者 Action `use.yml` `50773977510`（`tmpdskfs-action-test`、15/15、
     x86_64 447.2 ms / arm64 657.4 ms prebuilt、rustc/headers なし）
   - Action self-test `50773764777`（7/7、arm64/x86_64 mount/use/prebuilt/post）
   - module-release `50773383092`（x86_64 + arm64 `7.0.0-1020-azure` assets）

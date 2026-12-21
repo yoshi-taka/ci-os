@@ -1,5 +1,7 @@
 # 最終性能評価（2026-12-22）
 
+> **改名（2026-12-22）**: 製品名を **tmpdskfs（Temporary Disk File System）** に統一しました。本ファイルと raw data 内の `RustFS` / `rustfs` / `rustfs_probe` / `kfs-engine` / `yoshi-taka/ci-os` は計測当時の旧名です。改名後の name mapping、署名付き module 再生成、最終回帰は **[tmpdskfs-rename.md](tmpdskfs-rename.md)** を参照してください。
+
 > **追記（2026-12-22 最新）**: 小規模CIを正式対象に dependency install と導入固定費を同一 runner
 > A/B/C（ext4 / 手動 RustFS / Action RustFS）で再検証しました。結果は
 > **[install-eval.md](install-eval.md)** を優先してください。install の再現性ある劣化はなく、

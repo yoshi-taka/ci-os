@@ -1,4 +1,4 @@
-# tmpdskfs — CI / Coding Agent 向けの短命 Linux ファイルシステム
+# tmpdskfs（Temporary Disk File System）— CI / Coding Agent 向けの短命 Linux ファイルシステム
 
 tmpdskfs は GitHub-hosted Linux runner（x86_64 / arm64）上の CI ジョブや
 Coding Agent が使う短命 workspace 向けの、実験的なファイルシステムです。
@@ -8,6 +8,21 @@ DRAM 使用量と管理処理をできるだけ削ること**に集中してい�
 現在の製品実装は `v0.1.0-rc3` 系の最小構成です。過去の研究で棄却した
 fused API、chunked32、sparse index、Node/FileData 統合、sharded backing、
 Core mutex 分割は製品経路に含めていません。
+
+## 名称
+
+正式名称は **tmpdskfs（Temporary Disk File System）** です。2026-12-22 に旧称から改名し、リポジトリ・Cargo crate・kernel module・mount type・GitHub Action を次の名前に揃えました。
+
+| 対象 | 名称 |
+|---|---|
+| リポジトリ | `yoshi-taka/tmpdskfs`（第三者の動作確認用: `yoshi-taka/tmpdskfs-action-test`） |
+| Cargo crate | `tmpdskfs-engine`（lib `tmpdskfs_engine`） / `tmpdskfs-engine-kernel`（lib `tmpdskfs_engine_kernel`） |
+| kernel module | `tmpdskfs`（ビルド成果物 `tmpdskfs.ko`、`modinfo` name `tmpdskfs`、FS revision `tmpdskfs_fs_rev`） |
+| mount type | `tmpdskfs`（`mount -t tmpdskfs` / `findmnt` FSTYPE） |
+| GitHub Action | `tmpdskfs`（`.github/tmpdskfs-action/`、workflow `.github/workflows/tmpdskfs-action.yml`） |
+| prebuilt bundle | `tmpdskfs-<uname -r>-<arch>-r1.bundle`（同梱先 `.github/tmpdskfs-action/modules/`） |
+
+`results/` 配下の既存の計測レポートと raw data は、計測当時の旧称をそのまま保持しています。数値の意味に変更はありません。
 
 ## 最小構成
 
@@ -55,68 +70,13 @@ Core mutex 分割は製品経路に含めていません。
 | `FileData` | 40 B | inline extent 1 個を含む。`FileData <= 40 B` をコンパイル時 assert |
 | `Extent` | 24 B | `foff` / `doff` / `len` |
 
-## 最終性能評価（2026-12-22）
+## FS 本体性能（Action 導入なし・通常 mount）
 
-最新最小構成（product code `3383750` / branch commit `10fa425`）について、新しい機能や
-最適化を追加せず、通常 mount の FS 本体と公開 GitHub Action を分離して最終評価しました。
-全条件 5 reps の中央値・範囲・成功率、生データ、全比較表は
-**[results/final-eval/README.md](results/final-eval/README.md)** にまとめています。
-
-- **A. Filesystem Performance** — `final-fs-eval` run `50902762560`（x86_64 / arm64）。
-  Action / checkpoint / clone を使わない normal writer mount で ext4 / tmpfs / tmpdskfs を
-  同一 runner 内で乱順比較。create/stat/open(lookup)/read/write/rename/unlink/readdir、
-  64B〜64MiB I/O、1k〜1M files の劣化曲線、1/4/16 threads、mmap、allocate/populate/clear/release、
-  128MiB〜4GiB memory budget、disk allocation / physical I/O、npm/pnpm/cargo/git/Agent を計測。
-- **B. GitHub Actions Performance** — `final-action-eval` run `50902380331`（x86_64 / arm64、
-  20 jobs）。公開 Action を実際に `uses:` で導入した通常 CI ジョブ（checkout / dependency install /
-  build / test / cleanup、checkpoint・clone・Lazy Restore 不使用）と標準 ext4 ジョブを比較。
-  Action 取得・実行・FS 初期化を job 全体から除外せず、工程別と job 全体の中央値・範囲・
-  成功率を記録しました。
-- **小規模CI・dependency install の再検証** — `install-eval` run `50910905573`（x86_64 / arm64）。
-  同一 runner 上で A 通常 ext4 / B 手動 mount / C Action mount を同一 module revision・同一入力・
-  同一 toolchain・同一 cache 状態で乱順 5 回比較（local offline / registry offline / registry online、
-  性能 90 run + syscall 90 run、全 180 run 成功）。詳細は
-  **[results/final-eval/install-eval.md](results/final-eval/install-eval.md)**。
-  - 小規模CIの dependency install に再現性のある劣化はありません。install の Action/ext4 比は
-    x86_64 0.958–0.986、arm64 0.994–1.028、Action/manual 比も 0.982–1.032 で差は range 内。
-    前回の job-level 値 558→1154 ms / 955→1552 ms は cross-runner 雑音で再現せず、原因ではありません。
-  - 導入後（checkout/install/build/test）の Action/ext4 比は x86_64 0.942–0.983、
-    arm64 0.974–0.989（全 6 条件で Action ≤ ext4）。小規模CIでも ext4 同等以上です。
-  - 導入固定費は分離評価（install-eval acquire job）: Action 取得 543.6 ms arm64 / 1629.6 ms x86_64
-    （fresh runner 5 回中央値、range 423–2023 ms）、action script の verify/insmod/mount 合計 54.7 / 71.7 ms、
-    manual との cleanup 差 約 24–30 ms。これらは post-intro 性能とは別軸です。
-  - syscall 分解では offline→online の network syscall が 6–9→106–156 calls、wait が増える一方、
-    file 生成数・bytes・symlink/hardlink・fsync・cache 状態・FS/mount 先は A/B/C で同一でした。
-    新しいキャッシュ、世代管理、CAS、GC、追加データ構造は導入していません。
-- **Action step 起動固定費・Node 起動の分解** — `action-overhead` run `50914473144`（同一 runner
-  50 job）と `50914881115`（分離 30 job）。空 JS Action / 空 composite Action / 通常 shell /
-  tmpdskfs Action を同一 runner で比較し、Action 取得・runner 起動・Node 起動・verify/insmod/mount
-  を分離しました。詳細は **[results/final-eval/action-overhead.md](results/final-eval/action-overhead.md)**。
-  - 前回 x86_64 の「Action実行 step wall 1.5–3.4 s」（中央値 3.18 s）は tmpdskfs の処理ではなく、
-    最初の Action 出力までの Node/runner 起動と runner の一時停止でした。Action 自身の内部時間は
-    中央値 71.8 ms [64.5–121.6] で、同じ job の `echo` のみの step も 460–693 ms かかっていました。
-  - 同一 runner 比較では warm の step wall は通常 shell 14–17 ms、空 JS Action 31–32 ms、
-    空 composite 18–19 ms、tmpdskfs Action 95–100 ms（うち内部 verify+insmod+mount 52–58 ms）。
-    x86 cold の tmpdskfs は 287 ms（最初の Node 起動約 172 ms を含む）。2–3 秒級の外れ値は
-    shell / 空 JS / checkout / tmpdskfs のすべてに散発し、tmpdskfs 固有ではありません。
-  - tmpdskfs 固有の内部処理は verify（bundle 展開・hash・modinfo・Sigstore）約 16–36 ms、
-    insmod 約 6–10 ms、mount 約 6–9 ms で、すべて必要な処理です。余分な処理はなく、FS/Action 本体は
-    変更していません。Action 取得 0.4–1.7 s、runner/Node 起動、一時停止は GitHub Actions の制約として記録します。
-- **結論の要約**: FS 本体は小ファイル metadata / readdir / 1M-file scaling / 低メモリ /
-  disk allocation で優位、mmap read では不利です。小規模CIの導入後性能も ext4 同等以上で、
-  Action の固定費（Action 取得・検証/load/mount・cleanup）だけを別軸で扱います。
-  この結果は追加のアーキテクチャ研究や性能改善の開始理由にはせず、現構成の適用条件・
-  既知の制約として扱います。
-
-## 最新の FS 性能
-
-同じ runner 上で順序をランダム化して 2 回計測した中央値です
-（`direct-final-eval` run `50894662573`、raw data は
-`results/hotpath/direct-final-*`）。runner が違う x86_64 と arm64 の絶対値を
-直接比較せず、同じ表の行内で比較してください。数値は 1 op あたりの平均
-ナノ秒です。
+FS 本体の性能は、GitHub Action・checkpoint・clone を使わない通常の writer mount で、ext4 / tmpfs / tmpdskfs を同一 runner 内で乱順に 5 reps 比較した値です（`final-fs-eval` run `50902762560`、x86_64 / arm64）。全比較表と生データは **[results/final-eval/README.md](results/final-eval/README.md)** にあります。Action の導入時間・CI 全体の性能は次節で分離しています。
 
 ### 4 KiB / 10k files micro ops（median ns/op）
+
+同じ runner 上で順序をランダム化した計測です（`direct-final-eval` run `50894662573`、raw data は `results/hotpath/direct-final-*`）。x86_64 と arm64 は runner が違うため、同じ行内で比較します。
 
 | FS | x86 create | x86 rename | x86 unlink | x86 readdir | x86 read | x86 write | arm64 create | arm64 rename | arm64 unlink | arm64 readdir | arm64 read | arm64 write |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -124,17 +84,11 @@ Core mutex 分割は製品経路に含めていません。
 | ext4 | 8,377 | 10,540 | 4,228 | 27,972 | 1,009 | 981 | 10,837 | 10,289 | 7,031 | 33,698 | 1,539 | 1,595 |
 | tmpfs | 2,835 | 1,671 | 1,686 | 20,109 | 699 | 587 | 5,004 | 3,072 | 3,268 | 44,957 | 1,381 | 1,084 |
 
-tmpdskfs は ext4 より create/rename/unlink/readdir/read/write が速く、
-tmpfs と比べると metadata は同等〜やや遅く、read/write は tmpfs に劣る領域が
-あります。mmap の read fault は ext4 よりは遅く tmpfs に近い一方、
-`MAP_SHARED` の write_msync は ext4 より大きく速く、direct mapping 前の
-baseline から x86 -22%、arm64 -19% でした（中央値 ns/page:
-tmpdskfs x86 9,969 vs ext4 39,611 / tmpfs 12、arm64 19,062 vs 72,216 / 24）。
+tmpdskfs は ext4 より create/rename/unlink/readdir/read/write が速く、tmpfs と比べると metadata は同等〜やや遅く、read/write は tmpfs に劣る領域があります。mmap の read fault は ext4 より遅い一方、`MAP_SHARED` の write_msync は ext4 より速い結果です。
 
 ### 実 CI workload（median elapsed seconds）
 
-`npm install` / `pnpm install` / Cargo build を tmpdskfs, ext4, tmpfs で
-同じ runner に実行した中央値です（2 reps）。
+`npm install` / `pnpm install` / Cargo clean build を同じ runner で実行した中央値です（2 reps）。
 
 | arch | FS | npm s | pnpm s | cargo s |
 |---|---|---:|---:|---:|
@@ -144,10 +98,6 @@ tmpdskfs x86 9,969 vs ext4 39,611 / tmpfs 12、arm64 19,062 vs 72,216 / 24）。
 | arm64 | tmpdskfs | 1.240 | 0.150 | 18.550 |
 | arm64 | ext4 | 1.535 | 0.455 | 19.595 |
 | arm64 | tmpfs | 1.210 | 0.110 | 18.375 |
-
-Cargo は clean build の中央値です。tmpfs が最速の項目もありますが、tmpdskfs は
-ext4 と同等以上、tmpfs との差も数 % 以内に収まっています。Cargo の
-clean/incremental/test 分解や詳細は `results/fs-body/README.md` を参照してください。
 
 ### Agent workload（median ms）
 
@@ -160,57 +110,51 @@ clean/incremental/test 分解や詳細は `results/fs-body/README.md` を参照�
 | arm64 | ext4 | 24.3 | 184.6 | 95.6 |
 | arm64 | tmpfs | 21.9 | 80.4 | 44.0 |
 
-Agent の並列編集（p8）でも tmpdskfs は tmpfs と同等で、ext4 より速い結果です。
+### メモリ・ディスク・lifecycle
 
-## メモリ・ディスク効率
+- 128 / 256 / 512 MiB の cgroup 制限で、tmpdskfs は **x86_64 / arm64 とも 2/2 完走**（OOM なし）。4 GiB 制限を含む FS-body 計測の peak は x86 267.9 MB / arm64 269.9 MB で、ext4（295.8 / 296.4 MB）より低く、tmpfs（252.1 / 254.6 MB）よりわずかに高い程度です。
+- 論理サイズと backing の実割当・実書き込みを分離すると、small64（50k × 64 B）の allocation は 3,203,072 B（論理の 1.001×）、物理 write は 1.04× で、ext4 の 64.4× allocation より小さい結果です。
+- 初期化〜破棄の lifecycle 合計は x86 115.0 ms / arm64 69.0 ms（ext4 198.0 / 116.0 ms）。
+- Sparse linear direct mapping 前後の extent trace では、build/test の extent insert・remove・moved bytes を大きく削減しました（詳細は `results/final-eval/README.md`）。
 
-### Sparse direct mapping 前後の extent / metadata 削減
+## GitHub Action 導入・CI 性能（FS 本体性能と分離）
 
-ripgrep の clean Cargo build / test を trace した 2 回の中央値です
-（baseline `86a0bc8` → direct mapping、clean A/B run `50894662573`）。
+ここでは FS 本体の micro/workload 性能とは分けて、GitHub-hosted runner 上で Action を取得・検証・load・mount する固定費と、導入後の通常 CI（checkout / dependency install / build / test）を扱います。Action の導入時間は FS 本体の性能表に混ぜず、同じ runner 上で測った固定費として独立に比較しています。
 
-| 指標 | arm64 base → direct | x86_64 base → direct |
+### Action 導入の固定費（同一 runner 比較）
+
+`action-overhead` run `50914473144`（matrix 50 job）と `50914881115`（isolation 30 job）の分離測定です。空 JS Action / 空 composite Action / 通常 shell / tmpdskfs Action を同一 runner で比較し、Action repository 取得・runner/Node 起動・Action 内部の verify/insmod/mount を分けました。medians、単位 ms（範囲はレポート参照）。
+
+| 項目 | x86_64 | arm64 |
 |---|---:|---:|
-| total extents (build / test) | 35,528 → 2,263 / 25,621 → 654 | 3,956 → 1,791 / 1,274 → 457 |
-| max extents/file (build / test) | 18,960 → 48 / 10,676 → 55 | 298 → 9 / 246 → 9 |
-| extent inserts (build / test) | 48,408 → 2,490 / 34,706 → 726 | 33,584 → 2,116 / 22,426 → 564 |
-| extent removes (build / test) | 12,652 → 5 / 9,012 → 1 | 29,399 → 93 / 21,078 → 34 |
-| extent map moved bytes | 2.63 GB → 114.6 KB | 2.76 MB → 10.4 KB |
-| live metadata chunk bytes | 2.95 MB → 0.88 MB | 940 KB → 858 KB |
-| logical bytes (build) | 459.42 MB → 459.43 MB | 464.71 MB → 464.73 MB |
-| backing apparent bytes | 4 GiB → 4 GiB | 4 GiB → 4 GiB |
-| backing allocated bytes (build) | 506.4 MB → 499.6 MB | 509.5 MB → 505.6 MB |
+| Action repository 取得（tmpdskfs Action 単独） | 766.3 | 677.7 |
+| runner Set up job（`uses:` なし） | 42.6 | 55.4 |
+| 最初の cold Node24 Action 起動（空 JS、group→first） | 172.2 | 31.9 |
+| tmpdskfs Action 1 回目 cold（step wall） | 286.7 | 108.0 |
+| tmpdskfs Action warm（checkout 後、step wall） | 100.0 | 95.4 |
+| 　うち Action 内部 `total_ms`（verify+insmod+mount） | 57.5 | 51.9 |
+| 通常 shell / 空 composite / 空 JS Action（warm） | 17.4 / 19.3 / 30.9 | 14.2 / 18.0 / 32.2 |
+| tmpdskfs Action の post cleanup | 68.3 | 72.1 |
 
-direct mapping は extent の生成・削除・コピー仕事を大きく削り、metadata の
-live chunk memory も減らしました。論理サイズと backing の見かけサイズは変えず、
-実際の backing allocation は 0.8–1.5% 減っています。trace build の wall time は
-runner 雑音が大きく、real workload の wall time は上の実 CI 表を基準にします。
+- Action 内部処理は verify（bundle 展開・hash・modinfo・Sigstore attestation 検証）約 16–36 ms、insmod 約 6–10 ms、mount 約 6–9 ms で、余分な tmpdskfs 固有処理はありません。
+- GitHub Actions の固定費（Action 取得 0.4–1.7 s、cold Node 起動、runner の一時停止による 0.6–3.5 s の外れ値）は製品コードでは除去できません。詳細と raw log は **[results/final-eval/action-overhead.md](results/final-eval/action-overhead.md)**。
 
-### ディスク割当と物理書き込み（2 reps median）
+### 導入後の通常 CI（checkout / dependency install / build / test）
 
-論理サイズと backing file の実割当・実書き込みは別物です。tmpdskfs は sparse
-backing と dense packing により、小ファイルでも論理サイズに近い割当に保ちます。
+同一 runner 上で A 通常 ext4 / B 手動 tmpdskfs mount / C Action mount を乱順 5 reps 比較しました（`install-eval` run `50910905573`、x86_64 / arm64、全 180 run 成功）。Action の導入固定費は上の表に分離してあり、以下は導入後（checkout + install + build + test）の性能です。
 
-| pattern | 論理 bytes | tmpdskfs x86 allocation / write | tmpdskfs arm64 allocation / write | ext4 allocation（参考） |
-|---|---:|---:|---:|---:|
-| small64 (50k × 64 B) | 3,200,000 | 3,203,072 B / 1.04× | 3,203,072 B / 1.04× | ~64.4× logical |
-| small4k (20k × 4 KiB) | 81,920,000 | 81,920,000 B / 1.00× | 81,920,000 B / 1.00× | ~1.01× logical |
-| large64m (1 × 64 MiB) | 67,108,864 | 67,108,864 B / 1.00× | 67,108,864 B / 1.00× | ~1.00× logical |
+| arch | mode | install ext4 ms | install 手動 ms | install Action ms | post-intro ext4 ms | post-intro Action ms | Action/ext4 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| x86_64 | local | 169 | 169 | 166 | 519 | 489 | 0.942 |
+| x86_64 | registry-offline | 284 | 277 | 272 | 618 | 590 | 0.955 |
+| x86_64 | registry-online | 354 | 353 | 349 | 689 | 677 | 0.983 |
+| arm64 | local | 248 | 247 | 255 | 696 | 680 | 0.977 |
+| arm64 | registry-offline | 450 | 455 | 451 | 884 | 874 | 0.989 |
+| arm64 | registry-online | 541 | 545 | 538 | 983 | 957 | 0.974 |
 
-（`direct-final-disk-*.csv`。tmpfs は backing file を持たず、メモリ側で保持します。
-small64 の ext4 は 64.4× の割当で、tmpdskfs の 1.001× と大きく異なります。）
-
-### メモリ制限と lifecycle
-
-- 128 / 256 / 512 MiB の cgroup 制限で、tmpdskfs は **x86_64 / arm64 とも
-  2/2 完走**（OOM なし、`direct-final-memory-*.csv`）。
-- 4 GiB 制限を含む FS-body 計測では、tmpdskfs の peak は x86 267.9 MB /
-  arm64 269.9 MB で、ext4（295.8 / 296.4 MB）より低く、tmpfs
-  （252.1 / 254.6 MB）よりわずかに高い程度でした（`results/fs-body/README.md`）。
-- 初期化〜破棄の lifecycle 合計は x86 115.0 ms / arm64 69.0 ms で、
-  ext4 の 198.0 / 116.0 ms より短い結果です（2 reps median）。
-- 物理 disk の上限は host filesystem の空き容量・quota です。容量不足時は
-  書き込みが ENOSPC または部分書き込みを返し、コミット済みデータを壊しません。
+- 小規模 CI を含め、導入後の post-intro は全 6 条件で **Action ≤ ext4**（0.942–0.989）。Action と手動 mount の差も range 内です。
+- dependency install の Action/ext4 比は x86_64 0.958–0.986、arm64 0.994–1.028。syscall 分解では network syscall と待ちが online で増えますが、生成 file 数・bytes・symlink/hardlink・fsync・cache 状態は A/B/C で同一でした。詳細は **[results/final-eval/install-eval.md](results/final-eval/install-eval.md)**。
+- 前回 `final-action-eval` の job 全体値（別 runner 比較）は固定費と runner 雑音を含む参考値であり、install 劣化の根拠にはしません。
 
 ## 検証と prebuilt module
 
@@ -219,15 +163,21 @@ small64 の ext4 は 64.4× の割当で、tmpdskfs の 1.001× と大きく異�
   `.github/workflows/rust-engine.yml`、Linux kernel module の
   write/read/mmap/truncate/ENOSPC/COW/clone/並行性/sparse 回帰は
   `.github/workflows/vfs-probe.yml` で x86_64 / arm64 を検証します。
-  最終実装（product code `3383750`）の回帰は `vfs-probe` run `50897961400`
-  （x86_64 / arm64 成功）と `rust-engine` run `50897967595`（成功）で確認済みです。
+  改名後の最終回帰（2026-12-22、rename commit `7a1f84d`）は `vfs-probe` run
+  `50926000484`（x86_64 / arm64 成功）、`rust-engine` run `50926005425`
+  （成功）、`tmpdskfs-action` run `50926010515`（10/10 成功）で確認済みです。
+  第三者リポジトリ `yoshi-taka/tmpdskfs-action-test` の `use.yml` run `50926015192`
+  （15/15 成功）でも、release host 遮断・rustc/headers なしで bundled module が動作し、
+  `findmnt` FSTYPE `tmpdskfs` を確認しました。
+  改名は識別子・パス・名前の変更で、FS 本体のアルゴリズム（product code `3383750`）は
+  変えていません。
   sparse 回帰には、zero hole、truncate 後の旧データ非復活、1 GiB offset、
   EFBIG/overflow 拒否、interleaved direct span の非重複、dirty mmap coherence
   を含みます。
 - kernel-matched prebuilt module は `.github/workflows/module-release.yml` が
   x86_64 / arm64 でビルドし、SHA-256 と Sigstore attestation を付けて
-  `modules` release に公開します。最新実装は `module-release` run `50897972602`
-  で再生成し、3 kernel/arch 分の `.bundle` をリポジトリ内の
+  `modules` release に公開します。改名後は `module-release` run `50925424536`
+  で署名付き module を再生成し、3 kernel/arch 分の `.bundle` をリポジトリ内の
   `.github/tmpdskfs-action/modules/` にも反映しています。workspace Action は
   attestation をオフライン検証してから、対応 kernel の bundled module を優先し、
   なければ release から取得し、それもなければソースビルドに fallback します。
@@ -235,35 +185,35 @@ small64 の ext4 は 64.4× の割当で、tmpdskfs の 1.001× と大きく異�
 
 ## 既知の制約
 
-- **対象環境は GitHub-hosted Linux runner（x86_64 / arm64）のみ**。Windows /
-  macOS adapter は持たず、汎用 POSIX FS の完全互換を目指しません。
-- **kernel module が必要**。ソースビルド経路は一致する kernel headers と
-  Rust bare-metal target を要求します。prebuilt module は kernel release,
-  module vermagic, `tmpdskfs_fs_rev` が一致する場合だけ使えます。一致しない環境や
-  module load が禁止された環境では Action が fallback します。
-- **single backing の直列化**。同じ backing inode への高並列 pwrite は host
-  filesystem の inode lock により tail latency が伸びます（T32 の micro では
-  ext4/tmpfs より遅い）。ただし実 Cargo build と Agent 編集（p8）では
-  ext4/tmpfs と同等〜数 % 以内で、real workload の bottleneck にはなっていません。
-  sharded backing や range reservation は追加状態と管理コストに見合う効果がなく
-  不採用です。
-- **短命 workspace 前提**。GC、CAS、Lazy Restore、世代管理、独自キャッシュは
-  持ちません。長く生きる Agent workspace は、irreplaceable なデータを外部に
-  保存し、source/lockfile/cache から再生成できる単位でリセットしてください。
-- **sparse と clone の境界**。direct mapping は clone では使わず、base image を
-  変更しません。clone の書き込みは private backing に COW されます。書き込みは
-  1 GiB 超の sparse offset や 1 TiB 相当の truncate を許さず、EFBIG/overflow を
-  明示的に拒否します。未書き込み部分は zero で、truncate で削除した範囲を
-  regrow しても旧データは復活しません。
-- **mmap read は ext4 より遅い**。direct mmap は writable writeback と
-  coherence を優先しており、cold/warm read fault は ext4 より遅い領域があります。
-- **PMU の制約**。GitHub-hosted x86 runner では hardware PMU が取れず、arm64 でも
-  L2/LLC/TLB の完全な PMU は得られません。性能表は同一 runner 内の比較とし、
-  異なる arch/runner の絶対値を比較しません。x86 の `cycles_per_op` は TSC 基準、
-  arm64 は未計測です。
-- 数値は runner の雑音を含むため、小さい差は再現性を確認して判断します。
-  最新の生データは `results/hotpath/` と `results/fs-body/`、設計判断と棄却理由は
-  `research/hotpaths.md`、`research/fs-body.md`、`REQUIREMENTS.md` にあります。
+### 対応環境
+
+- **対象は GitHub-hosted Linux runner の x86_64 / arm64 のみ**です。Windows / macOS adapter は持たず、汎用 POSIX FS の完全互換を目指しません。
+- tmpdskfs は kernel module として mount します。同梱 prebuilt module は確認済み kernel release（x86_64: `7.0.0-1018-aws` / `7.0.0-1020-azure`、arm64: `7.0.0-1020-azure`）向けで、kernel release・`vermagic`・module name `tmpdskfs`・`tmpdskfs_fs_rev` が一致する場合だけ使えます。
+- 一致しない kernel は、その kernel の headers と Rust bare-metal target がある場合のみソースビルド経路を使えます。headers / `rustc` がない、または module load が禁止された環境では Action が fallback します。物理 block device 上への直接 mount は対象外で、backing は host filesystem 上の 1 ファイルです。
+- cgroup memory 制限は 128 MiB 以上で確認しています。64 個を超える同時 `Ctx` は作れません。
+- 性能は runner の雑音を含みます。GitHub-hosted x86_64 では hardware PMU が取れず、arm64 でも L2/LLC/TLB の完全な PMU は得られません。性能表は同一 runner 内の比較とし、異なる arch / runner の絶対値を比較しません。
+
+### 耐久性・データ保全
+
+- **実験的な短命 workspace 向けで、crash recovery・journaling・世代管理はありません。** namespace / inode metadata は mount 中の kernel `Ctx` にあり、mount を失うと自動復旧しません。データは host filesystem 上の単一 backing file に書かれますが、backing の耐障害性・永続性は host filesystem に依存します。
+- `fsync` は対象 extent 範囲の backing writeback を行いますが、ファイルシステム全体の crash consistency を保証するものではありません。必要なデータは checkpoint export（tar ingest の明示的な checkpoint）などで外部に保存してください。
+- clone は共有 checkpoint/base image を読み取り専用で使い、書き込みを private backing に COW で置きます。direct mapping は clone では使わず、base image を変更しません。
+- Action は既存の backing file や checkpoint を削除・truncate しません。非空の mount point や、checkpoint / `reuse-backing` 指定のない非空 backing は拒否して fallback します。sparse 書き込みは 1 GiB 超の offset や 1 TiB 相当の truncate を EFBIG / overflow として拒否します。
+- 物理 disk の上限は host filesystem の空き容量・quota です。容量不足時は ENOSPC または部分書き込みを返し、コミット済みデータを壊しません。
+
+### 領域回収
+
+- data offset は `data_next` の単調 bump で、`unlink` や overwrite で backing file の disk block を個別回収しません。extent arena / chunk store は chunk 単位で確保し、**workspace の Clear（mount 破棄）で chunk を一括返却**します。ファイル単位の allocator free-list、GC、TRIM は持ちません。
+- backing file 自体の disk 領域は host filesystem に残るため、不要になった backing / checkpoint は呼び出し側が削除する必要があります。Action の post は unmount と module unload だけを行い、backing と checkpoint を残します（GitHub-hosted runner では job 終了後に runner ごと破棄されます）。
+- 同一 mount を長時間使うと backing allocation が増え続けます。計測では 5,000 回の 4 KiB create/unlink で **+20.48 MB/cycle**、npm ci 反復で **+83.3 MB/cycle**（live workspace 77.36 MB 一定）でした。8 GiB backing では約 400 cycle（npm は約 96 cycle）で容量に達する目安です。
+- 長く生きる Agent workspace は、irreplaceable なデータを外部に保存し、source / lockfile / cache から再生成できる単位で **workspace を destroy/recreate（Clear）して一括回収**してください。GC、CAS、Lazy Restore、独自キャッシュは実装していません。
+
+### 性能上の制約
+
+- **single backing の直列化**: 同じ backing inode への高並列 pwrite は host filesystem の inode lock により tail latency が伸びます（T32 の micro では ext4/tmpfs より遅い）。実 Cargo build と Agent 編集（p8）では ext4/tmpfs と同等〜数 % 以内でした。sharded backing や range reservation は追加状態と管理コストに見合う効果がなく不採用です。
+- **mmap read は ext4 より遅い**。direct mmap は writable writeback と coherence を優先しており、cold/warm read fault は ext4 より遅い領域があります。
+- **GitHub Actions の固定費**: Action 取得 0.4–1.7 s、cold Node 起動、runner の一時停止（0.6–3.5 s の外れ値）は GitHub Actions 側の固定費・制約です。導入固定費と導入後性能は分離して評価しています（`results/final-eval/action-overhead.md`）。
+- 数値は runner の雑音を含むため、小さい差は再現性を確認して判断します。最新の生データは `results/hotpath/` と `results/fs-body/`、設計判断と棄却理由は `research/hotpaths.md`、`research/fs-body.md`、`REQUIREMENTS.md` にあります。
 
 ## リポジトリ構成
 

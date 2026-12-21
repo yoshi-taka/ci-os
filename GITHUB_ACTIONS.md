@@ -6,6 +6,11 @@ single backing, dense packing, sparse linear direct mapping, inline extent,
 bump allocation/bulk reclaim, direct mmap, fast Allocate/Clear) is fixed as
 release candidate `v0.1.0-rc3`. The action mounts one tmpdskfs workspace per job.
 
+Renamed from the former product name to **tmpdskfs (Temporary Disk File System)** on
+2026-12-22: repository `yoshi-taka/tmpdskfs`, Action `tmpdskfs`, kernel module
+`tmpdskfs.ko` (`modinfo` name `tmpdskfs`), and mount type `tmpdskfs`.
+Historical evaluation reports under `results/` keep the names used at measurement time.
+
 ## Usage
 
 ```yaml
@@ -15,7 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       # No Rust toolchain or kernel headers are needed for the prebuilt path.
-      - uses: yoshi-taka/tmpdskfs@main
+      - uses: yoshi-taka/tmpdskfs@instant-clone-kernel
         id: ws
         with:
           mount-point: ${{ runner.temp }}/ws
@@ -102,8 +107,8 @@ Behavioral verification and timing evaluation are separate:
   bundled jobs block GitHub release hosts after action acquisition, require
   `module-origin=bundled`, no `download_ms`, and check that the module is
   loaded exactly once while later workspace operations do not reload it
-  (self-test run `50859863852`, all 10 jobs success; third-party run
-  `50859868936` on the same commit, 15/15 success). A separate job hides the
+  (renamed self-test run `50926010515`, 10/10 jobs success; renamed third-party
+  run `50926015192`, 15/15 success). A separate job hides the
   bundled files and verifies the single release `.bundle` path
   (`module-origin=release`, one bundle request, download 349.5 ms / total
   416.4 ms).
@@ -166,7 +171,16 @@ anything.
 - Kernel headers and `rustc` are needed only when the source-build path runs.
 - All mounts use the one direct dense data path; there is no Rust-side LRU cache.
 - Not a complete POSIX filesystem; unsupported operations fail with their
-  usual errno. There is no crash recovery or generation management.
+  usual errno. There is no crash recovery, journaling, or generation management.
+  Namespace/inode metadata lives in the mounted kernel `Ctx`; only explicit
+  checkpoint export/restore preserves it. Data durability depends on the host
+  filesystem holding the backing file.
+- Disk space is not reclaimed per file. `unlink`/overwrite do not free backing
+  blocks, and the data offset is a monotonic bump. Kernel chunks and memory are
+  reclaimed in bulk when the workspace is cleared/destroyed; the backing file and
+  checkpoints are left untouched by the Action post step and must be removed by
+  the caller on a long-lived runner. Long-lived Agent workspaces must be reset by
+  destroy/recreate (no GC/CAS/Lazy Restore/own cache). See README constraints.
 - Checkpoint creation uses tar ingest (`build=`); the experimental directory-ingest
   option has been removed.
 - Lazy Restore is a separate experiment and is not part of this action.
@@ -190,18 +204,25 @@ legacy `.ko` / `.sha256` / `.attestation.jsonl` assets for older action refs.
 Any kernel without a matching bundled/release module uses the source-build
 path when headers and `rustc` are available, and falls back otherwise.
 
-Third-party verification (`yoshi-taka/tmpdskfs-action-test`, run `50859868936`,
+Rename verification (2026-12-22, commit `7a1f84d`):
+`module-release` run `50925424536` rebuilt and attested the signed modules and
+published `tmpdskfs-<kernel>-<arch>-r1.bundle` plus legacy `.ko` assets for
+x86_64 `7.0.0-1018-aws` / `7.0.0-1020-azure` and arm64 `7.0.0-1020-azure`.
+The repository self-test (`tmpdskfs-action.yml`, run `50926010515`, 10/10 success)
+verifies the bundled and explicit prebuilt paths, single release bundle fallback,
+fallback data preservation, post cleanup, one module load per job, and actual
+`findmnt` fstype `tmpdskfs`.
+Third-party verification (`yoshi-taka/tmpdskfs-action-test`, run `50926015192`,
 15/15 jobs success) blocks GitHub release hosts after action acquisition and
-still mounts the prebuilt module from the action bundle without `rustc`,
-kernel headers, or the `gh` CLI on both architectures:
-`mounted=true fallback=false module-source=prebuilt module-origin=bundled`,
-no `download_ms`, actual `findmnt` fstype `tmpdskfs`. The repository self-test
-(`tmpdskfs-action.yml`, run `50859863852`, 10/10 success) includes the same
-blocked-network bundled checks for x86_64 and arm64, verifies one module load
-in the job and no reload after later workspace operations, and exercises the
-single release `.bundle` fallback path (one bundle request, download 349.5 ms /
-total 416.4 ms). `module-release` run `50859486212` published the x86_64
-azure/aws and arm64 azure `.bundle` assets alongside legacy assets.
+mounts from the bundled module without `rustc`, kernel headers, or `gh` CLI on
+both architectures: `mounted=true fallback=false module-source=prebuilt
+module-origin=bundled`, no `download_ms`, actual fstype `tmpdskfs`; fallback and
+unsupported-kernel jobs also succeed.
+Final regression: `vfs-probe` run `50926000484` (x86_64 / arm64 success),
+`rust-engine` run `50926005425` (see results/final-eval/tmpdskfs-rename.md).
+
+Earlier pre-rename checks (`50859868936`, `50859863852`, `50859486212`) remain
+in `results/` as historical data.
 
 ## Benchmarks
 
