@@ -11,6 +11,7 @@ rustfs_direct_fault,229,67,23
 rustfs_read_folio,106,19,2
 rustfs_writepages,124,37,16
 rustfs_ns_lookup,53,4,2
+rustfs_ns_lookup_iget,181,39,14
 rustfs_ns_iget,160,37,12
 rustfs_ns_create,165,25,12
 rustfs_ns_create_file,153,35,23

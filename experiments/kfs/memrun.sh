@@ -79,11 +79,8 @@ if ! mkdir -p "$CG" 2>/dev/null || ! echo "$LIMIT" > "$CG/memory.max" 2>/dev/nul
 fi
 echo 0 > "$CG/memory.peak" 2>/dev/null || true
 echo 0 > "$CG/memory.swap.max" 2>/dev/null || true
-if ! echo $$ > "$CG/cgroup.procs" 2>/dev/null; then
-	echo "$LABEL,cgroup-move-failed" > "$OUT/$LABEL.time"
-	cleanup_cg
-	exit 2
-fi
+# Keep this harness shell and the sampler outside the target cgroup so an
+# OOM kill only terminates the workload and the harness still records it.
 
 snapshot() {
 	for r in memory io cpu; do
@@ -112,7 +109,12 @@ CG_BEFORE=$(cat "$CG/memory.current" 2>/dev/null || echo 0)
 ) &
 SAMPLER=$!
 
-/usr/bin/time -f "$LABEL,%e,%U,%S,%M" -o "$OUT/$LABEL.time" "$@" &
+(
+	# The child writes its own pid before exec so the workload and all its
+	# children are inside the cgroup from the start; the harness stays out.
+	echo $$ > "$CG/cgroup.procs" || exit 2
+	exec /usr/bin/time -f "$LABEL,%e,%U,%S,%M" -o "$OUT/$LABEL.time" "$@"
+) &
 CHILD=$!
 START=$(date +%s)
 RC=0
@@ -125,7 +127,7 @@ while kill -0 "$CHILD" 2>/dev/null; do
 			echo 1 > "$CG/cgroup.kill" 2>/dev/null || true
 		else
 			for pid in $(cat "$CG/cgroup.procs" 2>/dev/null); do
-				[ "$pid" = "$" ] || kill -9 "$pid" 2>/dev/null || true
+				[ "$pid" = "$$" ] || kill -9 "$pid" 2>/dev/null || true
 			done
 		fi
 		# Never wait unboundedly for a task stuck in D state: record the

@@ -27,7 +27,7 @@ rounds and were not rerun.
   with `insmod: File exists`; the harness was then changed to per-cell
   mountpoints/images, no unbounded wait on timeout, bounded stack dump, and
   module-stuck skipping.
-- validation: vfs-probe `50709737480` success (default direct mmap neighbor
+- validation: vfs-probe `50709737480` and final `50712066525` success (default direct mmap neighbor
   isolation, truncate/unlink mapping lifetime, concurrent write+mmap read,
   writable mmap visibility, COW clone isolation/base sha256 unchanged,
   allocation failure); normal/Miri/Z3/TLA+/fuzz tests continued green in the
@@ -83,7 +83,8 @@ rounds and were not rerun.
   locks 1; unlink locks 2/frees 2. `counters.csv` is the 1 MiB workloads code
   path (create 13 locks/extents 2/backing 1/copy 1 MiB; read/write locks 1).
 - `insn-audit.txt`: static `.ko` instruction/memory/stack operand audit from
-  vfs-probe `50709737480`.
+  vfs-probe `50712066525` (final `374ff7f`; includes `rustfs_ns_lookup_iget`
+  181 instructions / 39 memory / 14 stack).
 
 Regenerate summaries from a downloaded artifact root:
 

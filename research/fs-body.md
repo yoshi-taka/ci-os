@@ -2204,7 +2204,8 @@ user/page の間のコピー。値は counters run `50710321570`（2 rep）。
 | unlink | namespace 削除 + data release を 1 lock が理想 | **2 / 0 / 0 / 0**、chunk free 2 | VFS の unlink と inode eviction（release_inode）が別 lifecycle のため +1 lock。open 中 inode があるため fuse は不可。free 2 は data/namespace chunk の実際の解放 |
 
 静的コード寸法（`insn-audit.txt`、`.ko` の objdump、instructions / memory
-operand / stack operand）は lookup 104/23/12、create 122/45/18、read_iter
+operand / stack operand）は lookup 104/23/12、`ns_lookup_iget` 181/39/14、
+create 122/45/18、read_iter
 65/16/5、write_iter 113/35/17、rename 83/16/4、unlink 35/7/0、
 read_segments 125/26/16、write_prepare 281/88/65、write_commit
 1022/268/133、release_inode 86/8/0。write_commit は extent insert と
@@ -2221,7 +2222,8 @@ hole / clone shared writable は従来 folio 経路へ fallback する。read-on
 fault-around は uptodate な隣接 backing page のみを map し、cold page の
 追加 backing I/O を発生させない。
 
-vfs-probe `50709737480`（commit `daf4ba0`）は default direct mmap で
+vfs-probe `50709737480`（commit `daf4ba0`）および `50712066525`（最終
+`374ff7f`）は default direct mmap で
 隣接ファイルの隔離、truncate 中の mapping、unlink 後の mapping 寿命、
 並行 write + mmap read、writable mmap と engine write/fsync の可視性、
 COW clone の分離と base sha256 不変、COW allocation failure をすべて成功。
