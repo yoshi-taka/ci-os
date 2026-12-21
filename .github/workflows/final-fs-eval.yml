@@ -21,7 +21,6 @@ permissions:
 
 jobs:
   fs:
-    if: contains(inputs.arches || 'x86_64 arm64', matrix.arch)
     name: final-fs-${{ matrix.arch }}-${{ matrix.suite }}
     strategy:
       fail-fast: false
