@@ -268,6 +268,32 @@ run_mode() {
 		assert os.pread(fd, 100, 150000) == b"\0" * 100
 		os.close(fd)
 	PY
+	# Many out-of-order sparse writes grow one file's sorted extent array past
+	# several 4 KiB arena chunks; overwriting a span removes extents and shifts
+	# later ones left across chunks.
+	stamp "== $label: many extents =="
+	python3 - "$MNT/many" <<-'PY' || fail "$label many extents"
+		import os, sys
+		path = sys.argv[1]
+		n = 800
+		fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_TRUNC, 0o644)
+		for k in range(n):
+		    i = (k * 271) % n
+		    assert os.pwrite(fd, bytes([i & 0xff]) * 8, i * 8192) == 8
+		for i in range(n):
+		    assert os.pread(fd, 8, i * 8192) == bytes([i & 0xff]) * 8, i
+		    assert os.pread(fd, 16, i * 8192 + 8) == b"\0" * 16, i
+		span = b"".join(bytes([(i * 5 + 1) & 0xff]) * 8192 for i in range(200))
+		assert os.pwrite(fd, span, 0) == len(span)
+		assert os.pread(fd, len(span), 0) == span
+		for i in range(n):
+		    if i < 200:
+		        want = bytes([(i * 5 + 1) & 0xff]) * 8
+		    else:
+		        want = bytes([i & 0xff]) * 8
+		    assert os.pread(fd, 8, i * 8192) == want, i
+		os.close(fd)
+	PY
 	# sendfile/splice: pnpm copies package files with sendfile when
 	# copy_file_range is unavailable across filesystems.
 	stamp "== $label: sendfile =="

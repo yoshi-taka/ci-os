@@ -189,6 +189,111 @@ impl SharedExtents {
             *s = e;
         }
     }
+
+    /// Move `count` extents at `start` one slot right. Caller reserves spare
+    /// capacity. Bulk chunk copies replace per-element shifts: random writes
+    /// insert into a long sorted extent array, so element-by-element loops
+    /// made each write quadratic and dominated cargo sys time on arm64.
+    fn shift_right(&mut self, start: usize, count: usize) {
+        if count == 0 {
+            return;
+        }
+        let slots = chunked::CHUNK_BYTES / core::mem::size_of::<extent::Extent>();
+        let end = start + count;
+        let first = (start + 1) / slots;
+        let mut c = end / slots;
+        loop {
+            let cs = c * slots;
+            let lo = core::cmp::max(cs, start + 1);
+            let hi = core::cmp::min(cs + slots, end + 1);
+            if lo < hi {
+                let carry = if lo == cs {
+                    if c > 0 {
+                        self.get((cs - 1) as u32)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                let Some(chunk) = self.mem.chunk_mut(c) else {
+                    return;
+                };
+                let ptr = chunk.as_mut_ptr().cast::<extent::Extent>();
+                if lo == cs {
+                    let n = hi - lo - 1;
+                    if n > 0 {
+                        // Safety: both ranges are inside this chunk and
+                        // overlap; ptr::copy shifts them safely.
+                        unsafe { core::ptr::copy(ptr, ptr.add(1), n) };
+                    }
+                    if let Some(e) = carry {
+                        // Safety: slot 0 is inside this chunk.
+                        unsafe { ptr.write(e) };
+                    }
+                } else {
+                    let n = hi - lo;
+                    let src = lo - 1 - cs;
+                    let dst = lo - cs;
+                    // Safety: source and destination stay inside this chunk.
+                    unsafe { core::ptr::copy(ptr.add(src), ptr.add(dst), n) };
+                }
+            }
+            if c == first {
+                break;
+            }
+            c -= 1;
+        }
+    }
+
+    /// Move `count` extents after `dst` one slot left into `dst`.
+    fn shift_left(&mut self, dst: usize, count: usize) {
+        if count == 0 {
+            return;
+        }
+        let slots = chunked::CHUNK_BYTES / core::mem::size_of::<extent::Extent>();
+        let end = dst + count;
+        let first = dst / slots;
+        let last = (end - 1) / slots;
+        let mut c = first;
+        loop {
+            let cs = c * slots;
+            let lo = core::cmp::max(cs, dst);
+            let hi = core::cmp::min(cs + slots, end);
+            if lo < hi {
+                let boundary = hi == cs + slots;
+                let carry = if boundary { self.get(hi as u32) } else { None };
+                let Some(chunk) = self.mem.chunk_mut(c) else {
+                    return;
+                };
+                let ptr = chunk.as_mut_ptr().cast::<extent::Extent>();
+                if boundary {
+                    let n = hi - lo - 1;
+                    if n > 0 {
+                        let src = lo + 1 - cs;
+                        let dst = lo - cs;
+                        // Safety: both ranges stay inside this chunk and
+                        // overlap; ptr::copy shifts them safely.
+                        unsafe { core::ptr::copy(ptr.add(src), ptr.add(dst), n) };
+                    }
+                    if let Some(e) = carry {
+                        // Safety: the last slot is inside this chunk.
+                        unsafe { ptr.add(slots - 1).write(e) };
+                    }
+                } else {
+                    let n = hi - lo;
+                    let src = lo + 1 - cs;
+                    let dst = lo - cs;
+                    // Safety: source and destination stay inside this chunk.
+                    unsafe { core::ptr::copy(ptr.add(src), ptr.add(dst), n) };
+                }
+            }
+            if c == last {
+                break;
+            }
+            c += 1;
+        }
+    }
 }
 
 /// Per-file extent storage: inline array first, shared arena range after.
@@ -298,28 +403,39 @@ impl extent::ExtentStore for FileExtents {
     }
 
     fn insert(&mut self, i: usize, e: extent::Extent, ctx: &u32) {
-        let mut a = arena_of(*ctx);
-        let mut j = self.len as usize;
-        while j > i {
-            if let Some(x) = self.get_in(a.as_deref(), j - 1) {
-                self.set_in(a.as_deref_mut(), j, x);
-            }
-            j -= 1;
+        let n = self.len as usize;
+        if i > n || n >= self.capacity() {
+            return;
         }
-        self.set_in(a.as_deref_mut(), i, e);
+        if self.cap == 0 {
+            let mut j = n;
+            while j > i {
+                self.inline[j] = self.inline[j - 1];
+                j -= 1;
+            }
+            self.inline[i] = e;
+            self.len += 1;
+            return;
+        }
+        let Some(a) = arena_of(*ctx) else { return };
+        let base = self.off as usize;
+        a.shift_right(base + i, n - i);
+        a.set((base + i) as u32, e);
         self.len += 1;
     }
 
     fn remove(&mut self, i: usize, ctx: &u32) {
-        let mut a = arena_of(*ctx);
-        let mut j = i;
-        while j + 1 < self.len as usize {
-            if let Some(x) = self.get_in(a.as_deref(), j + 1) {
-                self.set_in(a.as_deref_mut(), j, x);
-            }
-            j += 1;
+        let n = self.len as usize;
+        if i >= n {
+            return;
         }
-        self.len = self.len.saturating_sub(1);
+        if self.cap != 0 {
+            if let Some(a) = arena_of(*ctx) {
+                let base = self.off as usize;
+                a.shift_left(base + i, n - i - 1);
+            }
+        }
+        self.len = (n - 1) as u32;
     }
 
     fn truncate(&mut self, n: usize, _ctx: &u32) {
