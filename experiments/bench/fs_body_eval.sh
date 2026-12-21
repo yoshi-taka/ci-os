@@ -15,6 +15,7 @@ KO_OLD=${RUSTFS_KO_OLD:-}
 export KO_OLD
 BENCH=${BENCH:-$HERE/fs_body_bench}
 PAR=${PAR:-$HERE/fs_body_par}
+PWRITE=${PWRITE:-$HERE/fs_body_pwrite}
 MMAP=${MMAP:-$HERE/fs_body_mmap}
 MEMRUN=${MEMRUN:-$ROOT/experiments/kfs/memrun.sh}
 IMG_MB=${IMG_MB:-8192}
@@ -965,6 +966,177 @@ suite_par() {
 			cleanup_fs
 		done
 	done
+
+	# Host backing-inode serialization probe (ext4 on the runner workspace):
+	# same_inode is the single backing-file model; diff_inode is independent
+	# backing inodes. This isolates the host inode lock from the Core lock.
+	if [ -x "$PWRITE" ]; then
+		printf 'rep,mode,threads,ops,size,mean_ns,mb_per_s,errors\n' > "$OUT/par/host-inode.csv"
+		local htmp="$WORK/host-par.$$.csv" hrow
+		for rep in $(seq 1 "$reps"); do
+			rm -rf "$WORK/host-par"
+			for mode in same_inode diff_inode; do
+				for T in $threads_list; do
+					log "host par r$rep t$T $mode"
+					if timeout 120 "$PWRITE" -d "$WORK/host-par" --mode "$mode" \
+						-t "$T" -n "$iters" -s "$size" > "$htmp" 2>> "$OUT/errors.log"; then
+						hrow=$(tail -1 "$htmp" 2>/dev/null)
+						[ -n "$hrow" ] && printf '%s,%s\n' "$rep" "$hrow" >> "$OUT/par/host-inode.csv"
+					else
+						echo "host par failed $mode t$T r$rep" >> "$OUT/errors.log"
+					fi
+				done
+			done
+			rm -rf "$WORK/host-par"
+		done
+		rm -f "$htmp"
+	fi
+}
+
+# ---------------------------------------------------------------- lifecycle
+suite_lifecycle() {
+	mkdir -p "$OUT/lifecycle"
+	local reps=${LIFE_REPS:-3}
+	local n=${LIFE_FILES:-2000}
+	local dirs=${LIFE_DIRS:-32}
+	local src="$WORK/life-src"
+	local mnt="$MNT"
+	rm -rf "$src" "$mnt"
+	mkdir -p "$src" "$mnt"
+	local per=$(( (n + dirs - 1) / dirs )) d f
+	for d in $(seq 1 "$dirs"); do
+		mkdir -p "$src/d$d"
+		for f in $(seq 1 "$per"); do
+			[ $(( (d - 1) * per + f )) -gt "$n" ] && break
+			printf 'life %d/%d\n' "$d" "$f" > "$src/d$d/f$f"
+		done
+	done
+	dd if=/dev/urandom of="$src/blob.bin" bs=1K count=1024 status=none
+	printf 'fs,rep,image_ms,mount_ms,populate_ms,export_ms,destroy_ms,total_ms\n' > "$OUT/lifecycle/results.csv"
+	local img="$WORK/life-$$.img"
+	# One module load is per-job setup, like the real CI runner; unload at end.
+	if [[ " $FS_LIST " == *" rustfs "* ]]; then
+		cleanup_fs
+		mkdir -p "$MNT"
+		local mt0 mt1
+		mt0=$(now_ns)
+		insmod "$KO" rustfs_mem_blocks=0 2>/dev/null || insmod "$KO" || true
+		mt1=$(now_ns)
+		printf 'module_load_ms=%d\n' "$(to_ms "$mt0" "$mt1")" > "$OUT/lifecycle/module.txt"
+	fi
+	local rep fs fs_order t0 t1 t2 t3 t4 t5
+	for rep in $(seq 1 "$reps"); do
+		fs_order=$(shuffle_words $((SEED + 600 + rep)) $FS_LIST)
+		for fs in $fs_order; do
+			[ "$fs" = rustfs_old ] && continue
+			log "lifecycle $fs r$rep"
+			if mountpoint -q "$mnt" 2>/dev/null; then umount "$mnt" 2>/dev/null || true; fi
+			rm -rf "$mnt"/* "$mnt"/.[!.]* 2>/dev/null || true
+			rm -f "$img" "$img".priv.*
+			t0=$(now_ns)
+			case "$fs" in
+			ext4)
+				truncate -s "${IMG_MB}M" "$img" || { echo "lifecycle image failed ext4" >> "$OUT/errors.log"; continue; }
+				mkfs.ext4 -q -F "$img" || { echo "lifecycle mkfs failed" >> "$OUT/errors.log"; continue; }
+				;;
+			rustfs)
+				truncate -s "${IMG_MB}M" "$img" || { echo "lifecycle image failed rustfs" >> "$OUT/errors.log"; continue; }
+				;;
+			tmpfs) : ;;
+			esac
+			t1=$(now_ns)
+			case "$fs" in
+			ext4) mount -o loop "$img" "$mnt" || { echo "lifecycle mount failed ext4" >> "$OUT/errors.log"; continue; } ;;
+			tmpfs) mount -t tmpfs -o size="$TMPFS_SIZE" tmpfs "$mnt" || { echo "lifecycle mount failed tmpfs" >> "$OUT/errors.log"; continue; } ;;
+			rustfs) mount -t rustfs "$img" "$mnt" || { echo "lifecycle mount failed rustfs" >> "$OUT/errors.log"; continue; } ;;
+			esac
+			t2=$(now_ns)
+			cp -a "$src/." "$mnt/" || { echo "lifecycle populate failed $fs" >> "$OUT/errors.log"; }
+			t3=$(now_ns)
+			tar -C "$mnt" -cf /dev/null . || { echo "lifecycle export failed $fs" >> "$OUT/errors.log"; }
+			t4=$(now_ns)
+			sync
+			umount "$mnt" 2>/dev/null || true
+			rm -f "$img" "$img".priv.*
+			t5=$(now_ns)
+			printf '%s,%s,%s,%s,%s,%s,%s,%s\n' 				"$fs" "$rep" "$(to_ms "$t0" "$t1")" "$(to_ms "$t1" "$t2")" 				"$(to_ms "$t2" "$t3")" "$(to_ms "$t3" "$t4")" 				"$(to_ms "$t4" "$t5")" "$(to_ms "$t0" "$t5")" >> "$OUT/lifecycle/results.csv"
+		done
+	done
+	rm -rf "$src" "$mnt" "$img" "$img".priv.*
+}
+
+# ---------------------------------------------------------------- longrun
+suite_longrun() {
+	mkdir -p "$OUT/longrun"
+	local reps=${LONGRUN_REPS:-1}
+	local cycles=${LONGRUN_CYCLES:-5}
+	local files=${LONGRUN_FILES:-5000}
+	local size=${LONGRUN_SIZE:-4096}
+	local dirs=${LONGRUN_DIRS:-32}
+	local npm_cycles=${LONGRUN_NPM_CYCLES:-3}
+	printf 'fs,rep,cycle,files,size,create_ms,unlink_ms,img_after_create,img_after_unlink,used_after_create,used_after_unlink\n' > "$OUT/longrun/churn.csv"
+	printf 'fs,rep,cycle,img_after_cycle,img_delta,used_after_cycle,ws_bytes,npm_ms,rc\n' > "$OUT/longrun/npm-cycles.csv"
+	local rep fs fs_order cy t0 t1 t2 img1 img2 u1 u2
+	for rep in $(seq 1 "$reps"); do
+		fs_order=$(shuffle_words $((SEED + 700 + rep)) $FS_LIST)
+		for fs in $fs_order; do
+			[ "$fs" = rustfs_old ] && continue
+			log "longrun churn $fs r$rep"
+			if ! mount_fs "$fs" "longrun-churn-$fs-r$rep"; then
+				echo "mount failed longrun $fs r$rep" >> "$OUT/errors.log"
+				continue
+			fi
+			for cy in $(seq 1 "$cycles"); do
+				t0=$(now_ns)
+				timeout 600 "$BENCH" -d "$MNT/churn" -n "$files" -t 1 -s "$size" --dirs "$dirs" --ops create >/dev/null 2>&1 || echo "longrun create failed $fs c$cy" >> "$OUT/errors.log"
+				t1=$(now_ns)
+				img1=$(image_alloc_bytes); u1=$(fs_used_bytes)
+				timeout 600 "$BENCH" -d "$MNT/churn" -n "$files" -t 1 -s "$size" --dirs "$dirs" --ops unlink >/dev/null 2>&1 || echo "longrun unlink failed $fs c$cy" >> "$OUT/errors.log"
+				sync
+				t2=$(now_ns)
+				img2=$(image_alloc_bytes); u2=$(fs_used_bytes)
+				printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' "$fs" "$rep" "$cy" "$files" "$size" 					"$(to_ms "$t0" "$t1")" "$(to_ms "$t1" "$t2")" "$img1" "$img2" "$u1" "$u2" >> "$OUT/longrun/churn.csv"
+			done
+			cleanup_fs
+		done
+	done
+
+	# Repeated npm ci in one persistent workspace: a real long-lived agent
+	# workspace pattern (dependency tree removed and recreated every cycle).
+	if [ "${LONGRUN_NPM:-0}" = 1 ]; then
+		mkdir -p "$OUT/workloads"
+		WORKLOADS=npm prepare_workloads || { echo "longrun npm prep failed" >> "$OUT/errors.log"; }
+		export NPM_CACHE TMPL
+		local nfs_order nfs="$FS_LIST"
+		for rep in $(seq 1 "$reps"); do
+			nfs_order=$(shuffle_words $((SEED + 710 + rep)) $nfs)
+			for fs in $nfs_order; do
+				[ "$fs" = rustfs_old ] && continue
+				log "longrun npm $fs r$rep"
+				if ! mount_fs "$fs" "longrun-npm-$fs-r$rep"; then
+					echo "mount failed longrun npm $fs r$rep" >> "$OUT/errors.log"
+					continue
+				fi
+				mkdir -p "$MNT/ws"
+				cp "$TMPL/package.json" "$TMPL/package-lock.json" "$MNT/ws/" || true
+				local prev=0 img ws used rc npm_ms
+				for cy in $(seq 1 "$npm_cycles"); do
+					t0=$(now_ns)
+					( cd "$MNT/ws" && CI=false timeout 300 npm ci --offline --ignore-scripts --no-audit --no-fund --cache "$NPM_CACHE" >/dev/null 2>&1 )
+					rc=$?
+					t1=$(now_ns)
+					npm_ms=$(to_ms "$t0" "$t1")
+					sync
+					img=$(image_alloc_bytes); used=$(fs_used_bytes)
+					ws=$(du -sb "$MNT/ws" 2>/dev/null | awk '{print $1}')
+					printf '%s,%s,%s,%s,%s,%s,%s,%s,%s\n' "$fs" "$rep" "$cy" "$img" "$((img - prev))" "$used" "${ws:-0}" "$npm_ms" "$rc" >> "$OUT/longrun/npm-cycles.csv"
+					prev=$img
+					rm -rf "$MNT/ws/node_modules"
+				done
+				cleanup_fs
+			done
+		done
+	fi
 }
 
 # ---------------------------------------------------------------- mmap
@@ -1394,6 +1566,8 @@ pnpmprobe) suite_pnpmprobe ;;
 par) suite_par ;;
 mmap) suite_mmap ;;
 backend) suite_backend ;;
+lifecycle) suite_lifecycle ;;
+longrun) suite_longrun ;;
 pnpm-ab) suite_pnpm_ab ;;
 *) echo "unknown suite: $SUITE" >&2; exit 2 ;;
 esac

@@ -78,6 +78,10 @@ extern s64 rustfs_ns_create(u32 ctx, u64 parent, const u8 *name, size_t len,
 extern s64 rustfs_ns_symlink(u32 ctx, u64 parent, const u8 *name, size_t len);
 extern s64 rustfs_ns_create_file(u32 ctx, u64 parent, const u8 *name,
 				 size_t len, u32 mode, u64 *out_aux);
+extern s64 rustfs_ns_lookup_or_create_file(u32 ctx, u64 parent, const u8 *name,
+					  size_t len, u32 mode, bool create,
+					  u8 *created, u32 *kind, u32 *nlink,
+					  u64 *size, u32 *fmode, u64 *aux);
 extern s64 rustfs_ns_unlink(u32 ctx, u64 parent, const u8 *name, size_t len,
 			   bool dir);
 extern s64 rustfs_ns_rename(u32 ctx, u64 op, const u8 *on, size_t ol, u64 np,
@@ -1176,7 +1180,10 @@ static ssize_t rustfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 				(pos - 1) >> PAGE_SHIFT);
 		}
 	}
-	if (done)
+	/* Direct mappings share the backing page and need no unmap; only a
+	 * populated RustFS folio cache (fallback mappings) can hold stale
+	 * pages, and that path also owns the range invalidation above. */
+	if (done && !mapping_empty(inode->i_mapping))
 		unmap_mapping_range(inode->i_mapping, start, pos - start, 1);
 	iocb->ki_pos = pos;
 	return done ? done : ret;
@@ -1691,6 +1698,91 @@ static struct dentry *rustfs_lookup(struct inode *dir, struct dentry *dentry,
 }
 
 static struct inode *rustfs_new_file_inode(struct super_block *sb, u64 ino,
+					   umode_t mode, u64 aux);
+
+/*
+ * Atomic open fuses VFS lookup and create for a negative dentry: one Core
+ * lock covers lookup, stat/aux/open (or create + handle allocation + meta).
+ * Existing names return to the normal VFS open path via finish_no_open so
+ * VFS policy (O_EXCL, O_TRUNC, permissions) stays in the adapter.
+ */
+static int rustfs_atomic_open(struct inode *dir, struct dentry *dentry,
+			      struct file *file, unsigned int open_flag,
+			      umode_t create_mode)
+{
+	struct inode *inode = NULL;
+	u32 ctx = rustfs_ctx(dir->i_sb);
+	u32 kind = RUSTFS_KIND_REG, nlink = 1, mode = 0;
+	u64 size = 0, aux = 0;
+	u8 created = 0;
+	struct dentry *res;
+	s64 ino;
+	bool want_create = open_flag & O_CREAT;
+
+	if (dentry->d_name.len > 255)
+		return -ENAMETOOLONG;
+	ino = rustfs_ns_lookup_or_create_file(ctx, dir->i_ino,
+					      (const u8 *)dentry->d_name.name,
+					      dentry->d_name.len,
+					      (u32)create_mode, want_create,
+					      &created, &kind, &nlink, &size,
+					      &mode, &aux);
+	if (ino < 0)
+		return (int)ino;
+	if (!ino)
+		return -ENOENT;
+	if (created) {
+		if (!want_create) {
+			rustfs_drop_file(ctx, (u32)aux - 1, 0);
+			rustfs_ns_close(ctx, (u64)ino);
+			rustfs_ns_unlink(ctx, dir->i_ino,
+					 (const u8 *)dentry->d_name.name,
+					 dentry->d_name.len, false);
+			return -EIO;
+		}
+		inode = rustfs_new_file_inode(dir->i_sb, (u64)ino,
+					      create_mode, aux);
+		if (IS_ERR(inode)) {
+			u32 h = (u32)aux - 1;
+			s64 err = PTR_ERR(inode);
+
+			rustfs_drop_file(ctx, h, 0);
+			rustfs_ns_close(ctx, (u64)ino);
+			rustfs_ns_unlink(ctx, dir->i_ino,
+					 (const u8 *)dentry->d_name.name,
+					 dentry->d_name.len, false);
+			return (int)err;
+		}
+		file->f_mode |= FMODE_CREATED;
+		d_instantiate(dentry, inode);
+		return finish_no_open(file, NULL);
+	}
+	/* Existing name: enforce O_EXCL in the adapter, not Core. */
+	if (want_create && (open_flag & O_EXCL)) {
+		rustfs_ns_close(ctx, (u64)ino);
+		return -EEXIST;
+	}
+	inode = iget_locked(dir->i_sb, (u64)ino);
+	if (!inode) {
+		rustfs_ns_close(ctx, (u64)ino);
+		return -ENOMEM;
+	}
+	if (!(inode_state_read_once(inode) & I_NEW)) {
+		/* Another lookup instantiated this inode first. */
+		rustfs_ns_close(ctx, (u64)ino);
+	} else {
+		inode = rustfs_iget_fill(dir->i_sb, inode, (u64)ino, ctx,
+					 kind, nlink, size, mode, aux);
+	}
+	if (IS_ERR(inode))
+		return PTR_ERR(inode);
+	res = d_splice_alias(inode, dentry);
+	if (IS_ERR(res))
+		return PTR_ERR(res);
+	return finish_no_open(file, res);
+}
+
+static struct inode *rustfs_new_file_inode(struct super_block *sb, u64 ino,
 					   umode_t mode, u64 aux)
 {
 	struct inode *inode = iget_locked(sb, ino);
@@ -2016,6 +2108,7 @@ static int rustfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
 static const struct inode_operations rustfs_dir_inode_operations = {
 	.lookup = rustfs_lookup,
 	.create = rustfs_create,
+	.atomic_open = rustfs_atomic_open,
 	.mkdir = rustfs_mkdir,
 	.link = rustfs_link,
 	.symlink = rustfs_symlink,

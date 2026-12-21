@@ -612,6 +612,89 @@ pub extern "C" fn rustfs_ns_lookup_iget(
 
 /// Fetch inode metadata and mark the namespace node open in one lock. The VFS
 /// calls this only when it creates a new inode object for a namespace node.
+/// Look up a regular file and open it, or create it when absent, under one
+/// per-mount lock. Sets *created to 1 when a new file and data handle were
+/// created. Returns 0 when absent and create is false, negative errno on
+/// error, or the inode number.
+#[no_mangle]
+pub extern "C" fn rustfs_ns_lookup_or_create_file(
+    ctx: u32,
+    parent: u64,
+    name: *const u8,
+    len: usize,
+    mode: u32,
+    create: bool,
+    created: *mut u8,
+    kind: *mut u32,
+    nlink: *mut u32,
+    size: *mut u64,
+    fmode: *mut u32,
+    aux: *mut u64,
+) -> i64 {
+    let _g = Guard::new(ctx);
+    if created.is_null() {
+        return -22;
+    }
+    let Some(ns) = ns_of(ctx) else { return -5 };
+    let name = unsafe { name_at(name, len) };
+    let mut made = 0u8;
+    let (ino, k, nl, sz, md, ax) = match ns.lookup(parent, name) {
+        Ok(Some(ino)) => {
+            let Some(st) = ns.stat(ino) else { return -2 };
+            let auxv = match ns.aux(ino) {
+                Ok(v) => v,
+                Err(e) => return errno(e),
+            };
+            if let Err(e) = ns.open(ino) {
+                return errno(e);
+            }
+            (ino, kind_code(st.kind), st.nlink, st.size, st.mode as u32, auxv)
+        }
+        Ok(None) => {
+            if !create {
+                return 0;
+            }
+            let ino = match ns.create(parent, name, namespace::Kind::File) {
+                Ok(ino) => ino,
+                Err(e) => return errno(e),
+            };
+            let Some(h) = alloc_file_data(ctx) else {
+                let _ = ns.unlink(parent, name);
+                return -12;
+            };
+            if ns.set_created_meta(ino, (mode & 0o7777) as u16, h as u64 + 1, true).is_err() {
+                if let Some(ff) = file_free_of(ctx) {
+                    let _ = ff.push(h);
+                }
+                let _ = ns.unlink(parent, name);
+                return -5;
+            }
+            made = 1;
+            (ino, kind_code(namespace::Kind::File), 1u32, 0u64, mode & 0o7777, h as u64 + 1)
+        }
+        Err(e) => return errno(e),
+    };
+    unsafe {
+        *created = made;
+        if let Some(v) = kind.as_mut() {
+            *v = k;
+        }
+        if let Some(v) = nlink.as_mut() {
+            *v = nl;
+        }
+        if let Some(v) = size.as_mut() {
+            *v = sz;
+        }
+        if let Some(v) = fmode.as_mut() {
+            *v = md;
+        }
+        if let Some(v) = aux.as_mut() {
+            *v = ax;
+        }
+    }
+    ino as i64
+}
+
 #[no_mangle]
 pub extern "C" fn rustfs_ns_iget(
     ctx: u32,

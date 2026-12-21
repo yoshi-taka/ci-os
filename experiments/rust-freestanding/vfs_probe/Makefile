@@ -1,8 +1,11 @@
 # Minimal VFS filesystem: C shim + freestanding no_std Rust data path.
 KDIR ?= /lib/modules/$(shell uname -r)/build
 RUSTC ?= rustc
+# Kbuild may leave ARCH unset on a native arm64 runner; detect it for the
+# Rust target so a plain `make -C ...` works on both runner architectures.
+ARM64_ARCH := $(if $(filter arm64 aarch64,$(if $(ARCH),$(ARCH),$(shell uname -m))),1,)
 
-ifeq ($(ARCH),arm64)
+ifeq ($(ARM64_ARCH),1)
 RUST_TARGET ?= aarch64-unknown-none
 # The kernel's C code is built with -mgeneral-regs-only. Using NEON in
 # kernel mode without kernel_neon_begin() would clobber user FP state.

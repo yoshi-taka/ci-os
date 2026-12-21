@@ -50,7 +50,7 @@ on:
         default: "1000 10000 100000 1000000"
       suites:
         description: "space separated suites to run"
-        default: "micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend pnpm-ab"
+        default: "micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend lifecycle longrun pnpm-ab"
 
 permissions:
   contents: read
@@ -317,12 +317,97 @@ jobs:
           retention-days: 30
           if-no-files-found: warn
 
+  lifecycle:
+    if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend lifecycle longrun pnpm-ab', 'lifecycle')
+    name: fs-body-lifecycle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+      - name: build module and benchmarks
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential python3 time util-linux
+          sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
+          make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
+          cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
+      - name: run image/mount/populate/export/destroy lifecycle
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            "FS_LIST=${{ inputs.workload_fs || 'ext4 tmpfs rustfs' }}" \
+            SEED="${{ inputs.seed || '1' }}" LIFE_REPS="${{ inputs.reps || '3' }}" \
+            bash experiments/bench/fs_body_eval.sh lifecycle fs-body-lifecycle || true
+          sudo chown -R "$(id -u):$(id -g)" fs-body-lifecycle || true
+      - name: kernel log
+        if: always()
+        run: sudo sh -c 'mkdir -p fs-body-lifecycle && dmesg > fs-body-lifecycle/dmesg-runner.txt' || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fs-body-lifecycle
+          path: fs-body-lifecycle/
+          retention-days: 30
+          if-no-files-found: warn
+
+  longrun:
+    if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend lifecycle longrun pnpm-ab', 'longrun')
+    name: fs-body-longrun
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      WORK: /tmp/fs-body-work-longrun
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: build module and benchmark
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential python3 time util-linux nodejs npm
+          sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
+          make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
+          cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
+      - name: run repeated churn and real npm-ci cycles
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            "FS_LIST=${{ inputs.workload_fs || 'ext4 tmpfs rustfs' }}" \
+            SEED="${{ inputs.seed || '1' }}" LONGRUN_REPS="${{ inputs.reps || '2' }}" \
+            LONGRUN_NPM=1 bash experiments/bench/fs_body_eval.sh longrun fs-body-longrun || true
+          sudo chown -R "$(id -u):$(id -g)" fs-body-longrun || true
+      - name: kernel log
+        if: always()
+        run: sudo sh -c 'mkdir -p fs-body-longrun && dmesg > fs-body-longrun/dmesg-runner.txt' || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fs-body-longrun
+          path: fs-body-longrun/
+          retention-days: 30
+          if-no-files-found: warn
+
   workloads:
     if: >-
-      contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend pnpm-ab', 'workloads') ||
-      contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend pnpm-ab', 'pnpmprobe')
-    name: fs-body-workloads
-    runs-on: ubuntu-24.04
+      contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend lifecycle longrun pnpm-ab', 'workloads') ||
+      contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend lifecycle longrun pnpm-ab', 'pnpmprobe')
+    name: fs-body-workloads-${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+            rust_target: x86_64-unknown-none
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            rust_target: aarch64-unknown-none
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
     env:
       WORK: /tmp/fs-body-work-actions
@@ -333,7 +418,7 @@ jobs:
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-unknown-none
+          targets: ${{ matrix.rust_target }}
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -348,10 +433,12 @@ jobs:
           pnpm --version
           make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
           cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
-          OLD="$RUNNER_TEMP/rustfs-old"
-          git worktree add --detach "$OLD" "${{ inputs.old_ref || 'f24fded' }}"
-          make -j"$(nproc)" -C "$OLD/experiments/rust-freestanding/vfs_probe"
-          cp "$OLD/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" "$RUNNER_TEMP/rustfs_old.ko"
+          if [ "${{ matrix.arch }}" = x86_64 ]; then
+            OLD="$RUNNER_TEMP/rustfs-old"
+            git worktree add --detach "$OLD" "${{ inputs.old_ref || 'f24fded' }}"
+            make -j"$(nproc)" -C "$OLD/experiments/rust-freestanding/vfs_probe"
+            cp "$OLD/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" "$RUNNER_TEMP/rustfs_old.ko"
+          fi
 
       - name: run npm/pnpm/cargo workloads
         if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend pnpm-ab', 'workloads')
@@ -378,7 +465,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: fs-body-workloads
+          name: fs-body-workloads-${{ matrix.arch }}
           path: fs-body-workloads/
           retention-days: 30
           if-no-files-found: warn
@@ -406,6 +493,7 @@ jobs:
           cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
           cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_par experiments/bench/fs_body_par.c
           cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_mmap experiments/bench/fs_body_mmap.c
+          cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_pwrite experiments/bench/fs_body_pwrite.c
           OLD="$RUNNER_TEMP/rustfs-old"
           git worktree add --detach "$OLD" "${{ inputs.old_ref || 'f24fded' }}"
           make -j"$(nproc)" -C "$OLD/experiments/rust-freestanding/vfs_probe"
@@ -555,7 +643,7 @@ jobs:
           git worktree add --detach "$OLD" "${{ inputs.old_ref || 'f24fded' }}"
           make -j"$(nproc)" -C "$OLD/experiments/rust-freestanding/vfs_probe"
           cp "$OLD/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" "$RUNNER_TEMP/rustfs_old.ko"
-          for b in fs_body_bench fs_body_par fs_body_mmap; do
+          for b in fs_body_bench fs_body_par fs_body_mmap fs_body_pwrite; do
             cc -O2 -pthread -Wall -Wextra -o "experiments/bench/$b" "experiments/bench/$b.c"
           done
           RUSTFLAGS='--cfg kernel_build' cargo build --release \
@@ -628,6 +716,28 @@ jobs:
             "BACKEND_MMAP_READ_MEM=1" \
             SEED="${{ inputs.seed || '1' }}" BACKEND_REPS=1 \
             timeout 1800 bash experiments/bench/fs_body_eval.sh backend fs-body-final
+      - name: final par
+        continue-on-error: true
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            "RUSTFS_KO_OLD=$RUNNER_TEMP/rustfs_old.ko" \
+            "FS_LIST=rustfs_old rustfs ext4 tmpfs" \
+            SEED="${{ inputs.seed || '1' }}" PAR_REPS="${{ inputs.reps || '2' }}" \
+            timeout 1200 bash experiments/bench/fs_body_eval.sh par fs-body-final
+      - name: final lifecycle
+        continue-on-error: true
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            "FS_LIST=rustfs ext4 tmpfs" \
+            SEED="${{ inputs.seed || '1' }}" LIFE_REPS="${{ inputs.reps || '3' }}" \
+            timeout 900 bash experiments/bench/fs_body_eval.sh lifecycle fs-body-final
+      - name: final longrun
+        continue-on-error: true
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            "FS_LIST=rustfs ext4 tmpfs" \
+            SEED="${{ inputs.seed || '1' }}" LONGRUN_REPS="${{ inputs.reps || '1' }}" \
+            LONGRUN_NPM=1 timeout 1800 bash experiments/bench/fs_body_eval.sh longrun fs-body-final
       - name: final chown
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" fs-body-final || true

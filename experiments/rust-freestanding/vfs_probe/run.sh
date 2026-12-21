@@ -77,6 +77,29 @@ run_mode() {
 	mv "$MNT/sub/f" "$MNT/sub/g" || fail "$label rename"
 	[ "$(cat "$MNT/sub/g")" = nested ] || fail "$label read renamed"
 	ls "$MNT" > /dev/null || fail "$label readdir"
+	# atomic_open: create, O_EXCL EEXIST, existing O_CREAT without truncation,
+	# and O_CREAT|O_TRUNC must all keep their VFS-level semantics.
+	python3 - "$MNT/atomic" <<-'PY' || fail "$label atomic_open"
+		import os, sys
+		p = sys.argv[1]
+		fd = os.open(p, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o644)
+		os.write(fd, b"keep")
+		os.close(fd)
+		try:
+		    os.open(p, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o644)
+		    raise AssertionError("O_EXCL succeeded for existing file")
+		except FileExistsError:
+		    pass
+		assert open(p, "rb").read() == b"keep"
+		fd = os.open(p, os.O_CREAT | os.O_WRONLY, 0o644)
+		os.write(fd, b"xy")
+		os.close(fd)
+		assert open(p, "rb").read() == b"xyep"
+		fd = os.open(p, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o644)
+		os.write(fd, b"new")
+		os.close(fd)
+		assert open(p, "rb").read() == b"new"
+	PY
 	python3 - "$MNT/a" "$MNT/sub/g" <<-'PY' || fail "$label mmap"
 		import mmap, sys
 		def mapped(path):

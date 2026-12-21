@@ -446,6 +446,60 @@ def summarize_disk(root, out):
                "create_ms", "unlink_ms"])
 
 
+def summarize_lifecycle(root, out):
+    rows = parse_csv(os.path.join(root, "lifecycle", "results.csv"))
+    if not rows:
+        return
+    res = []
+    for fs in sorted({r["fs"] for r in rows}):
+        g = [r for r in rows if r["fs"] == fs]
+        row = {"fs": fs, "reps": len(g)}
+        for k in ("image_ms", "mount_ms", "populate_ms", "export_ms",
+                  "destroy_ms", "total_ms"):
+            row[k] = round(med([num(r.get(k)) for r in g]), 2)
+        res.append(row)
+    write_csv(os.path.join(out, "lifecycle.csv"), res,
+              ["fs", "reps", "image_ms", "mount_ms", "populate_ms",
+               "export_ms", "destroy_ms", "total_ms"])
+
+
+def summarize_longrun(root, out):
+    rows = parse_csv(os.path.join(root, "longrun", "churn.csv"))
+    if rows:
+        res = []
+        keys = sorted({(r["fs"], int(float(r["cycle"]))) for r in rows})
+        for fs, cy in keys:
+            g = [r for r in rows if r["fs"] == fs and int(float(r["cycle"])) == cy]
+            row = {"fs": fs, "cycle": cy, "reps": len(g)}
+            for k in ("files", "size", "create_ms", "unlink_ms",
+                      "img_after_create", "img_after_unlink",
+                      "used_after_create", "used_after_unlink"):
+                row[k] = round(med([num(r.get(k)) for r in g]), 1)
+            res.append(row)
+        write_csv(os.path.join(out, "longrun-churn.csv"), res,
+                  ["fs", "cycle", "reps", "files", "size", "create_ms",
+                   "unlink_ms", "img_after_create", "img_after_unlink",
+                   "used_after_create", "used_after_unlink"])
+    nrows = parse_csv(os.path.join(root, "longrun", "npm-cycles.csv"))
+    if nrows:
+        res = []
+        keys = sorted({(r["fs"], int(float(r["cycle"]))) for r in nrows})
+        for fs, cy in keys:
+            g = [r for r in nrows if r["fs"] == fs and int(float(r["cycle"])) == cy]
+            res.append({
+                "fs": fs, "cycle": cy, "reps": len(g),
+                "img_after_cycle": round(med([num(r.get("img_after_cycle")) for r in g]), 0),
+                "img_delta": round(med([num(r.get("img_delta")) for r in g]), 0),
+                "used_after_cycle": round(med([num(r.get("used_after_cycle")) for r in g]), 0),
+                "ws_bytes": round(med([num(r.get("ws_bytes")) for r in g]), 0),
+                "npm_ms": round(med([num(r.get("npm_ms")) for r in g]), 1),
+                "errors": sum(int(float(r.get("rc") or 0)) for r in g),
+            })
+        write_csv(os.path.join(out, "longrun-npm.csv"), res,
+                  ["fs", "cycle", "reps", "img_after_cycle", "img_delta",
+                   "used_after_cycle", "ws_bytes", "npm_ms", "errors"])
+
+
 def summarize_counters(root, out):
     rows = parse_csv(os.path.join(root, "counters", "results.csv"))
     if not rows:
@@ -880,6 +934,25 @@ def summarize_par(root, out):
         res.append(row)
     write_csv(os.path.join(out, "par.csv"), res,
               ["fs", "mode", "threads", "reps"] + num_fields)
+    hrows = parse_csv(os.path.join(root, "par", "host-inode.csv"))
+    if hrows:
+        hres = []
+        keys = sorted({(r["mode"], int(float(r["threads"])))
+                       for r in hrows})
+        for mode, threads in keys:
+            g = [r for r in hrows if r["mode"] == mode
+                 and int(float(r["threads"])) == threads]
+            hres.append({
+                "mode": mode, "threads": threads, "reps": len(g),
+                "ops": int(float(g[0].get("ops") or 0)),
+                "size": int(float(g[0].get("size") or 0)),
+                "mean_ns": round(med([num(r.get("mean_ns")) for r in g]), 3),
+                "mb_per_s": round(med([num(r.get("mb_per_s")) for r in g]), 3),
+                "errors": sum(int(float(r.get("errors") or 0)) for r in g),
+            })
+        write_csv(os.path.join(out, "host-inode.csv"), hres,
+                  ["mode", "threads", "reps", "ops", "size", "mean_ns",
+                   "mb_per_s", "errors"])
 
 
 def summarize_mmap(root, out):
@@ -1249,6 +1322,10 @@ def main():
         summarize_memory_breakdown(root, out)
     if os.path.isdir(os.path.join(root, "disk")):
         summarize_disk(root, out)
+    if os.path.isdir(os.path.join(root, "lifecycle")):
+        summarize_lifecycle(root, out)
+    if os.path.isdir(os.path.join(root, "longrun")):
+        summarize_longrun(root, out)
     if os.path.isdir(os.path.join(root, "workloads")):
         summarize_workloads(root, out)
     if os.path.isdir(os.path.join(root, "pnpmprobe")):
