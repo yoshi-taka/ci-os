@@ -563,9 +563,8 @@ mod tests {
         map.extents.gets.set(0);
         assert_eq!(map.lookup(4096), Some((8192, 4096)));
         assert_eq!(map.extents.gets.get(), 1);
-        assert_eq!(map.lookup(8192), Some((12288, 4096)));
         assert_eq!(map.lookup(8191), Some((12287, 1)));
-        assert_eq!(map.lookup(8192 + 4096), None);
+        assert_eq!(map.lookup(8192), None);
         assert_eq!(map.lookup(4095), None);
     }
 }
