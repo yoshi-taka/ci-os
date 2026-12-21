@@ -1,7 +1,7 @@
 # RustFS on GitHub Actions
 
-Status: experimental. Targets GitHub-hosted Linux runners (x86_64 first,
-arm64 supported by the build). The action mounts one RustFS workspace per job.
+Status: experimental. Targets GitHub-hosted Linux runners (x86_64 and arm64).
+The action mounts one RustFS workspace per job.
 
 ## Usage
 
@@ -108,10 +108,26 @@ anything.
 ## Supported kernels
 
 Tested on the GitHub-hosted `ubuntu-24.04` x86_64 runners (Linux 7.0 Azure
-and AWS kernels). The `modules` release carries an attested module for each
-published kernel release; any kernel without a matching asset uses the
+and AWS kernels) and `ubuntu-24.04-arm` arm64 runners (Linux 7.0
+`7.0.0-1020-azure`). The `modules` release carries an attested module
+(`.ko`, `.sha256`, `.attestation.jsonl`) for each published kernel release and
+architecture; x86_64 and arm64 prebuilt modules are built by the same
+`module-release` workflow. Any kernel without a matching asset uses the
 source-build path when headers and `rustc` are available, and falls back
 otherwise.
+
+Third-party verification (`yoshi-taka/ci-os-action-test`, run `50773977510`,
+15/15 jobs success) downloads and offline-verifies the release module without
+`rustc`, kernel headers, or the `gh` CLI on both architectures:
+`mounted=true fallback=false module-source=prebuilt`, actual `findmnt` fstype
+`rustfs`, total 447.2 ms on x86_64 and 657.4 ms on arm64 (network download
+dominates: 395.9 / 602.7 ms; verify 15.5 / 15.0 ms; insmod 10.7 / 13.0 ms;
+mount 10.8 / 10.9 ms). Prebuilt-hit and fallback jobs also pass on both
+architectures. The repository self-test (`rustfs-action.yml`, run
+`50773764777`) is 7/7 success, including explicit prebuilt-module,
+non-empty-mount fallback, existing-backing preservation, and post cleanup.
+`module-release` run `50773383092` published the x86_64 and arm64
+`7.0.0-1020-azure` assets to the `modules` release.
 
 ## Benchmarks
 

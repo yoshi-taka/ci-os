@@ -2747,3 +2747,181 @@ artifact に保存済みである、(b) ソース・lockfile・入力と外部�
   （原因の深掘りは未実施）。arm64 micro の cycles は 0（bench の x86 TSC
   依存）。物理 block device は未評価、x86 HW PMU なし。arm64 vfs-probe は
   `50756322705` で ENOSPC 含め成功し、x86_64 も同 run で成功。
+
+## 22. arm64 cargo 残差の解消・Core OS/CPU 非依存境界・最終 x86_64/arm64 評価（2026-12-21）
+
+### 22.1 残差の分解: 同一ファイルへの out-of-order write と FileExtents の線形シフト
+
+§21 の x18 修正後も arm64 cargo は ext4 より遅く、sys が 2 倍近かった。
+`cargo_diag.sh` で clean build / incremental build / test を cgroup 化し、
+strace 詳細（`-yy`）で write 先ファイルとオフセットを追った。
+
+- **CPU・メモリ**: user CPU は RustFS と ext4 で同等、minor fault は同等、
+  `pgscan_direct` / `workingset_refault_file` は 0、mmap fallback の folio
+  counters は 0 だった。CPU 演算や再利用・ページ回収の差ではない。
+- **write 先**: cargo/link が書く `.../target/debug/build/ripgrep/*/out/rg`
+  （clean build で 25,401 writes、約 2 KiB ずつ）が全体の write 時間を支配。
+  `-e trace=write,lseek` で調べると、同じ fd に 35,394 回の lseek があり、
+  `SEEK_SET` で 753,664 / 7,118,848 などの任意オフセットへ飛んでいた。
+  つまり linker の out-of-order な sparse write で、25,401 個の extent が
+  file の size-order 配列にランダム挿入されていた。
+- **不要処理**: 製品の per-file extent 配列は `SharedExtents`（4 KiB chunk
+  の `ChunkedVec`、1 chunk = `Extent` 170 slot）内の power-of-two range に
+  置かれる。`FileExtents::insert` / `remove` は 1 slot ずつ
+  `get_in` / `set_in` を呼び、その都度 arena chunk を引き直していた。
+  n 個の extent がある file への m 回の out-of-order insert は O(n·m)、
+  25,401 writes ではおおよそ数億 slot の移動になる。`segments_ctx` の
+  upper_bound 修正と `insert_ctx` の overlap window 修正後も残っていたのは
+  この配列シフトで、write_prepare / write_commit の lookup 走査ではない。
+- **試作の扱い**: 先に汎用 `ChunkedVec::insert_at/remove_at` を bulk copy 化
+  した（`8672be7`）が、製品データ経路は `FileExtents` であり不要な一般化
+  だったため `af30839` で revert した。`FileExtents` 側だけを最小に直す。
+
+### 22.2 修正: `FileExtents` の chunk 単位 bulk shift（製品コード `8bfb76f`）
+
+`SharedExtents` に `shift_right` / `shift_left` を追加し、`FileExtents::
+insert/remove` は chunk 境界をまたぐ場合も 1 chunk 内の連続範囲を
+`core::ptr::copy`（コンパイル後は kernel の `memmove`）でまとめて動かす。
+境界をまたぐ 1 slot だけは隣接 chunk の端を carry する。inline 1 extent の
+fast path と fallible allocation 契約、power-of-two range、free-list は
+変更していない。新しい tree / cache / GC / shard / 世代管理は追加していない。
+
+回帰テスト `86a0bc8` を `run.sh` に追加した: 1 file に 800 個の 8-byte
+sparse extent を疑似ランダム順（`(k*271)%800`）で書き、4 KiB arena chunk
+を複数またぐ挿入・lookup を検証し、さらに先頭 200 extent 相当を 1 回の
+大きな overwrite で置換して `shift_left` の除去・境界を検証する。vfs-probe
+マトリクス `50771127996` は x86_64 / arm64 とも success（x18 静的ガード、
+ENOSPC/一括回収、clone/COW/lifecycle を含む）。
+
+### 22.3 修正後の arm64 cargo 分解（run `50769649328`、Neoverse-N2、4 vCPU、3 reps）
+
+`cargo_diag.sh` の timing（RUN_MODES=timing detail、ext4/tmpfs/RustFS）では、
+3 反復の中央値が次のようになった（同一 runner 内比較）。
+
+| fs | clean build ms | incremental ms | test ms | total ms | user s | sys s |
+|---|---:|---:|---:|---:|---:|---:|
+| ext4 | 10,885 | 1,531 | 6,843 | 19,258 | 37.01 | 7.43 |
+| tmpfs | 10,601 | 1,477 | 6,575 | 18,636 | 36.16 | 7.21 |
+| RustFS | 10,705 | 1,740 | 6,825 | **19,217** | 35.95 | **8.16** |
+
+RustFS は ext4 と total で 1.00×（19.22 vs 19.26 s）、sys 差も +0.73 s に
+縮まり、cargo 残差は解消した。strace detail の `out/rg` write は
+`total_write_s` 2.111→1.151 s、`out/rg` 自体は 1.205→0.571 s、quintile
+（µs/write）は 19.1/31.0/43.7/63.4/80.0 → 17.3/19.7/21.8/25.0/28.6 と
+線形係数が大きく低下した（strace の追跡 overhead を含む値）。mmap suite は
+同じ job で arm64 の 3 FS を 2 reps 実行し、cold/warm read は
+RustFS 約 378/372 ns/page、write_touch 1,305 ns/page、write_msync
+20,001 ns/page（ext4 57,779、tmpfs 24 ns/page）。結果は
+`results/fs-body/cargo-diag-arm64.csv` と `results/fs-body/mmap-arm64.csv` に保存した。
+
+### 22.4 最終 x86_64 / arm64 body 評価（clean、post-fix、同一 runner 内比較）
+
+- x86_64: run `50771491717`（commit `86a0bc8`、AMD EPYC 9V45 96-Core @ 2.6 GHz、
+  4 vCPU、seed 1、2 reps）、micro/read/memory/disk/workloads/lifecycle 全完了、
+  errors 空。成果物 `fs-body-x86` を `results/fs-body/*.csv` に反映。
+- arm64: run `50772625791`（commit `86a0bc8`、Neoverse-V3 Cobalt 200 @ 2.0 GHz、
+  4 vCPU、seed 1、2 reps）、全 suite 完了、errors 空。成果物 `fs-body-arm64`
+  を `results/fs-body/*-arm64.csv` に反映。両 runner で kernel 7.0.0-1020-azure。
+- runner が異なるため絶対値の arch 間比較はせず、各 runner 内の FS 比較のみ有効。
+
+**通常操作（4 KiB、mean ns/op、2 reps 中央値）**
+
+| arch | fs | create | rename | unlink | readdir | read | write |
+|---|---|---:|---:|---:|---:|---:|---:|
+| x86_64 | RustFS | 8,495 | 4,411 | 3,344 | 17,835 | 1,034 | 1,351 |
+| x86_64 | ext4 | 19,805 | 23,011 | 12,511 | 49,873 | 1,729 | 1,935 |
+| x86_64 | tmpfs | 7,637 | 4,936 | 5,637 | 56,641 | 838 | 774 |
+| arm64 | RustFS | 4,206 | 2,205 | 1,591 | 8,795 | 964 | 966 |
+| arm64 | ext4 | 8,096 | 7,766 | 5,496 | 30,825 | 1,210 | 1,215 |
+| arm64 | tmpfs | 3,451 | 2,325 | 2,457 | 26,160 | 950 | 825 |
+
+RustFS は両 arch で create/rename/unlink/readdir が ext4 より速く、read/write は
+ext4 並み、tmpfs より少し遅い。large read は x86 RustFS cold 15.2–16.5 ms /
+warm 0.34 ms（ext4 cold 13.8–15.4 / warm 0.42 ms、tmpfs cold 0.87–0.89 / warm
+0.88 ms）、arm64 RustFS cold 10.7–10.8 ms / warm 0.46–0.47 ms（ext4 cold 10.6 /
+warm 0.63–0.67 ms、tmpfs cold 1.4 / warm 1.4 ms）。詳細は `read*.csv`。
+
+**CPU・実 CI workload（2 reps 中央値）**
+
+| arch | fs | npm s | pnpm s | cargo s | cargo user/sys s | cargo peak GB |
+|---|---|---:|---:|---:|---:|---:|
+| x86_64 | RustFS | 0.94 | 0.15 | 14.43 | 31.59 / 6.88 | 1.252 |
+| x86_64 | ext4 | 1.44 | 0.68 | 15.38 | 29.86 / 6.29 | 1.186 |
+| x86_64 | tmpfs | 0.94 | 0.13 | 13.80 | 30.52 / 6.37 | 0.909 |
+| arm64 | RustFS | 0.72 | 0.11 | 12.03 | 22.54 / 4.73 | 1.725 |
+| arm64 | ext4 | 1.08 | 0.50 | 12.77 | 22.35 / 4.45 | 1.732 |
+| arm64 | tmpfs | 0.72 | 0.08 | 11.59 | 22.34 / 4.18 | 1.400 |
+
+arm64 RustFS cargo は ext4 より速く（12.03 vs 12.77 s）、tmpfs 比 1.04×。
+clean/incremental/test は RustFS 6.60/1.24/4.03 s（ext4 6.49/1.08/3.93 s、
+tmpfs 6.37/1.14/3.91 s）。x86 RustFS も ext4 比 0.94×、tmpfs 比 1.05×。
+cargo peak は x86 で ext4 +5.6%、tmpfs +37.7%、arm64 で ext4 −0.4%、tmpfs +23.2%。
+
+**メモリ予算（cgroup、2 reps）とディスク使用量**
+
+| arch | fs | 4G elapsed s | 4G user/sys s | 4G peak MB | small64 alloc×/write× | small4k alloc×/write× | large64m alloc×/write× |
+|---|---|---:|---:|---:|---:|---:|---:|
+| x86_64 | RustFS | 0.56 | 0.12 / 1.56 | 267.9 | 1.001 / 1.051 | 1.000 / 1.002 | 1.000 / 1.002 |
+| x86_64 | ext4 | 1.50 | 0.14 / 4.61 | 295.8 | 64.419 / 72.585 | 1.010 / 1.076 | 1.000 / 1.003 |
+| x86_64 | tmpfs | 0.46 | 0.11 / 1.43 | 252.1 | 64.000 / 0.040 | 1.000 / 0.001 | 1.000 / 0.002 |
+| arm64 | RustFS | 0.41 | 0.08 / 1.11 | 269.9 | 1.001 / 1.044 | 1.000 / 1.002 | 1.000 / 1.002 |
+| arm64 | ext4 | 0.70 | 0.09 / 1.91 | 296.4 | 64.419 / 72.592 | 1.010 / 1.076 | 1.000 / 1.004 |
+| arm64 | tmpfs | 0.27 | 0.09 / 0.77 | 254.6 | 64.000 / 0.035 | 1.000 / 0.001 | 1.000 / 0.002 |
+
+両 arch で RustFS は 128/256/512M/1G/4G すべて成功（tmpfs 128M は OOM 2/2）、
+4G peak は ext4 より約 10% 低く tmpfs より約 6% 高い。RustFS の small64 は
+allocation 1.001× / write 1.044–1.051× で、ext4 の 64× allocation / 72× write
+を避けている。tmpfs は backing write なし。
+
+**初期化・破棄（lifecycle、2 reps、ms）**
+
+| arch | fs | total | image | mount | populate | export | destroy |
+|---|---|---:|---:|---:|---:|---:|---:|
+| x86_64 | RustFS | 115.0 | 2.0 | 4.0 | 58.5 | 7.0 | 42.5 |
+| x86_64 | ext4 | 198.0 | 17.0 | 6.0 | 86.5 | 7.0 | 79.5 |
+| x86_64 | tmpfs | 82.5 | 1.0 | 2.5 | 60.5 | 6.0 | 11.0 |
+| arm64 | RustFS | 69.0 | 1.0 | 1.0 | 30.5 | 3.5 | 31.0 |
+| arm64 | ext4 | 116.0 | 12.0 | 4.0 | 42.0 | 4.0 | 52.5 |
+| arm64 | tmpfs | 43.0 | 0.0 | 1.0 | 31.0 | 3.0 | 5.5 |
+
+RustFS lifecycle total は x86 で ext4 の 0.58×、arm64 で 0.59×。tmpfs は
+backing がなく破棄が最も軽い。
+
+### 22.5 Core Engine の OS/CPU 独立性と Linux 制約の境界
+
+Core Engine（`experiments/rust-fs/crates/kfs-engine` と `kfs-engine-kernel`）は
+`no_std` の generic storage として OS/CPU 固有分岐を持たない。`rust-engine`
+workflow に次の境界ガードを追加し、run `50769638594`（commit `8bfb76f`、
+HEAD と Core コード同一）が success した。
+
+```
+rustup target add x86_64-unknown-none aarch64-unknown-none
+cargo check -p kfs-engine -p kfs-engine-kernel --lib --target x86_64-unknown-none
+cargo check -p kfs-engine -p kfs-engine-kernel --lib --target aarch64-unknown-none
+grep -RInE 'target_os|target_arch|cfg\((unix|linux|windows)|core::arch|asm!' \
+  crates/kfs-engine/src crates/kfs-engine-kernel/src   # 0 hits でなければ失敗
+```
+
+- **Core**: extent / namespace / extent store は generic trait と chunk 単位の
+  汎用 API のみ。Linux VFS、x86/arm64 の ABI、syscall、CPU feature を持たない。
+- **Adapter**: `vfs_probe_rust.rs` の FFI、panic の `ud2` / `brk`、mount 固有
+  `Ctx`・backing path、x18 を避けるコードは Adapter 側だけに置く。
+- **Linux/arch 固有設定**: `vfs_probe/Makefile` の `-Z fixed-x18`（arm64 x18/SCS）、
+  `-mgeneral-regs-only` 相当の SIMD 無効化、x86 の `-Z plt=yes`、kernel headers /
+  Kbuild、kprobe・ENOSPC の C shim は Adapter と build 設定に限定。Core の
+  API に Linux 固有条件を漏らさない。
+- 変更は `fe09a37`（workflow guard）、`8bfb76f`（FileExtents bulk shift）、
+  `86a0bc8`（many-extents regression）。`8672be7` の汎用 ChunkedVec 変更は
+  未使用だったため revert し、Core には性能目的の不要な API を残していない。
+
+### 22.6 判定
+
+- arm64 cargo 残差は原因（out-of-order extent 配列の per-element shift）を
+  特定し、Core/Adapter の最小修正で解消した。x86_64/arm64 とも cargo は
+  ext4 と同等〜やや優位、通常操作・メモリ・disk・lifecycle は §22.4 の通り。
+- 新 cache / GC / shard / 世代管理 / 追加データ機構はなし。Core の OS/CPU
+  非依存境界は CI で機械的に検査される。
+- 残る制約: arm64 micro の `cycles_per_op` は 0（bench の x86 TSC 依存）、
+  物理 block device 未評価、x86 HW PMU なし、runner が異なる arch 間の絶対値
+  比較は不可（各表は同一 runner 内比較）。最終 RC は
+  `REQUIREMENTS.md` §11 と `GITHUB_ACTIONS.md` を参照。

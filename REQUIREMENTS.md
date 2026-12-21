@@ -496,3 +496,26 @@ shard/データ経路機構は追加していない。詳細は `research/fs-bod
 - **制約**: arm64 cargo の RustFS sys/peak 残差は未解消、arm64 micro に cycles なし
   （x86 bench の rdtsc 依存）、物理 block device 未評価、x86 HW PMU なし。x86_64 の
   既存 final `50731095168` は Makefile 不変のため有効、arm64 は同一 runner 内比較のみ。
+
+### 追加ラウンド 10: arm64 cargo 残差解消・Core OS/CPU 非依存境界・最終 x86_64/arm64 評価・RC `v0.1.0-rc2`（2026-12-21）
+
+詳細は `research/fs-body.md` §22、生データは `results/fs-body/`。製品コードは
+`8bfb76f`（FileExtents bulk shift）、`86a0bc8`（many-extents 回帰テスト）、
+Core 境界ガードは `fe09a37`。新しい cache/GC/shard/世代管理/データ機構は
+追加していない。
+
+| 領域 | 実測・変更 | 状態 |
+|---|---|---|
+| arm64 cargo 残差の原因・修正（R1/R4/M4/M7） | strace `-e trace=write,lseek -yy` で linker の `out/rg` に 25,401 writes / 35,394 lseek を確認。per-file sorted extent 配列 `FileExtents` の `insert/remove` が 1 slot ずつ `get_in/set_in` するため out-of-order sparse write が O(n·m) だった。`SharedExtents::shift_right/shift_left` を 4 KiB chunk 単位の `ptr::copy`（kernel `memmove`）にし、境界 carry と inline fast path を維持。汎用 `ChunkedVec` 変更 `8672be7` は製品経路で未使用のため `af30839` で revert。cargo diag `50769649328`（Neoverse-N2、3 reps）: RustFS total 19.22 s = ext4 19.26 s / tmpfs 18.64 s、sys 8.16 vs 7.43、`out/rg` write 1.205→0.571 s、quintiles 19/31/44/63/80→17/20/22/25/29 µs。vfs-probe `50771127996` は many-extents 回帰（800 out-of-order extents + 200-extent overwrite、x18/ENOSPC 含む）で x86_64/arm64 両方 success | **原因特定・解消** |
+| 最終 x86_64/arm64 body（R1/R2/R3/R4/M4–M7） | x86 `50771491717`（86a0bc8、EPYC 9V45 4 vCPU、2 reps）・arm64 `50772625791`（86a0bc8、Neoverse-V3 4 vCPU、2 reps）、errors 空。4 KiB RustFS create/rename/unlink/readdir/read/write: x86 8,495/4,411/3,344/17,835/1,034/1,351 ns（ext4 19,805/23,011/12,511/49,873/1,729/1,935）、arm64 4,206/2,205/1,591/8,795/964/966 ns（ext4 8,096/7,766/5,496/30,825/1,210/1,215）。cargo: x86 RustFS 14.43 s（ext4 15.38、tmpfs 13.80）、user/sys 31.59/6.88（29.86/6.29）、peak 1.252 GB（1.186/0.909）；arm64 RustFS 12.03 s（ext4 12.77、tmpfs 11.59）、user/sys 22.54/4.73（22.35/4.45）、peak 1.725 GB（1.732/1.400）。npm/pnpm RustFS は x86 0.94/0.15、arm64 0.72/0.11 s。4G memory RustFS x86 0.56 s/peak 267.9 MB（ext4 1.50/295.8、tmpfs 0.46/252.1）、arm64 0.41/269.9（0.70/296.4、0.27/254.6）、全 budget 完走。disk small64 alloc×/write× RustFS 1.001/1.051（x86）・1.001/1.044（arm64） vs ext4 64.4/72.6。lifecycle total RustFS 115 ms（x86、ext4 198、tmpfs 82.5）/69 ms（arm64、ext4 116、tmpfs 43） | **達成（同一 runner 内比較）** |
+| Core OS/CPU 独立性（R7/M8） | `rust-engine` workflow に bare-target `cargo check`（x86_64/aarch64-unknown-none）と Core 2 crate の OS/CPU 固有記述 grep ガードを追加（fe09a37）。run `50769638594` は test/formal z3/tla+/miri/fuzz と新 guard を含め success。Linux VFS/FFI/panic asm は Adapter、x18/SIMD/PLT/Kbuild 設定は Makefile に限定 | **達成** |
+| 配布・第三者 Action（R5/M8） | 更新 module-release `50773383092` success: `modules` release に x86_64 `7.0.0-1020-azure` と arm64 `7.0.0-1020-azure` の `.ko`/`.sha256`/`.attestation.jsonl` を公開（既存 aws x86_64 assets も維持）。`rustfs-action` self-test `50773764777` 7/7 success（mount/use x86_64・arm64、prebuilt明示、fallback、backing、post）。第三者 repo `yoshi-taka/ci-os-action-test` run `50773977510` 15/15 success: x86_64/arm64 で rustc/headers を隠した prebuilt 自動取得（mounted=true fallback=false module-source=prebuilt、`findmnt` rustfs）、arm64 total 657.4 ms / x86_64 447.2 ms、prebuilt hit 10/10、fallback/unsupported も安全。初回 run `50773769517` は arm64 no-toolchain の実装は成功（mounted/prebuilt/rustfs、total 1,135.1 ms）だが外部 test の `<1000 ms` 固定閾値に network download 1,077.5 ms が当たり失敗したため、test 側を `<10000 ms` に修正して再実行全成功 | **達成（RC2 公開可）** |
+
+- **削除・不採用**: arm64 性能調査用の汎用 ChunkedVec bulk 変更は revert 済み。
+  新 cache/GC/shard/世代管理なし。ファイルデータは single backing + clone private
+  backing + direct mmap のまま。
+- **RC**: 上記 condition に critical issue なし。最新版を release candidate
+  `v0.1.0-rc2` として公開する（`v0.1.0-rc1` は履歴として保持）。
+- **残制約**: 物理 block device 未評価（loop のみ）、x86 HW PMU なし、arm64
+  micro `cycles_per_op=0`（bench の x86 TSC 依存）、arch 間は runner が異なるため
+  絶対値比較しない。download は回線依存のため prebuilt 導入時間は 1 秒を超えうる。

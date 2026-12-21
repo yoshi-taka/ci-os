@@ -1,9 +1,9 @@
 # HANDOFF: Phase 1（GitHub-hosted Linux x86_64 Actions）
 
-最終更新: 2026-12-20
-状態: **Phase 1 完了**（release candidate `v0.1.0-rc1`）。
-次のセッションはこの文書と `REQUIREMENTS.md`（特に §11）、
-`results/phase1/README.md` から始める。
+最終更新: 2026-12-21
+状態: **Phase 1 完了 + FS 本体 round 10 完了**（latest release candidate
+`v0.1.0-rc2`）。次のセッションはこの文書と `REQUIREMENTS.md`（特に §11 と
+round 10）、`results/phase1/README.md`、`research/fs-body.md` §22 から始める。
 
 ## 立場
 
@@ -16,7 +16,17 @@
 
 ## 直近の green
 
-- 最終検証:
+- Round 10（arm64 cargo 残差解消・Core 境界・最終評価・RC2）:
+  - 第三者 Action `use.yml` `50773977510`（`ci-os-action-test`、15/15、
+    x86_64 447.2 ms / arm64 657.4 ms prebuilt、rustc/headers なし）
+  - Action self-test `50773764777`（7/7、arm64/x86_64 mount/use/prebuilt/post）
+  - module-release `50773383092`（x86_64 + arm64 `7.0.0-1020-azure` assets）
+  - vfs-probe `50771127996`（x86_64/arm64 成功、many-extents 回帰・x18・ENOSPC）
+  - Core Engine `50769638594`（bare-target + OS/CPU guard、test/formal/miri/fuzz）
+  - cargo diag `50769649328`（arm64 RustFS 19.22 s vs ext4 19.26 / tmpfs 18.64）
+  - final body x86 `50771491717`、arm64 `50772625791`（2 reps、errors 空）
+- 以前の green:
+  - 最終検証:
   - 第三者 prebuilt/fallback: `50621881475`（`yoshi-taka/ci-os-action-test`、11/11）
   - Action self-test: `50621883838`（5/5、post cleanup 所有権含む）
   - prebuilt 導入時間: `50621757003`, `50621795535`, `50621832065`（424–597 ms）
