@@ -40,6 +40,12 @@ jobs:
             timeout -k 10 300 bash experiments/rust-freestanding/vfs_probe/run.sh "vfs-probe-x86_64"
           sudo chown -R "$(id -u):$(id -g)" "vfs-probe-x86_64"
 
+      - name: instruction audit
+        if: always()
+        run: |
+          bash experiments/bench/insn_audit.sh \
+            experiments/rust-freestanding/vfs_probe/rustfs_probe.ko \
+            > vfs-probe-x86_64/insn-audit.txt || true
       - name: kernel log
         if: always()
         run: sudo sh -c 'dmesg > vfs-probe-x86_64/dmesg-runner.txt' || true

@@ -52,7 +52,11 @@ dump_stuck() {
 		if [ -d "$CG" ]; then
 			for pid in $(cat "$CG/cgroup.procs" 2>/dev/null); do
 				echo "pid=$pid comm=$(cat "/proc/$pid/comm" 2>/dev/null) wchan=$(cat "/proc/$pid/wchan" 2>/dev/null) state=$(awk '/^State:/{print $2,$3}' "/proc/$pid/status" 2>/dev/null)"
-				cat "/proc/$pid/stack" 2>/dev/null || true
+				for task in /proc/$pid/task/*; do
+					tid=${task##*/}
+					echo "  tid=$tid comm=$(cat "$task/comm" 2>/dev/null) wchan=$(cat "$task/wchan" 2>/dev/null)"
+					cat "$task/stack" 2>/dev/null || true
+				done
 			done
 		fi
 	} >> "$OUT/$LABEL.timeout" 2>&1

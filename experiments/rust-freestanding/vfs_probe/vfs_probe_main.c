@@ -56,6 +56,7 @@ extern u32 rustfs_ctx_live(void);
 extern void rustfs_exit(void);
 extern u32 rustfs_new_file(u32 ctx);
 extern void rustfs_drop_file(u32 ctx, u32 h, u64 size);
+extern s64 rustfs_release_inode(u32 ctx, u32 h, u64 ino, bool drop_data);
 extern ssize_t rustfs_read(u32 ctx, u32 h, u8 *buf, size_t n, u64 pos);
 extern ssize_t rustfs_write(u32 ctx, u32 h, const u8 *buf, size_t n, u64 pos);
 extern s64 rustfs_read_segments(u32 ctx, u32 h, u64 pos, u64 len,
@@ -67,7 +68,7 @@ extern s64 rustfs_write_commit(u32 ctx, u32 h, u64 ino, u64 pos, u64 doff,
 			      u64 len);
 extern s64 rustfs_file_fsync_range(u32 ctx, u32 h, u64 *off, u64 *len);
 extern s64 rustfs_extent_run(u32 ctx, u32 h, u64 pos, u64 *out_off, u64 *out_len);
-extern void rustfs_truncate_file(u32 ctx, u32 h, u64 size);
+extern void rustfs_truncate_file(u32 ctx, u32 h, u64 ino, u64 size);
 
 extern u64 rustfs_ns_root(u32 ctx);
 extern u64 rustfs_ns_lookup(u32 ctx, u64 parent, const u8 *name, size_t len);
@@ -1657,15 +1658,15 @@ static void rustfs_evict_inode(struct inode *inode)
 
 	truncate_inode_pages_final(inode->i_mapping);
 	/* A still-linked file keeps its data; aux reattaches it on re-iget. */
-	if ((S_ISREG(inode->i_mode) || S_ISLNK(inode->i_mode)) &&
-	    rustfs_has_handle(inode) && inode->i_nlink == 0) {
-		u32 h = rustfs_handle(inode);
-		u64 size = (u64)i_size_read(inode);
+	{
+		bool drop = (S_ISREG(inode->i_mode) || S_ISLNK(inode->i_mode)) &&
+			    rustfs_has_handle(inode) && inode->i_nlink == 0;
+		u32 h = drop ? rustfs_handle(inode) : RUSTFS_NO_HANDLE;
 
-		rustfs_drop_file(ctx, h, size);
-		inode->i_private = NULL;
+		rustfs_release_inode(ctx, h, inode->i_ino, drop);
+		if (drop)
+			inode->i_private = NULL;
 	}
-	rustfs_ns_close(ctx, inode->i_ino);
 	/* The VFS requires I_FREEING|I_CLEAR after evict_inode. */
 	clear_inode(inode);
 }
@@ -1999,8 +2000,9 @@ static int rustfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
 			if (rustfs_has_handle(inode))
 				rustfs_truncate_file(ctx,
 					rustfs_handle(inode),
-					(u64)size);
-			rustfs_ns_set_size(ctx, inode->i_ino, (u64)size);
+					inode->i_ino, (u64)size);
+			else
+				rustfs_ns_set_size(ctx, inode->i_ino, (u64)size);
 			if (old_size > size)
 				unmap_mapping_range(inode->i_mapping,
 						    size & PAGE_MASK, 0, 1);

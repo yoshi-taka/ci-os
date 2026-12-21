@@ -1236,10 +1236,7 @@ pub extern "C" fn rustfs_new_file(ctx: u32) -> u32 {
     alloc_file_data(ctx).unwrap_or(u32::MAX)
 }
 
-#[no_mangle]
-pub extern "C" fn rustfs_drop_file(ctx: u32, h: u32, size: u64) {
-    let _ = size;
-    let _g = Guard::new(ctx);
+fn release_file_data(ctx: u32, h: u32) {
     let Some(files) = files_of(ctx) else { return };
     let Some(fd) = files.get_mut(h as usize) else {
         return;
@@ -1247,6 +1244,33 @@ pub extern "C" fn rustfs_drop_file(ctx: u32, h: u32, size: u64) {
     fd.map.store_mut().release(ctx);
     if let Some(f) = file_free_of(ctx) {
         let _ = f.push(h);
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn rustfs_drop_file(ctx: u32, h: u32, size: u64) {
+    let _ = size;
+    let _g = Guard::new(ctx);
+    release_file_data(ctx, h);
+}
+
+/// Release an inode on VFS eviction: optionally drop its file data handle and
+/// close the namespace node under one lock.
+#[no_mangle]
+pub extern "C" fn rustfs_release_inode(
+    ctx: u32,
+    h: u32,
+    ino: u64,
+    drop_data: bool,
+) -> i64 {
+    let _g = Guard::new(ctx);
+    if drop_data && h != u32::MAX {
+        release_file_data(ctx, h);
+    }
+    let Some(ns) = ns_of(ctx) else { return -5 };
+    match ns.close(ino) {
+        Ok(()) => 0,
+        Err(e) => errno(e),
     }
 }
 
@@ -1293,13 +1317,16 @@ pub extern "C" fn rustfs_read(ctx: u32, h: u32, buf: *mut u8, n: usize, pos: u64
 }
 
 #[no_mangle]
-pub extern "C" fn rustfs_truncate_file(ctx: u32, h: u32, size: u64) {
+pub extern "C" fn rustfs_truncate_file(ctx: u32, h: u32, ino: u64, size: u64) {
     let _g = Guard::new(ctx);
-    let Some(files) = files_of(ctx) else { return };
-    let Some(fd) = files.get_mut(h as usize) else {
-        return;
-    };
-    fd.map.truncate_ctx(size, &ctx);
+    if let Some(files) = files_of(ctx) {
+        if let Some(fd) = files.get_mut(h as usize) {
+            fd.map.truncate_ctx(size, &ctx);
+        }
+    }
+    if let Some(ns) = ns_of(ctx) {
+        let _ = ns.set_size(ino, size);
+    }
 }
 
 // ---------------- direct data-path range APIs ----------------
