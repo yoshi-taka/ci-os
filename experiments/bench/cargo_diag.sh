@@ -170,7 +170,7 @@ run_step() {
 	if [ "$strace" = 1 ]; then
 		cmd+=(strace -f -c -w -o "$tracefile")
 	elif [ "$strace" = 2 ]; then
-		cmd+=(strace -f -T -s 0 -yy -e trace=write -o "$tracefile")
+		cmd+=(strace -f -T -s 0 -yy -e trace=write,lseek -o "$tracefile")
 	fi
 	cmd+=("$@")
 	(
