@@ -1,9 +1,11 @@
 name: action-overhead-eval
 
 # Same-runner comparison of GitHub Actions step fixed costs:
-# normal shell step, empty node24 JS action, empty composite action and the
-# RustFS Action. remote-cold puts the remote RustFS Action before any other
-# Node action; remote-warm and local-warm run it after the lightweight steps.
+# normal shell step, inline node startup, empty node24 JS action, empty
+# composite action and the RustFS Action. remote-cold runs the remote RustFS
+# Action before any other Node action; remote-empty-first runs a remote empty
+# JS action first; remote-warm/local-warm run the comparison steps after
+# checkout and then the RustFS Action.
 on:
   workflow_dispatch:
     inputs:
@@ -21,32 +23,52 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - { runner: ubuntu-24.04, arch: x86_64, variant: shell-only, rep: 1 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, variant: shell-only, rep: 1 }
           - { runner: ubuntu-24.04, arch: x86_64, variant: remote-cold, rep: 1 }
           - { runner: ubuntu-24.04-arm, arch: arm64, variant: remote-cold, rep: 1 }
+          - { runner: ubuntu-24.04, arch: x86_64, variant: remote-empty-first, rep: 1 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, variant: remote-empty-first, rep: 1 }
           - { runner: ubuntu-24.04, arch: x86_64, variant: remote-warm, rep: 1 }
           - { runner: ubuntu-24.04-arm, arch: arm64, variant: remote-warm, rep: 1 }
           - { runner: ubuntu-24.04, arch: x86_64, variant: local-warm, rep: 1 }
           - { runner: ubuntu-24.04-arm, arch: arm64, variant: local-warm, rep: 1 }
+          - { runner: ubuntu-24.04, arch: x86_64, variant: shell-only, rep: 2 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, variant: shell-only, rep: 2 }
           - { runner: ubuntu-24.04, arch: x86_64, variant: remote-cold, rep: 2 }
           - { runner: ubuntu-24.04-arm, arch: arm64, variant: remote-cold, rep: 2 }
+          - { runner: ubuntu-24.04, arch: x86_64, variant: remote-empty-first, rep: 2 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, variant: remote-empty-first, rep: 2 }
           - { runner: ubuntu-24.04, arch: x86_64, variant: remote-warm, rep: 2 }
           - { runner: ubuntu-24.04-arm, arch: arm64, variant: remote-warm, rep: 2 }
           - { runner: ubuntu-24.04, arch: x86_64, variant: local-warm, rep: 2 }
           - { runner: ubuntu-24.04-arm, arch: arm64, variant: local-warm, rep: 2 }
+          - { runner: ubuntu-24.04, arch: x86_64, variant: shell-only, rep: 3 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, variant: shell-only, rep: 3 }
           - { runner: ubuntu-24.04, arch: x86_64, variant: remote-cold, rep: 3 }
           - { runner: ubuntu-24.04-arm, arch: arm64, variant: remote-cold, rep: 3 }
+          - { runner: ubuntu-24.04, arch: x86_64, variant: remote-empty-first, rep: 3 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, variant: remote-empty-first, rep: 3 }
           - { runner: ubuntu-24.04, arch: x86_64, variant: remote-warm, rep: 3 }
           - { runner: ubuntu-24.04-arm, arch: arm64, variant: remote-warm, rep: 3 }
           - { runner: ubuntu-24.04, arch: x86_64, variant: local-warm, rep: 3 }
           - { runner: ubuntu-24.04-arm, arch: arm64, variant: local-warm, rep: 3 }
+          - { runner: ubuntu-24.04, arch: x86_64, variant: shell-only, rep: 4 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, variant: shell-only, rep: 4 }
           - { runner: ubuntu-24.04, arch: x86_64, variant: remote-cold, rep: 4 }
           - { runner: ubuntu-24.04-arm, arch: arm64, variant: remote-cold, rep: 4 }
+          - { runner: ubuntu-24.04, arch: x86_64, variant: remote-empty-first, rep: 4 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, variant: remote-empty-first, rep: 4 }
           - { runner: ubuntu-24.04, arch: x86_64, variant: remote-warm, rep: 4 }
           - { runner: ubuntu-24.04-arm, arch: arm64, variant: remote-warm, rep: 4 }
           - { runner: ubuntu-24.04, arch: x86_64, variant: local-warm, rep: 4 }
           - { runner: ubuntu-24.04-arm, arch: arm64, variant: local-warm, rep: 4 }
+          - { runner: ubuntu-24.04, arch: x86_64, variant: shell-only, rep: 5 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, variant: shell-only, rep: 5 }
           - { runner: ubuntu-24.04, arch: x86_64, variant: remote-cold, rep: 5 }
           - { runner: ubuntu-24.04-arm, arch: arm64, variant: remote-cold, rep: 5 }
+          - { runner: ubuntu-24.04, arch: x86_64, variant: remote-empty-first, rep: 5 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, variant: remote-empty-first, rep: 5 }
           - { runner: ubuntu-24.04, arch: x86_64, variant: remote-warm, rep: 5 }
           - { runner: ubuntu-24.04-arm, arch: arm64, variant: remote-warm, rep: 5 }
           - { runner: ubuntu-24.04, arch: x86_64, variant: local-warm, rep: 5 }
@@ -54,11 +76,16 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:
-      - name: checkout-first
-        if: matrix.variant != 'remote-cold'
+      - name: checkout-warm
+        if: matrix.variant == 'remote-warm' || matrix.variant == 'local-warm'
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
+
+      - name: remote-empty-js-first
+        if: matrix.variant == 'remote-empty-first'
+        id: empty_cold
+        uses: yoshi-taka/ci-os/experiments/bench/empty_js_action@action-overhead
 
       - name: tmpdskfs-cold
         if: matrix.variant == 'remote-cold'
@@ -68,14 +95,18 @@ jobs:
           mount-point: ${{ runner.temp }}/ws
           fallback: false
 
-      - name: checkout-after
-        if: matrix.variant == 'remote-cold'
+      - name: checkout-after-cold
+        if: matrix.variant == 'remote-cold' || matrix.variant == 'remote-empty-first'
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
 
       - name: normal-shell-1
         run: echo normal-shell-1
+
+      - name: node-inline-1
+        run: |
+          node -e 'const t0=process.hrtime.bigint(); console.log(`node-inline: start node=${process.version} uptime_ms=${Math.round(process.uptime()*1000)}`); console.log(`node-inline: end internal_ms=${(Number(process.hrtime.bigint()-t0)/1e6).toFixed(2)}`)'
 
       - name: empty-js-1
         uses: ./experiments/bench/empty_js_action
@@ -85,6 +116,10 @@ jobs:
 
       - name: normal-shell-2
         run: echo normal-shell-2
+
+      - name: node-inline-2
+        run: |
+          node -e 'const t0=process.hrtime.bigint(); console.log(`node-inline: start node=${process.version} uptime_ms=${Math.round(process.uptime()*1000)}`); console.log(`node-inline: end internal_ms=${(Number(process.hrtime.bigint()-t0)/1e6).toFixed(2)}`)'
 
       - name: empty-js-2
         uses: ./experiments/bench/empty_js_action
@@ -112,8 +147,10 @@ jobs:
           fallback: false
 
       - name: record action outputs
+        if: matrix.variant != 'shell-only'
         run: |
           echo "variant=${{ matrix.variant }} arch=${{ matrix.arch }} rep=${{ matrix.rep }}"
+          echo "cold_empty_mounted=${{ steps.empty_cold.outputs.mounted }} cold_empty_timings=${{ steps.empty_cold.outputs.timings }}"
           echo "cold_mounted=${{ steps.rfs_cold.outputs.mounted }} cold_source=${{ steps.rfs_cold.outputs.module-source }} cold_origin=${{ steps.rfs_cold.outputs.module-origin }} cold_timings=${{ steps.rfs_cold.outputs.timings }}"
           echo "warm_remote_mounted=${{ steps.rfs_warm_remote.outputs.mounted }} warm_remote_source=${{ steps.rfs_warm_remote.outputs.module-source }} warm_remote_origin=${{ steps.rfs_warm_remote.outputs.module-origin }} warm_remote_timings=${{ steps.rfs_warm_remote.outputs.timings }}"
           echo "warm_local_mounted=${{ steps.rfs_warm_local.outputs.mounted }} warm_local_source=${{ steps.rfs_warm_local.outputs.module-source }} warm_local_origin=${{ steps.rfs_warm_local.outputs.module-origin }} warm_local_timings=${{ steps.rfs_warm_local.outputs.timings }}"

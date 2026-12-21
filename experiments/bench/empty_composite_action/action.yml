@@ -5,5 +5,6 @@ runs:
   steps:
     - shell: bash
       run: |
+        start=$(date +%s%N)
         echo "empty-composite: start"
-        echo "empty-composite: end"
+        echo "empty-composite: end internal_us=$(( ($(date +%s%N) - start) / 1000 ))"
