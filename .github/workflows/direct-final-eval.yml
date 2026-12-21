@@ -58,13 +58,7 @@ jobs:
           set -euo pipefail
           mkdir -p "direct-final-${{ matrix.arch }}/trace"
           for rep in $(seq 1 "${{ inputs.reps || '2' }}"); do
-            order=$(python3 - "$rep" <<'PY'
-import random, sys
-x = ["base", "direct"]
-random.Random(77 + int(sys.argv[1])).shuffle(x)
-print("\n".join(x))
-PY
-)
+            order=$(python3 -c 'import random,sys; x=["base","direct"]; random.Random(77+int(sys.argv[1])).shuffle(x); print(" ".join(x))' "$rep")
             for label in $order; do
               mod="$RUNNER_TEMP/trace_base.ko"
               [ "$label" = direct ] && mod="$RUNNER_TEMP/trace_direct.ko"
