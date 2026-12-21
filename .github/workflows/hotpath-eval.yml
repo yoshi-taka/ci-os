@@ -1,0 +1,201 @@
+name: hotpath-eval
+
+# Round 1 hot-path evaluation for the three research areas. Core Engine runs
+# fused vs old metadata paths in one binary; VFS runs the current release
+# candidate module and the fused candidate on the same runner.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  core:
+    name: core hotpaths ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: x86_64 }
+          - { runner: ubuntu-24.04-arm, arch: arm64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: build Core hot-path benchmark
+        run: |
+          RUSTFLAGS='--cfg kernel_build' cargo build --release \
+            --manifest-path experiments/rust-fs/Cargo.toml \
+            -p kfs-engine-kernel --example ns_hotpaths
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq linux-tools-common linux-tools-generic "linux-tools-$(uname -r)" || true
+      - name: run Core hot-path A/B and PMU
+        shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          BIN=experiments/rust-fs/target/release/examples/ns_hotpaths
+          mkdir -p hotpath-core
+          python3 - "$BIN" "$ARCH" > hotpath-core/hotpath-core.csv <<'PY'
+          import csv, math, os, re, subprocess, sys
+          bin_path, arch = sys.argv[1], sys.argv[2]
+          modes = [
+              "lookup_old", "lookup_fused",
+              "open_existing_old", "open_existing_fused",
+              "stat_old", "stat_fused",
+              "create_old", "create_fused",
+              "write_size_old", "write_size_fused",
+          ]
+          events = [
+              ("cycles", "cycles_per_op"),
+              ("instructions", "instructions_per_op"),
+              ("cache-references", "cache_references_per_op"),
+              ("cache-misses", "cache_misses_per_op"),
+              ("L1-dcache-loads", "L1_dcache_loads_per_op"),
+              ("L1-dcache-load-misses", "L1_dcache_load_misses_per_op"),
+              ("branch-instructions", "branch_instructions_per_op"),
+              ("branch-misses", "branch_misses_per_op"),
+          ]
+          cols = [
+              "arch", "pmu_available", "mode", "name_len", "n", "dirs",
+              "ops", "ns_per_op", "build_ns", "mem_bytes",
+          ] + [c for _, c in events]
+
+          def parse_out(text):
+              line = next((l for l in text.splitlines() if l.startswith("mode=")), None)
+              if not line:
+                  raise RuntimeError(f"no benchmark output: {text[-400:]}")
+              d = {}
+              for part in line.split(","):
+                  if "=" in part:
+                      k, v = part.split("=", 1)
+                      d[k] = v
+              return d
+
+          def parse_perf(path):
+              vals = {}
+              if not os.path.exists(path):
+                  return vals
+              for line in open(path, errors="replace"):
+                  f = line.strip().split(",")
+                  if len(f) >= 3:
+                      try:
+                          v = float(f[0])
+                      except ValueError:
+                          continue
+                      vals[f[2]] = v
+              return vals
+
+          # Detect supported PMU events on arm64; x86 GitHub-hosted runners
+          # expose no hardware PMU, so no guessed values are emitted.
+          pmu = arch == "arm64"
+          if pmu:
+              probe = subprocess.run(
+                  ["sudo", "perf", "stat", "-x,", "-e", ",".join(e[0] for e in events),
+                   "-o", "/tmp/hotpath-pmu-probe.csv", "--", "true"],
+                  capture_output=True, text=True,
+              )
+              supported = parse_perf("/tmp/hotpath-pmu-probe.csv")
+              pmu = any(k in supported for k in (e[0] for e in events))
+          out = csv.DictWriter(sys.stdout, fieldnames=cols)
+          out.writeheader()
+          for name_len in (10, 16):
+              n, dirs, ops = 100000, 128, 2000000
+              base = {}
+              if pmu:
+                  subprocess.run(
+                      ["sudo", "perf", "stat", "-x,", "-e", ",".join(e[0] for e in events),
+                       "-o", "/tmp/hotpath-setup-perf.csv", "--", bin_path, "setup",
+                       str(n), str(dirs), "0", str(name_len)],
+                      check=True, capture_output=True, text=True,
+                  )
+                  base = parse_perf("/tmp/hotpath-setup-perf.csv")
+              for mode in modes:
+                  perf_path = "/tmp/hotpath-mode-perf.csv"
+                  cmd = [bin_path, mode, str(n), str(dirs), str(ops), str(name_len)]
+                  if pmu:
+                      cmd = ["sudo", "perf", "stat", "-x,", "-e", ",".join(e[0] for e in events),
+                             "-o", perf_path, "--"] + cmd
+                  r = subprocess.run(cmd, check=True, capture_output=True, text=True)
+                  d = parse_out(r.stdout)
+                  row = {
+                      "arch": arch,
+                      "pmu_available": "true" if pmu else "false",
+                      "mode": mode,
+                      "name_len": name_len,
+                      "n": d["n"],
+                      "dirs": d["dirs"],
+                      "ops": d["ops"],
+                      "ns_per_op": d["ns_per_op"],
+                      "build_ns": d["build_ns"],
+                      "mem_bytes": d["mem_bytes"],
+                  }
+                  vals = parse_perf(perf_path) if pmu else {}
+                  for ev, col in events:
+                      if pmu and ev in vals and ev in base:
+                          row[col] = f"{(vals[ev] - base[ev]) / ops:.6f}"
+                      else:
+                          row[col] = ""
+                  out.writerow(row)
+          PY
+          cat hotpath-core/hotpath-core.csv
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hotpath-core-${{ matrix.arch }}
+          path: hotpath-core/
+          retention-days: 30
+          if-no-files-found: warn
+
+  vfs:
+    name: vfs micro A/B ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: x86_64, rust_target: x86_64-unknown-none }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rust_target: aarch64-unknown-none }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+      - name: build current and baseline modules and micro benchmark
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential python3 time util-linux
+          sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
+          make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
+          OLD="$RUNNER_TEMP/ci-os-baseline"
+          git worktree add --detach "$OLD" 86a0bc8
+          make -j"$(nproc)" -C "$OLD/experiments/rust-freestanding/vfs_probe"
+          cp "$OLD/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" \
+            "$RUNNER_TEMP/rustfs_baseline.ko"
+          cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench \
+            experiments/bench/fs_body_bench.c
+      - name: run VFS micro A/B
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            "WORK=/tmp/hotpath-vfs-work-${ARCH}" \
+            "RUSTFS_KO_OLD=$RUNNER_TEMP/rustfs_baseline.ko" \
+            "FS_LIST=rustfs rustfs_old" \
+            SEED=1 REPS=2 \
+            timeout 1800 bash experiments/bench/fs_body_eval.sh micro hotpath-vfs
+          sudo chown -R "$(id -u):$(id -g)" hotpath-vfs || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hotpath-vfs-${{ matrix.arch }}
+          path: hotpath-vfs/
+          retention-days: 30
+          if-no-files-found: warn

@@ -330,3 +330,35 @@ fn node40_parent_aux_and_create_meta() {
     n.unlink(d, b"file").unwrap();
     assert_eq!(n.stat(f), None);
 }
+
+#[test]
+fn fused_lookup_open_and_create_paths_match_base_semantics() {
+    let mut n = ns();
+    let d = n.mkdir(ROOT, b"dir").unwrap();
+    // lookup_or_create creates once, then reports the existing inode.
+    let (f, created) = n.lookup_or_create(d, b"file", Kind::File).unwrap();
+    assert!(created);
+    let (f2, created2) = n.lookup_or_create(d, b"file", Kind::File).unwrap();
+    assert_eq!((f, f2, created2), (f, f, false));
+    assert_eq!(n.lookup_or_create(d, b"", Kind::File), Err(Error::Invalid));
+    assert_eq!(n.lookup_or_create(d, b"x", Kind::Dir), Err(Error::Invalid));
+
+    n.set_created_meta(f, 0o640, 77, true).unwrap();
+    let st = n.lookup_open(d, b"file").unwrap().unwrap();
+    assert_eq!((st.ino, st.parent, st.kind, st.mode, st.aux), (f, d, Kind::File, 0o640, 77));
+    assert_eq!(n.lookup_open(d, b"missing").unwrap(), None);
+    // lookup_open / open_stat each opened the node once.
+    n.close(f).unwrap();
+    n.close(f).unwrap();
+    let st2 = n.open_stat(f).unwrap().unwrap();
+    assert_eq!(st2.size, 0);
+    n.set_size_if_larger(f, 100).unwrap();
+    n.set_size_if_larger(f, 50).unwrap();
+    assert_eq!(n.stat(f).unwrap().size, 100);
+    n.close(f).unwrap();
+
+    // open_stat returns None once an unlinked node has no openers.
+    n.unlink(d, b"file").unwrap();
+    assert_eq!(n.stat(f), None);
+    assert_eq!(n.open_stat(f).unwrap(), None);
+}

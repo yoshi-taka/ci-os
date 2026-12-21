@@ -693,19 +693,11 @@ pub extern "C" fn rustfs_ns_lookup_iget(
     let _g = Guard::new(ctx);
     let Some(ns) = ns_of(ctx) else { return -5 };
     let name = unsafe { name_at(name, len) };
-    let ino = match ns.lookup(parent, name) {
-        Ok(Some(ino)) => ino,
+    let st = match ns.lookup_open(parent, name) {
+        Ok(Some(st)) => st,
         Ok(None) => return 0,
         Err(e) => return errno(e),
     };
-    let Some(st) = ns.stat(ino) else { return -2 };
-    let auxv = match ns.aux(ino) {
-        Ok(v) => v,
-        Err(e) => return errno(e),
-    };
-    if let Err(e) = ns.open(ino) {
-        return errno(e);
-    }
     unsafe {
         if let Some(v) = kind.as_mut() {
             *v = kind_code(st.kind);
@@ -720,10 +712,10 @@ pub extern "C" fn rustfs_ns_lookup_iget(
             *v = st.mode as u32;
         }
         if let Some(v) = aux.as_mut() {
-            *v = auxv;
+            *v = st.aux as u64;
         }
     }
-    ino as i64
+    st.ino as i64
 }
 
 /// Fetch inode metadata and mark the namespace node open in one lock. The VFS
@@ -754,26 +746,39 @@ pub extern "C" fn rustfs_ns_lookup_or_create_file(
     let Some(ns) = ns_of(ctx) else { return -5 };
     let name = unsafe { name_at(name, len) };
     let mut made = 0u8;
-    let (ino, k, nl, sz, md, ax) = match ns.lookup(parent, name) {
-        Ok(Some(ino)) => {
-            let Some(st) = ns.stat(ino) else { return -2 };
-            let auxv = match ns.aux(ino) {
-                Ok(v) => v,
-                Err(e) => return errno(e),
-            };
-            if let Err(e) = ns.open(ino) {
-                return errno(e);
-            }
-            (ino, kind_code(st.kind), st.nlink, st.size, st.mode as u32, auxv)
+    let (ino, k, nl, sz, md, ax) = if !create {
+        match ns.lookup_open(parent, name) {
+            Ok(Some(st)) => (
+                st.ino,
+                kind_code(st.kind),
+                st.nlink,
+                st.size,
+                st.mode as u32,
+                st.aux as u64,
+            ),
+            Ok(None) => return 0,
+            Err(e) => return errno(e),
         }
-        Ok(None) => {
-            if !create {
-                return 0;
-            }
-            let ino = match ns.create(parent, name, namespace::Kind::File) {
-                Ok(ino) => ino,
+    } else {
+        let (ino, new_file) = match ns.lookup_or_create(parent, name, namespace::Kind::File) {
+            Ok(v) => v,
+            Err(e) => return errno(e),
+        };
+        if !new_file {
+            let st = match ns.open_stat(ino) {
+                Ok(Some(st)) => st,
+                Ok(None) => return -2,
                 Err(e) => return errno(e),
             };
+            (
+                ino,
+                kind_code(st.kind),
+                st.nlink,
+                st.size,
+                st.mode as u32,
+                st.aux as u64,
+            )
+        } else {
             let Some(h) = alloc_file_data(ctx) else {
                 let _ = ns.unlink(parent, name);
                 return -12;
@@ -788,7 +793,6 @@ pub extern "C" fn rustfs_ns_lookup_or_create_file(
             made = 1;
             (ino, kind_code(namespace::Kind::File), 1u32, 0u64, mode & 0o7777, h as u64 + 1)
         }
-        Err(e) => return errno(e),
     };
     unsafe {
         *created = made;
@@ -823,14 +827,11 @@ pub extern "C" fn rustfs_ns_iget(
 ) -> i64 {
     let _g = Guard::new(ctx);
     let Some(ns) = ns_of(ctx) else { return -5 };
-    let Some(st) = ns.stat(ino) else { return -2 };
-    let auxv = match ns.aux(ino) {
-        Ok(v) => v,
+    let st = match ns.open_stat(ino) {
+        Ok(Some(st)) => st,
+        Ok(None) => return -2,
         Err(e) => return errno(e),
     };
-    if let Err(e) = ns.open(ino) {
-        return errno(e);
-    }
     unsafe {
         if let Some(v) = kind.as_mut() {
             *v = kind_code(st.kind);
@@ -845,7 +846,7 @@ pub extern "C" fn rustfs_ns_iget(
             *v = st.mode as u32;
         }
         if let Some(v) = aux.as_mut() {
-            *v = auxv;
+            *v = st.aux as u64;
         }
     }
     0
@@ -1690,9 +1691,7 @@ pub extern "C" fn rustfs_write_commit(
     }
     if let Some(ns) = ns_of(ctx) {
         let end = pos.saturating_add(len);
-        if ns.stat(ino).is_some_and(|st| end > st.size) {
-            let _ = ns.set_size(ino, end);
-        }
+        let _ = ns.set_size_if_larger(ino, end);
     }
     0
 }
