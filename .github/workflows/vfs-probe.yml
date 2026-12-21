@@ -78,7 +78,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [empty, rust_call, register, small_bss, no_neon]
+        variant: [mount, basic, mmap, clone]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 4
     steps:
@@ -86,48 +86,57 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-unknown-none
-      - name: build and bounded insmod
+      - name: build and bounded operation
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq build-essential python3
           sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
-          python3 - "${{ matrix.variant }}" <<'PATCH'
-          import sys
-          variant = sys.argv[1]
-          p = "experiments/rust-freestanding/vfs_probe/vfs_probe_main.c"
-          s = open(p).read()
-          if variant in ("empty", "rust_call", "register"):
-              start = s.index("static int __init rustfs_probe_init(void)")
-              end = s.index("static void __exit rustfs_probe_exit", start)
-              if variant == "empty":
-                  body = 'static int __init rustfs_probe_init(void) { pr_info("rustfs: diag empty init\\n"); return 0; }\n\n'
-              elif variant == "rust_call":
-                  body = 'static int __init rustfs_probe_init(void) { pr_info("rustfs: diag rust_call %llu %llu\\n", rustfs_ctx_size(), rustfs_ctx_max()); return 0; }\n\n'
-              else:
-                  body = 'static int __init rustfs_probe_init(void) { pr_info("rustfs: diag register\\n"); return register_filesystem(&rustfs_fs_type); }\n\n'
-              s = s[:start] + body + s[end:]
-          elif variant == "small_bss":
-              s = s.replace("#define RUSTFS_MAX_CTX 64", "#define RUSTFS_MAX_CTX 8")
-              rp = "experiments/rust-freestanding/vfs_probe/vfs_probe_rust.rs"
-              r = open(rp).read().replace("const MAX_CTX: usize = 64;", "const MAX_CTX: usize = 8;")
-              open(rp, "w").write(r)
-          elif variant == "no_neon":
-              mp = "experiments/rust-freestanding/vfs_probe/Makefile"
-              m = open(mp).read().replace("RUST_SIMD := -C target-feature=-neon", "RUST_SIMD :=")
-              open(mp, "w").write(m)
-          open(p, "w").write(s)
-          PATCH
           make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
-          sudo sh -c '
+          sudo env VARIANT="${{ matrix.variant }}" sh -c '
+            set -x
             dmesg -c > /dev/null 2>&1 || true
-            echo "diag: loading"
-            timeout -k 3 15 insmod experiments/rust-freestanding/vfs_probe/rustfs_probe.ko &
-            p=$!
-            for i in $(seq 1 30); do
-              kill -0 "$p" 2>/dev/null || break
-              sleep 0.5
-            done
-            echo "diag: insmod wait done"
-            dmesg | tail -20
-            if [ -d /sys/module/rustfs_probe ]; then echo DIAG_OK; else echo DIAG_FAIL; fi
+            rm -rf /tmp/rf-m /tmp/rf.img /tmp/rf.img.priv.*
+            mkdir -p /tmp/rf-m
+            insmod experiments/rust-freestanding/vfs_probe/rustfs_probe.ko
+            truncate -s 128M /tmp/rf.img
+            mount -t rustfs /tmp/rf.img /tmp/rf-m
+            echo "mounted"
+            case "$VARIANT" in
+              mount)
+                ls -la /tmp/rf-m > /dev/null
+                ;;
+              basic)
+                echo hello > /tmp/rf-m/f
+                test "$(cat /tmp/rf-m/f)" = hello
+                mkdir /tmp/rf-m/d
+                mv /tmp/rf-m/f /tmp/rf-m/d/g
+                ln -s d/g /tmp/rf-m/s
+                test "$(readlink /tmp/rf-m/s)" = d/g
+                rm /tmp/rf-m/d/g /tmp/rf-m/s
+                rmdir /tmp/rf-m/d
+                ;;
+              mmap)
+                dd if=/dev/zero of=/tmp/rf-m/m bs=4096 count=256 status=none
+                python3 - /tmp/rf-m/m <<"PY"
+          import mmap, os, sys
+          p = sys.argv[1]
+          with open(p, "r+b") as f:
+              fd = f.fileno()
+              with mmap.mmap(fd, 0, prot=mmap.PROT_READ | mmap.PROT_WRITE) as m:
+                  assert bytes(m[:4096]) == b"\\0" * 4096
+                  m[0:4] = b"TEST"
+                  os.pwrite(fd, b"ENGN", 4096)
+                  os.fsync(fd)
+                  assert m[4096:4100] == b"ENGN"
+                  m.flush()
+              os.ftruncate(fd, 16384)
+          PY
+                ;;
+              clone)
+                echo base > /tmp/rf-m/f
+                ;;
+            esac
+            umount /tmp/rf-m
+            rmmod rustfs_probe
+            echo DIAG_OK
           '
