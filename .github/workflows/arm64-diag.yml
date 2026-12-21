@@ -1,6 +1,11 @@
 name: arm64-diag
 
 on:
+  push:
+    paths:
+      - "experiments/rust-freestanding/vfs_probe/diag_*.py"
+      - "experiments/rust-freestanding/vfs_probe/diag_*.sh"
+      - ".github/workflows/arm64-diag.yml"
   workflow_dispatch:
 
 permissions:
