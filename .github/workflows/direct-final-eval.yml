@@ -1,0 +1,282 @@
+name: direct-final-eval
+
+# Clean-baseline final A/B for sparse linear direct mapping (86a0bc8 + direct
+# only). Covers trace (extents/moves/memory/logical size/backing/disk I/O),
+# micro/disk/mmap, 128/256/512 MiB memory limits, npm/pnpm/cargo and Agent
+# workloads, with randomized order and repetitions on one runner.
+on:
+  workflow_dispatch:
+    inputs:
+      reps:
+        description: "repetitions for trace/micro/disk/mmap"
+        default: "2"
+      workload_reps:
+        description: "repetitions for workloads/memory"
+        default: "2"
+      seed:
+        description: "shuffle seed"
+        default: "1"
+
+permissions:
+  contents: read
+
+jobs:
+  trace:
+    name: direct-trace ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+            rust_target: x86_64-unknown-none
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            rust_target: aarch64-unknown-none
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+      - name: install tools and headers
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential python3 time git
+          sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
+      - name: build trace baseline and direct modules
+        run: |
+          make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe EXTENT_TRACE=1 EXTENT_DIRECT=1
+          cp experiments/rust-freestanding/vfs_probe/rustfs_probe.ko "$RUNNER_TEMP/trace_direct.ko"
+          BASE="$RUNNER_TEMP/trace-base"
+          git worktree add --detach "$BASE" HEAD
+          make -j"$(nproc)" -C "$BASE/experiments/rust-freestanding/vfs_probe" EXTENT_TRACE=1 EXTENT_DIRECT=0
+          cp "$BASE/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" "$RUNNER_TEMP/trace_base.ko"
+      - name: run randomized trace A/B
+        run: |
+          set -euo pipefail
+          mkdir -p "direct-final-${{ matrix.arch }}/trace"
+          for rep in $(seq 1 "${{ inputs.reps || '2' }}"); do
+            order=$(python3 - "$rep" <<'PY'
+import random, sys
+x = ["base", "direct"]
+random.Random(77 + int(sys.argv[1])).shuffle(x)
+print("\n".join(x))
+PY
+)
+            for label in $order; do
+              mod="$RUNNER_TEMP/trace_base.ko"
+              [ "$label" = direct ] && mod="$RUNNER_TEMP/trace_direct.ko"
+              sudo env "PATH=$PATH" "HOME=$HOME" \
+                RUSTFS_KO="$mod" \
+                WORK="/tmp/direct-trace-work-${label}-${rep}" \
+                TRACE_COMMIT=3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f \
+                timeout -k 20 900 bash experiments/bench/extent_trace.sh \
+                "direct-final-${{ matrix.arch }}/trace/r${rep}-${label}"
+            done
+          done
+          sudo chown -R "$(id -u):$(id -g)" "direct-final-${{ matrix.arch }}" || true
+      - name: kernel log
+        if: always()
+        run: sudo sh -c 'mkdir -p "direct-final-${{ matrix.arch }}" && dmesg > "direct-final-${{ matrix.arch }}/dmesg-trace.txt"' || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: direct-trace-${{ matrix.arch }}
+          path: direct-final-${{ matrix.arch }}/
+          retention-days: 30
+          if-no-files-found: warn
+
+  micro-disk-mmap:
+    name: direct-micro-disk-mmap ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+            rust_target: x86_64-unknown-none
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            rust_target: aarch64-unknown-none
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    env:
+      WORK: /tmp/direct-final-work-actions
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+      - name: build normal candidate and baseline modules
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential python3 time util-linux procps git
+          sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
+          make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
+          cp experiments/rust-freestanding/vfs_probe/rustfs_probe.ko "$RUNNER_TEMP/direct.ko"
+          BASE="$RUNNER_TEMP/base-86a0bc8"
+          git worktree add --detach "$BASE" 86a0bc8
+          make -j"$(nproc)" -C "$BASE/experiments/rust-freestanding/vfs_probe"
+          cp "$BASE/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" "$RUNNER_TEMP/base.ko"
+          cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
+          cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_mmap experiments/bench/fs_body_mmap.c
+      - name: micro, disk and mmap A/B
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            RUSTFS_KO="$RUNNER_TEMP/direct.ko" RUSTFS_KO_OLD="$RUNNER_TEMP/base.ko" \
+            FS_LIST="rustfs_old rustfs ext4 tmpfs" \
+            SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '2' }}" \
+            bash experiments/bench/fs_body_eval.sh micro "direct-final-${{ matrix.arch }}"
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            RUSTFS_KO="$RUNNER_TEMP/direct.ko" RUSTFS_KO_OLD="$RUNNER_TEMP/base.ko" \
+            FS_LIST="rustfs_old rustfs ext4 tmpfs" \
+            SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '2' }}" \
+            bash experiments/bench/fs_body_eval.sh disk "direct-final-${{ matrix.arch }}"
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            RUSTFS_KO="$RUNNER_TEMP/direct.ko" RUSTFS_KO_OLD="$RUNNER_TEMP/base.ko" \
+            FS_LIST="rustfs_old rustfs ext4 tmpfs" \
+            SEED="${{ inputs.seed || '1' }}" MMAP_REPS="${{ inputs.reps || '2' }}" \
+            bash experiments/bench/fs_body_eval.sh mmap "direct-final-${{ matrix.arch }}"
+          sudo chown -R "$(id -u):$(id -g)" "direct-final-${{ matrix.arch }}" || true
+      - name: kernel log
+        if: always()
+        run: sudo sh -c 'mkdir -p "direct-final-${{ matrix.arch }}" && dmesg > "direct-final-${{ matrix.arch }}/dmesg-piece.txt"' || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: direct-piece-${{ matrix.arch }}
+          path: direct-final-${{ matrix.arch }}/
+          retention-days: 30
+          if-no-files-found: warn
+
+  memory:
+    name: direct-memory ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+            rust_target: x86_64-unknown-none
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            rust_target: aarch64-unknown-none
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    env:
+      WORK: /tmp/direct-memory-work-actions
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+      - name: build modules
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential python3 time util-linux procps git
+          sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
+          make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
+          cp experiments/rust-freestanding/vfs_probe/rustfs_probe.ko "$RUNNER_TEMP/direct.ko"
+          BASE="$RUNNER_TEMP/base-86a0bc8"
+          git worktree add --detach "$BASE" 86a0bc8
+          make -j"$(nproc)" -C "$BASE/experiments/rust-freestanding/vfs_probe"
+          cp "$BASE/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" "$RUNNER_TEMP/base.ko"
+          cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
+      - name: 128/256/512 MiB memory A/B
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            RUSTFS_KO="$RUNNER_TEMP/direct.ko" RUSTFS_KO_OLD="$RUNNER_TEMP/base.ko" \
+            FS_LIST="rustfs_old rustfs ext4 tmpfs" \
+            MEM_LIMITS="128M 256M 512M" MEM_REPS="${{ inputs.workload_reps || '2' }}" \
+            SEED="${{ inputs.seed || '1' }}" \
+            bash experiments/bench/fs_body_eval.sh memory "direct-final-${{ matrix.arch }}"
+          sudo chown -R "$(id -u):$(id -g)" "direct-final-${{ matrix.arch }}" || true
+      - name: kernel log
+        if: always()
+        run: sudo sh -c 'mkdir -p "direct-final-${{ matrix.arch }}" && dmesg > "direct-final-${{ matrix.arch }}/dmesg-memory.txt"' || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: direct-memory-${{ matrix.arch }}
+          path: direct-final-${{ matrix.arch }}/
+          retention-days: 30
+          if-no-files-found: warn
+
+  workloads:
+    name: direct-workloads ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+            rust_target: x86_64-unknown-none
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            rust_target: aarch64-unknown-none
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    env:
+      WORK: /tmp/direct-workload-work-actions
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: build modules and benchmarks
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential python3 time util-linux procps git nodejs npm
+          sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
+          sudo env "PATH=$PATH" npm install -g pnpm
+          make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
+          cp experiments/rust-freestanding/vfs_probe/rustfs_probe.ko "$RUNNER_TEMP/direct.ko"
+          BASE="$RUNNER_TEMP/base-86a0bc8"
+          git worktree add --detach "$BASE" 86a0bc8
+          make -j"$(nproc)" -C "$BASE/experiments/rust-freestanding/vfs_probe"
+          cp "$BASE/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" "$RUNNER_TEMP/base.ko"
+          cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
+      - name: npm/pnpm/cargo workloads A/B
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            RUSTFS_KO="$RUNNER_TEMP/direct.ko" RUSTFS_KO_OLD="$RUNNER_TEMP/base.ko" \
+            FS_LIST="rustfs_old rustfs ext4 tmpfs" \
+            WORKLOADS="npm pnpm cargo" WORKLOAD_REPS="${{ inputs.workload_reps || '2' }}" \
+            SEED="${{ inputs.seed || '1' }}" \
+            bash experiments/bench/fs_body_eval.sh workloads "direct-final-${{ matrix.arch }}"
+          sudo chown -R "$(id -u):$(id -g)" "direct-final-${{ matrix.arch }}" || true
+      - name: Agent read/update workloads A/B
+        run: |
+          PWORK=/tmp/direct-agent-work-actions
+          mkdir -p "$PWORK"
+          git clone -q https://github.com/BurntSushi/ripgrep "$PWORK/src"
+          rm -rf "$PWORK/src/.git"
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            CARGO_HOME="$PWORK/cargo-home" PAR_SRC="$PWORK/src" PAR_WORK="$PWORK/work" \
+            PAR_REPS="${{ inputs.workload_reps || '2' }}" \
+            PAR_WORKLOADS="agent_read agent_p1 agent_p8" \
+            PAR_FS_LIST="rustfs_old rustfs ext4 tmpfs" \
+            RUSTFS_KO="$RUNNER_TEMP/direct.ko" RUSTFS_KO_OLD="$RUNNER_TEMP/base.ko" \
+            bash experiments/bench/parallel_workloads.sh "direct-final-${{ matrix.arch }}/agent"
+          sudo chown -R "$(id -u):$(id -g)" "direct-final-${{ matrix.arch }}" || true
+      - name: kernel log
+        if: always()
+        run: sudo sh -c 'mkdir -p "direct-final-${{ matrix.arch }}" && dmesg > "direct-final-${{ matrix.arch }}/dmesg-workloads.txt"' || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: direct-workloads-${{ matrix.arch }}
+          path: direct-final-${{ matrix.arch }}/
+          retention-days: 30
+          if-no-files-found: warn
