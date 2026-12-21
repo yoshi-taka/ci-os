@@ -78,9 +78,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [normal, skip_all, no_backing, no_commit]
+        variant: [full_body, fixed_body]
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 6
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -96,21 +96,24 @@ jobs:
           v = sys.argv[1]
           p = "experiments/rust-freestanding/vfs_probe/vfs_probe_main.c"
           s = open(p).read()
-          if v == "skip_all":
-              a = "n = rustfs_backing_write(m, doffs[i], from, l);"
-              s = s.replace(a, "n = (ssize_t)l;", 1)
-              s = s.replace("if (is_new[i] && n > 0) {", "if (0) {", 1)
-          elif v == "no_backing":
-              a = "kfs_stat_backing_call();\n\tn = vfs_iter_write(f, &sub, &pos, 0);"
-              if a not in s:
-                  raise SystemExit("no_backing anchor")
-              s = s.replace(a, "kfs_stat_backing_call();\n\tn = (ssize_t)total;", 1)
-          elif v == "no_commit":
-              s = s.replace("if (is_new[i] && n > 0) {", "if (0) {", 1)
+          a = "while (left) {\n\t\tu64 doffs[RUSTFS_IO_SEGS], lens[RUSTFS_IO_SEGS];"
+          b = "if (left) {\n\t\tu64 d2[2], l2[2]; u8 n2[2]; u32 c2 = 0;\n\t\ts64 rr = rustfs_write_prepare(ctx, h, (u64)pos, (u64)left, d2, l2, n2, 2, &c2);\n\t\tpr_info(\"rustfs: diag wp rr=%lld c=%u l0=%llu new0=%u\\n\", (long long)rr, c2, (unsigned long long)l2[0], n2[0]);\n\t\treturn -EIO;\n\t}\n\twhile (left) {\n\t\tu64 doffs[RUSTFS_IO_SEGS], lens[RUSTFS_IO_SEGS];"
+          if a not in s:
+              raise SystemExit("prep_log anchor")
+          s = s.replace(a, b, 1)
           open(p, "w").write(s)
+          if v == "fixed_body":
+              rp = "experiments/rust-freestanding/vfs_probe/vfs_probe_rust.rs"
+              r = open(rp).read()
+              a = "    let Some(end) = pos.checked_add(len) else { return -75 };"
+              b = "    unsafe { doffs.write(0); lens.write(len); is_new.write(0); *count = 1; }\n    return len as i64;\n    let Some(end) = pos.checked_add(len) else { return -75 };"
+              if a not in r:
+                  raise SystemExit("fixed_body anchor")
+              r = r.replace(a, b, 1)
+              open(rp, "w").write(r)
           PATCH
           make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
-          sudo env VARIANT="${{ matrix.variant }}" sh -c '
+          sudo sh -c '
             set -x
             dmesg -c > /dev/null 2>&1 || true
             rm -rf /tmp/rf-m /tmp/rf.img /tmp/rf.img.priv.*
@@ -120,6 +123,7 @@ jobs:
             mount -t rustfs /tmp/rf.img /tmp/rf-m
             touch /tmp/rf-m/f
             echo hello > /tmp/rf-m/f || echo WRITE_ERR
+            dmesg | tail -8
             echo DIAG_OK
             exit 0
           '
