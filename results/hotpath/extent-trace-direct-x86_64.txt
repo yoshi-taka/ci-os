@@ -1,0 +1,27 @@
+variant=direct commit=394b5b9 source=3e85c6c arch=x86_64
+files=1452 pre_trunc_files=15 pre_trunc_exact=15 write_only=1437 trunc_only=0 writes=5408 write_bytes=284199085 overwrite_bytes=165216459 new_bytes=118982626 allocs=1542 alloc_bytes=63221773 interleave_events=0 interleave_allocs=0 extents=1745 mapped_bytes=501293069 holes_bytes=119974136 phys_gap_pairs=263 logical_gap_pairs=30 files_gt1=177 files_gt8=1 max_extents=9 pre_trunc_size_sum=120895736 pre_trunc_mapped_sum=921600
+ wsize=795,148,364,1228,295,309,311,943,960,339,58,0 offset=1674,3902,159,15 align=1066,1681,3003
+files=391 pre_trunc_files=5 pre_trunc_exact=5 write_only=386 trunc_only=0 writes=2878 write_bytes=91326635 overwrite_bytes=60932325 new_bytes=30394310 allocs=403 alloc_bytes=24200279 interleave_events=0 interleave_allocs=0 extents=455 mapped_bytes=137311319 holes_bytes=86216744 phys_gap_pairs=52 logical_gap_pairs=12 files_gt1=35 files_gt8=0 max_extents=8 pre_trunc_size_sum=86523944 pre_trunc_mapped_sum=307200
+ wsize=96,35,95,1633,48,47,57,380,514,93,4,0 offset=456,2502,36,8 align=1628,440,934
+--- build top
+ino,extents,trace_size,trace_mapped,stat_size,path
+1505,9,9576938,16711732,9576938,oss/target/debug/incremental/ignore-25qupcvt1wdig/s-hpaoexaizb-00s1ebw-43slk18winwpi3a4ykisgiia9/dep-graph.bin
+1093,7,5518589,8323124,5518589,oss/target/debug/incremental/grep_printer-3ewx47z0dj377/s-hpaoewtigk-0re1a6r-dnh5hyfi1fyewshxqtfsy6pg5/dep-graph.bin
+809,7,4838683,8323152,4838683,oss/target/debug/incremental/globset-3a0iu6mm1ywbm/s-hpaoew0c47-050q48z-6grixoi2e19d3h04xcqv8v9hc/dep-graph.bin
+1127,7,3281099,4128821,3281099,oss/target/debug/incremental/grep_cli-3bfjfnxyp49lz/s-hpaoewzlmr-08ntld9-f2lwt7868yxtgbxla2n8l1yfj/dep-graph.bin
+1768,6,19562568,33488957,19562568,oss/target/debug/incremental/rg-1q1v9xdrmm5kc/s-hpaoexvrwb-1yi9fq6-1ewufhqm0v5eo4j2wnxwl4yy2/dep-graph.bin
+813,6,4853465,8388607,4853465,oss/target/debug/build/serde_core/53990ab79f2239db/out/libserde_core-53990ab79f2239db.rmeta
+1136,6,2950701,4128832,2950701,oss/target/debug/incremental/grep_regex-2sp4nfzj6vvkm/s-hpaoewzspd-0x4z58g-37zh8eg3k2ef2gxwryk7b0j6g/dep-graph.bin
+1029,6,2770483,4128831,2770483,oss/target/debug/incremental/grep_searcher-0o01txtnjvl8f/s-hpaoewl7a5-0q5b4zf-en1qh58wen90nz4l79b2vyqcp/dep-graph.bin
+--- test top
+ino,extents,trace_size,trace_mapped,stat_size,path
+2149,8,16153385,16711741,16153385,oss/target/debug/incremental/rg-0u09qe1vbt41o/s-hpaof0dedd-17pjnhw-dmfahtnu6uwfwaxolhn57p27s/dep-graph.bin
+2152,7,15148589,16711762,15148589,oss/target/debug/incremental/integration-2pk7d7dq5u4qt/s-hpaof0ddyo-0peo4cu-9e83neudxk0m03rfor6x2mf1u/dep-graph.bin
+2317,5,7353171,8388594,7353171,oss/target/debug/incremental/rg-0u09qe1vbt41o/s-hpaof0dedd-17pjnhw-dmfahtnu6uwfwaxolhn57p27s/query-cache.bin
+2467,4,12084490,16777204,12084490,oss/target/debug/incremental/integration-2pk7d7dq5u4qt/s-hpaof0ddyo-0peo4cu-9e83neudxk0m03rfor6x2mf1u/query-cache.bin
+2334,3,39880392,61440,39880392,oss/target/debug/build/ripgrep/3320e614cb1800bf/out/rg-3320e614cb1800bf
+2473,3,28087480,61440,28087480,oss/target/debug/build/ripgrep/f43e7eaab7db57cd/out/integration-f43e7eaab7db57cd
+2161,3,9290416,61440,9290416,oss/target/debug/build/serde_derive/037838a5fdb99693/out/libserde_derive-037838a5fdb99693.so
+2105,3,4661304,61440,4661304,oss/target/debug/build/proc-macro2/34d23cece63dbdfb/out/build_script_build
+timing build (s,user,sys,maxrss_kb): 10.71,21.74,3.03,347436
+timing test  (s,user,sys,maxrss_kb): 4.57,8.22,0.94,330672
