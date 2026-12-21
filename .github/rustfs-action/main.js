@@ -5,6 +5,7 @@ const crypto = require("crypto");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const zlib = require("zlib");
 
 const startedNs = process.hrtime.bigint();
 const actionPath = process.env.GITHUB_ACTION_PATH || path.resolve(__dirname, "../..");
@@ -15,6 +16,7 @@ const trustedRoot = path.join(actionPath, ".github/rustfs-action/trusted_root.js
 // Step timings in milliseconds, recorded in the log and the `timings` output.
 // `total_ms` runs from the first line of this action to the mounted workspace.
 const timings = {};
+let moduleOrigin = "none";
 
 function since(t0) {
   return Math.round((Number(process.hrtime.bigint() - t0) / 1e6) * 10) / 10;
@@ -66,6 +68,7 @@ function unsupported(msg, fallback) {
     output("mounted", "false");
     output("fallback", "true");
     output("module-source", "fallback");
+    output("module-origin", "none");
     output("timings", timingsText());
     process.exit(0);
   }
@@ -424,21 +427,139 @@ async function fetchBuffer(url) {
   return Buffer.from(await res.arrayBuffer());
 }
 
+// A single *.bundle contains the module bytes, its sha256 and the signed
+// attestation JSONL. Decoding does not skip verification: the caller still
+// checks the module hash, modinfo compatibility and the Sigstore attestation
+// bound to the extracted module bytes.
+function decode_module_bundle(raw, expectedName) {
+  let doc;
+  try {
+    doc = JSON.parse(zlib.gunzipSync(raw).toString("utf8"));
+  } catch (e) {
+    return { error: `cannot decode module bundle: ${e.message}` };
+  }
+  if (!doc || doc.format !== "rustfs-module-bundle/1") {
+    return { error: "unexpected module bundle format" };
+  }
+  if (doc.name !== expectedName) {
+    return { error: `bundle module name "${doc.name}" is not ${expectedName}` };
+  }
+  if (typeof doc.sha256 !== "string" || !/^[0-9a-fA-F]{64}$/.test(doc.sha256)) {
+    return { error: "invalid bundle sha256" };
+  }
+  if (
+    typeof doc.module_b64 !== "string" ||
+    typeof doc.attestation_jsonl !== "string" ||
+    !doc.attestation_jsonl.trim()
+  ) {
+    return { error: "module bundle is missing module or attestation data" };
+  }
+  let moduleBytes;
+  try {
+    moduleBytes = Buffer.from(doc.module_b64, "base64");
+  } catch (e) {
+    return { error: `cannot decode bundled module: ${e.message}` };
+  }
+  if (!moduleBytes.length) return { error: "bundled module is empty" };
+  const digest = crypto.createHash("sha256").update(moduleBytes).digest("hex");
+  if (digest !== doc.sha256.toLowerCase()) {
+    return { error: `bundle module sha256 mismatch (${digest} != ${doc.sha256})` };
+  }
+  return {
+    moduleBytes,
+    sha256: digest,
+    attestation: doc.attestation_jsonl,
+  };
+}
+
+function materialize_module_bundle(raw, expectedName) {
+  const decoded = decode_module_bundle(raw, expectedName);
+  if (decoded.error) {
+    warn(decoded.error);
+    return null;
+  }
+  const dir = path.join(runnerTemp, "rustfs-module");
+  fs.mkdirSync(dir, { recursive: true });
+  const p = path.join(dir, expectedName);
+  const attestationPath = `${p}.attestation.jsonl`;
+  fs.writeFileSync(p, decoded.moduleBytes);
+  fs.writeFileSync(attestationPath, decoded.attestation);
+  return { p, attestationPath, sha256: decoded.sha256 };
+}
+
+function verify_materialized_module(m, label) {
+  let why = verify_module(m.p, m.sha256);
+  if (!why) why = verify_attestation(m.p, m.attestationPath);
+  if (why) {
+    warn(`${label} rejected: ${why}`);
+    return null;
+  }
+  return m.p;
+}
+
+function load_bundled_module() {
+  const name = `rustfs_probe-${release}-${arch}-r${fsRev}.ko`;
+  const bundlePath = path.join(
+    actionPath,
+    ".github/rustfs-action/modules",
+    name.replace(/\.ko$/, ".bundle"),
+  );
+  if (!fs.existsSync(bundlePath)) return null;
+  const tv = process.hrtime.bigint();
+  let raw;
+  try {
+    raw = fs.readFileSync(bundlePath);
+  } catch (e) {
+    warn(`bundled module unreadable: ${e.message}`);
+    return null;
+  }
+  const m = materialize_module_bundle(raw, name);
+  const p = m ? verify_materialized_module(m, `bundled module ${name}`) : null;
+  timing("verify", tv);
+  if (!p) return null;
+  console.log(`Using bundled module ${name} (${m.sha256})`);
+  return p;
+}
+
 async function fetch_release_module() {
   // Only auto-fetch when the action itself comes from the trusted repository,
   // so a fork cannot redirect the module source.
   if (process.env.GITHUB_ACTION_REPOSITORY !== expectedRepo) return null;
+  const name = `rustfs_probe-${release}-${arch}-r${fsRev}.ko`;
+  const bundleName = name.replace(/\.ko$/, ".bundle");
   const dir = path.join(runnerTemp, "rustfs-module");
   fs.mkdirSync(dir, { recursive: true });
-  const name = `rustfs_probe-${release}-${arch}-r${fsRev}.ko`;
   const base = `https://github.com/${expectedRepo}/releases/download/modules`;
+  const td = process.hrtime.bigint();
+
+  // Prefer the single distribution bundle (one request, contains module,
+  // sha256 and signed attestation). Older releases without a bundle fall back
+  // to the legacy three assets.
+  let rawBundle = null;
+  try {
+    rawBundle = await fetchBuffer(`${base}/${bundleName}`);
+  } catch (e) {
+    console.log(
+      `rustfs-action: no release module bundle for ${release} (${arch}, r${fsRev}): ${e.message}; trying legacy assets`,
+    );
+  }
+  if (rawBundle) {
+    timing("download", td);
+    const tv = process.hrtime.bigint();
+    const m = materialize_module_bundle(rawBundle, name);
+    const p = m ? verify_materialized_module(m, `release module ${name}`) : null;
+    timing("verify", tv);
+    if (!p) return null;
+    console.log(`Using release module bundle ${bundleName} (${m.sha256})`);
+    return p;
+  }
+
   const p = path.join(dir, name);
   const shaPath = `${p}.sha256`;
   const bundlePath = `${p}.attestation.jsonl`;
-  const td = process.hrtime.bigint();
   let blobs;
   try {
-    // Module, digest text and signed attestation bundle are fetched together.
+    // Legacy layout: module, digest text and signed attestation fetched together.
     blobs = await Promise.all([
       fetchBuffer(`${base}/${name}`),
       fetchBuffer(`${base}/${name}.sha256`),
@@ -504,22 +625,32 @@ async function main() {
     if (why) unsupported(`prebuilt module rejected: ${why}`, fallback);
     ko = prebuilt;
     moduleSource = "prebuilt";
+    moduleOrigin = "explicit";
     console.log(`Using prebuilt ${prebuilt}`);
   } else {
-    const fromRelease = await fetch_release_module();
-    if (fromRelease) {
-      ko = fromRelease;
+    const bundled = load_bundled_module();
+    if (bundled) {
+      ko = bundled;
       moduleSource = "prebuilt";
+      moduleOrigin = "bundled";
     } else {
-      // Only the source-build path needs kernel headers and rustc.
-      ensure_build_environment();
-      const tb = process.hrtime.bigint();
-      if (!run("make", makeArgs)) {
+      const fromRelease = await fetch_release_module();
+      if (fromRelease) {
+        ko = fromRelease;
+        moduleSource = "prebuilt";
+        moduleOrigin = "release";
+      } else {
+        // Only the source-build path needs kernel headers and rustc.
+        ensure_build_environment();
+        const tb = process.hrtime.bigint();
+        if (!run("make", makeArgs)) {
+          timing("build", tb);
+          unsupported("module build failed", fallback);
+        }
         timing("build", tb);
-        unsupported("module build failed", fallback);
+        moduleSource = "build";
+        moduleOrigin = "build";
       }
-      timing("build", tb);
-      moduleSource = "build";
     }
   }
 
@@ -549,8 +680,9 @@ async function main() {
   output("mounted", "true");
   output("fallback", "false");
   output("module-source", moduleSource);
+  output("module-origin", moduleOrigin);
   output("timings", timingsText());
-  console.log(`RustFS workspace mounted at ${mountPoint} (module-source=${moduleSource}, ${timingsText()})`);
+  console.log(`RustFS workspace mounted at ${mountPoint} (module-source=${moduleSource}, module-origin=${moduleOrigin}, ${timingsText()})`);
 }
 
 main().catch((e) => fail(`unexpected action error: ${e && e.message ? e.message : e}`));

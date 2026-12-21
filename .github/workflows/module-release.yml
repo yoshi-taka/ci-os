@@ -67,6 +67,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           pattern: module-*
@@ -107,6 +108,16 @@ jobs:
             cp "$b" "$f.attestation.jsonl"
           done
           ls -l /tmp/modules
+      - name: package single distribution bundles
+        run: |
+          set -euo pipefail
+          cd /tmp/modules
+          for f in *.ko; do
+            base="${f%.ko}"
+            python3 "$GITHUB_WORKSPACE/experiments/bench/module_bundle.py" \
+              "$f" "$f.sha256" "$f.attestation.jsonl" "$base.bundle"
+          done
+          ls -l *.bundle
       - name: publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -119,5 +130,9 @@ jobs:
           for f in *.ko; do
             gh release upload modules "$f" "$f.sha256" "$f.attestation.jsonl" \
               -R "$GITHUB_REPOSITORY" --clobber
+            echo "published $f"
+          done
+          for f in *.bundle; do
+            gh release upload modules "$f" -R "$GITHUB_REPOSITORY" --clobber
             echo "published $f"
           done

@@ -30,7 +30,9 @@ outputs:
   fallback:
     description: "true when the environment check skipped the mount"
   module-source:
-    description: "prebuilt (release or pinned module), build, or fallback"
+    description: "prebuilt (bundled/release/pinned module), build, or fallback"
+  module-origin:
+    description: "bundled, release, explicit, build, or none"
   timings:
     description: "download_ms, verify_ms, build_ms, insmod_ms, mount_ms, total_ms (only measured steps)"
 runs:

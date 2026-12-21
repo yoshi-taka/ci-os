@@ -1,11 +1,9 @@
 name: action-intro-perf
 
 # Performance evaluation of prebuilt workspace introduction through the
-# workspace action. Behavioral verification is separate (rustfs-action.yml);
-# this workflow records download/verify/insmod/mount timings on x86_64 and
-# arm64 GitHub-hosted runners. The <1 s target is kept for both the
-# product-controlled local introduction (verify+insmod+mount, gated) and the
-# network-inclusive total (reported, download-dependent).
+# workspace action. Behavioral verification is separate (rustfs-action.yml).
+# Bundled-module action must need no release download at runtime; the old
+# release-fetch action ref is measured in the same workflow for comparison.
 on:
   workflow_dispatch:
 
@@ -13,8 +11,8 @@ permissions:
   contents: read
 
 jobs:
-  measure:
-    name: intro ${{ matrix.arch }}-${{ matrix.shard }}
+  measure-bundled:
+    name: bundled intro ${{ matrix.arch }}-${{ matrix.shard }}
     strategy:
       fail-fast: false
       matrix:
@@ -28,14 +26,97 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     steps:
-      - name: mount prebuilt workspace through the action
+      - name: mount bundled prebuilt workspace through the action
         id: ws
         uses: yoshi-taka/ci-os@instant-clone-kernel
         with:
           mount-point: ${{ runner.temp }}/ws
 
-      - name: record timing and verify the measured path was a real mount
+      - name: record bundled timing and verify no download path was used
         env:
+          VARIANT: bundled
+          ARCH: ${{ matrix.arch }}
+          SHARD: ${{ matrix.shard }}
+          MOUNTED: ${{ steps.ws.outputs.mounted }}
+          FALLBACK: ${{ steps.ws.outputs.fallback }}
+          MODULE_SOURCE: ${{ steps.ws.outputs.module-source }}
+          MODULE_ORIGIN: ${{ steps.ws.outputs.module-origin }}
+          TIMINGS: ${{ steps.ws.outputs.timings }}
+          MOUNT_POINT: ${{ runner.temp }}/ws
+        run: |
+          set -eu
+          test "$MOUNTED" = true
+          test "$FALLBACK" = false
+          test "$MODULE_SOURCE" = prebuilt
+          test "$MODULE_ORIGIN" = bundled
+          test "$(findmnt -n -o FSTYPE -M "$MOUNT_POINT")" = rustfs
+          mkdir -p intro
+          python3 - <<'PY'
+          import csv, os, platform
+          timings = {}
+          for part in os.environ["TIMINGS"].split(";"):
+              if "=" in part:
+                  k, v = part.split("=", 1)
+                  timings[k] = v
+          if "download_ms" in timings:
+              raise SystemExit(f"bundled path attempted a release download: {timings}")
+          verify = float(timings.get("verify_ms", 0))
+          insmod = float(timings.get("insmod_ms", 0))
+          mount = float(timings.get("mount_ms", 0))
+          row = {
+              "variant": os.environ["VARIANT"],
+              "arch": os.environ["ARCH"],
+              "kernel": platform.release(),
+              "shard": os.environ["SHARD"],
+              "mounted": os.environ["MOUNTED"],
+              "fallback": os.environ["FALLBACK"],
+              "module_source": os.environ["MODULE_SOURCE"],
+              "module_origin": os.environ["MODULE_ORIGIN"],
+              "download_ms": "",
+              "verify_ms": timings.get("verify_ms", ""),
+              "insmod_ms": timings.get("insmod_ms", ""),
+              "mount_ms": timings.get("mount_ms", ""),
+              "local_intro_ms": str(verify + insmod + mount),
+              "total_ms": timings.get("total_ms", ""),
+          }
+          path = f"intro/bundled-{os.environ['ARCH']}-{os.environ['SHARD']}.csv"
+          with open(path, "w", newline="") as f:
+              w = csv.DictWriter(f, fieldnames=list(row))
+              w.writeheader()
+              w.writerow(row)
+          print(open(path).read().strip())
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: intro-bundled-${{ matrix.arch }}-${{ matrix.shard }}
+          path: intro/*.csv
+          retention-days: 14
+
+  measure-fetch:
+    name: release-fetch intro ${{ matrix.arch }}-${{ matrix.shard }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: x86_64, shard: 1 }
+          - { runner: ubuntu-24.04, arch: x86_64, shard: 2 }
+          - { runner: ubuntu-24.04, arch: x86_64, shard: 3 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, shard: 1 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, shard: 2 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, shard: 3 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - name: mount release-fetch workspace through the old action
+        id: ws
+        uses: yoshi-taka/ci-os@11d791f
+        with:
+          mount-point: ${{ runner.temp }}/ws
+
+      - name: record release-fetch timing for comparison
+        env:
+          VARIANT: fetch
           ARCH: ${{ matrix.arch }}
           SHARD: ${{ matrix.shard }}
           MOUNTED: ${{ steps.ws.outputs.mounted }}
@@ -52,30 +133,31 @@ jobs:
           mkdir -p intro
           python3 - <<'PY'
           import csv, os, platform
-          arch = os.environ["ARCH"]
-          shard = os.environ["SHARD"]
           timings = {}
           for part in os.environ["TIMINGS"].split(";"):
               if "=" in part:
                   k, v = part.split("=", 1)
                   timings[k] = v
+          verify = float(timings.get("verify_ms", 0))
+          insmod = float(timings.get("insmod_ms", 0))
+          mount = float(timings.get("mount_ms", 0))
           row = {
-              "arch": arch,
+              "variant": os.environ["VARIANT"],
+              "arch": os.environ["ARCH"],
               "kernel": platform.release(),
-              "shard": shard,
+              "shard": os.environ["SHARD"],
               "mounted": os.environ["MOUNTED"],
               "fallback": os.environ["FALLBACK"],
               "module_source": os.environ["MODULE_SOURCE"],
+              "module_origin": "release",
               "download_ms": timings.get("download_ms", ""),
               "verify_ms": timings.get("verify_ms", ""),
               "insmod_ms": timings.get("insmod_ms", ""),
               "mount_ms": timings.get("mount_ms", ""),
-              "local_intro_ms": str(
-                  sum(float(timings.get(k, 0)) for k in ("verify_ms", "insmod_ms", "mount_ms"))
-              ),
+              "local_intro_ms": str(verify + insmod + mount),
               "total_ms": timings.get("total_ms", ""),
           }
-          path = f"intro/{arch}-{shard}.csv"
+          path = f"intro/fetch-{os.environ['ARCH']}-{os.environ['SHARD']}.csv"
           with open(path, "w", newline="") as f:
               w = csv.DictWriter(f, fieldnames=list(row))
               w.writeheader()
@@ -85,13 +167,13 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: intro-${{ matrix.arch }}-${{ matrix.shard }}
+          name: intro-fetch-${{ matrix.arch }}-${{ matrix.shard }}
           path: intro/*.csv
           retention-days: 14
 
   summarize:
     name: summarize introduction timings
-    needs: measure
+    needs: [measure-bundled, measure-fetch]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -101,7 +183,7 @@ jobs:
           merge-multiple: true
           path: intro
 
-      - name: summarize introduction timings
+      - name: summarize bundled vs release-fetch timings
         run: |
           python3 - <<'PY'
           import csv, glob, statistics, sys
@@ -116,20 +198,21 @@ jobs:
               w = csv.DictWriter(f, fieldnames=cols)
               w.writeheader()
               w.writerows(rows)
-          by = {}
+          groups = {}
           for r in rows:
               if r["mounted"] != "true" or r["fallback"] != "false" or r["module_source"] != "prebuilt":
                   sys.exit(f"invalid measurement row: {r}")
-              by.setdefault(r["arch"], []).append(r)
-          def stat(vals):
-              vals = sorted(vals)
-              return round(vals[0], 1), round(statistics.median(vals), 1), round(vals[-1], 1)
+              groups.setdefault((r["variant"], r["arch"]), []).append(r)
+          def stat(values):
+              values = sorted(values)
+              return round(values[0], 1), round(statistics.median(values), 1), round(values[-1], 1)
           summary = []
-          for arch, group in sorted(by.items()):
-              d_min, d_med, d_max = stat(float(r["download_ms"]) for r in group)
+          for (variant, arch), group in sorted(groups.items()):
+              d_min, d_med, d_max = stat(float(r["download_ms"] or 0) for r in group)
               l_min, l_med, l_max = stat(float(r["local_intro_ms"]) for r in group)
               t_min, t_med, t_max = stat(float(r["total_ms"]) for r in group)
               summary.append({
+                  "variant": variant,
                   "arch": arch,
                   "samples": len(group),
                   "download_min_ms": d_min,
@@ -141,8 +224,9 @@ jobs:
                   "total_min_ms": t_min,
                   "total_median_ms": t_med,
                   "total_max_ms": t_max,
-                  "target_ms": 1000,
-                  "local_meets_target": "true" if l_med < 1000 else "false",
+                  "additional_target_ms": 100,
+                  "total_target_ms": 1000,
+                  "additional_meets_target": "true" if l_med < 100 else "false",
                   "total_meets_target": "true" if t_med < 1000 else "false",
               })
           with open("intro-summary.csv", "w", newline="") as f:
@@ -151,24 +235,22 @@ jobs:
               w.writerows(summary)
           for s in summary:
               print(
-                  f"{s['arch']}: n={s['samples']} "
+                  f"{s['variant']} {s['arch']}: n={s['samples']} "
                   f"download_med={s['download_median_ms']} "
                   f"local_med={s['local_median_ms']} "
                   f"total_med={s['total_median_ms']} "
-                  f"total_range={s['total_min_ms']}..{s['total_max_ms']} "
-                  f"target={s['target_ms']} ms "
-                  f"local_ok={s['local_meets_target']} total_ok={s['total_meets_target']}"
+                  f"additional_target={s['additional_target_ms']} "
+                  f"total_target={s['total_target_ms']} "
+                  f"additional_ok={s['additional_meets_target']} total_ok={s['total_meets_target']}"
               )
-          failed = [s for s in summary if s["local_meets_target"] != "true"]
-          if failed:
-              sys.exit(f"product-controlled introduction median >= 1 s: {failed}")
-          for s in summary:
+          bundled = [s for s in summary if s["variant"] == "bundled"]
+          if not bundled:
+              sys.exit("no bundled measurements")
+          for s in bundled:
+              if s["additional_meets_target"] != "true":
+                  sys.exit(f"bundled additional intro median >= 100 ms: {s}")
               if s["total_meets_target"] != "true":
-                  print(
-                      f"WARNING: {s['arch']} end-to-end median {s['total_median_ms']} ms "
-                      f"exceeds 1 s target because release download median is "
-                      f"{s['download_median_ms']} ms (network-dependent)"
-                  )
+                  sys.exit(f"bundled total intro median >= 1 s: {s}")
           PY
           cat intro-summary.csv
 
