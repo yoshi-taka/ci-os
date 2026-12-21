@@ -42,4 +42,4 @@ jobs:
           echo ====DIS_WRITE_ITER_DIRECT====
           objdump -dr --no-show-raw-insn --disassemble=rustfs_write_iter_direct.constprop.0.isra.0 vfs_probe_main.o
           cd "$GITHUB_WORKSPACE"
-          sudo bash experiments/rust-freestanding/vfs_probe/diag_arm64.sh python6
+          sudo timeout -k 2 25 bash experiments/rust-freestanding/vfs_probe/diag_arm64.sh python6 || echo "diag_outer_rc=$?"

@@ -65,24 +65,23 @@ for i in 1 2 3; do
 done
 echo "w.err:"
 cat /tmp/w.err 2>/dev/null || true
-echo "file_size=$(stat -c %s /tmp/rf-m/f 2>/dev/null || echo NA)"
+echo "file_size=$(timeout -k 1 2 stat -c %s /tmp/rf-m/f 2>/dev/null || echo NA)"
 if [ -e "/proc/$p" ]; then
-	echo "syscall:"
+	echo SECTION_syscall
 	cat "/proc/$p/syscall" 2>&1 || true
 	echo "status:"
 	cat "/proc/$p/status" 2>&1 || true
 	echo "stat:"
 	cat "/proc/$p/stat" 2>&1 || true
-	echo "kprobe_err:"
+	echo SECTION_kprobe_err
 	cat /tmp/kprobe.err 2>/dev/null || true
-	echo "trace_tail:"
+	echo SECTION_trace_tail
 	if [ -r "$tr/trace" ]; then
 		tail -120 "$tr/trace" 2>&1 | head -240
 	fi
-	echo "kprobe_profile:"
+	echo SECTION_kprobe_profile
 	cat "$tr/kprobe_profile" 2>/dev/null || true
-	echo "stack_try:"
-	timeout 2 cat "/proc/$p/stack" 2>&1 || echo "stack_rc=$?"
+	echo SECTION_sysrq
 	echo "sysrq=$(cat /proc/sys/kernel/sysrq 2>/dev/null || echo NA)"
 	dmesg -c > /dev/null 2>&1 || true
 	echo 1 > /proc/sys/kernel/sysrq 2>&1 || true
