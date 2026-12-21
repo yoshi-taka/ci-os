@@ -1,0 +1,26 @@
+name: arm64-diag
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  stage:
+    name: arm64-write-stages
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-none
+      - name: build with stage markers and trace write
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential python3
+          sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
+          python3 experiments/rust-freestanding/vfs_probe/diag_stage.py
+          make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
+          sudo bash experiments/rust-freestanding/vfs_probe/diag_arm64.sh
