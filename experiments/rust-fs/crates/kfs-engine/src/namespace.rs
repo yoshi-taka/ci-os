@@ -514,18 +514,18 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
         name: &[u8],
         kind: Kind,
     ) -> Result<(Ino, bool)> {
+        if kind == Kind::Dir {
+            return Err(Error::Invalid);
+        }
         let hash = {
             let n = self.dir(dir)?;
-            check_name(name)?;
-            if kind == Kind::Dir {
-                return Err(Error::Invalid);
-            }
             let hash = self.hash_name(name);
             if let Some((_, c)) = self.find_with_hash(n, name, hash) {
                 return Ok((c.ino as Ino + 1, false));
             }
             hash
         };
+        check_name(name)?;
         let ino = self.insert_child_with_hash(dir, name, kind, hash)?;
         Ok((ino, true))
     }
