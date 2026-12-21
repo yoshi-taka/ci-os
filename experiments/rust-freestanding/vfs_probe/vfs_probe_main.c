@@ -2847,7 +2847,7 @@ static int tmpdskfs_ensure_release_thread(void)
 	return err;
 }
 
-static int __init tmpdskfs_init(void)
+static int __init tmpdskfs_module_init(void)
 {
 	int ret, i;
 	u64 ctx_size = tmpdskfs_ctx_size();
@@ -2863,7 +2863,7 @@ static int __init tmpdskfs_init(void)
 	return 0;
 }
 
-static void __exit tmpdskfs_exit(void)
+static void __exit tmpdskfs_module_exit(void)
 {
 	int i;
 
@@ -2893,8 +2893,8 @@ static void __exit tmpdskfs_exit(void)
 	pr_info("tmpdskfs: unregistered\n");
 }
 
-module_init(tmpdskfs_init);
-module_exit(tmpdskfs_exit);
+module_init(tmpdskfs_module_init);
+module_exit(tmpdskfs_module_exit);
 MODULE_LICENSE("GPL");
 MODULE_DESCRIPTION("minimal VFS shim over a freestanding Rust namespace and data path");
 MODULE_INFO(tmpdskfs_fs_rev, "1");
