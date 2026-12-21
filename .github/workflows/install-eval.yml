@@ -24,13 +24,21 @@ permissions:
 
 jobs:
   acquire:
-    name: action-acquire-${{ matrix.arch }}
+    name: action-acquire-${{ matrix.arch }}-r${{ matrix.rep }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { runner: ubuntu-24.04, arch: x86_64 }
-          - { runner: ubuntu-24.04-arm, arch: arm64 }
+          - { runner: ubuntu-24.04, arch: x86_64, rep: 1 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rep: 1 }
+          - { runner: ubuntu-24.04, arch: x86_64, rep: 2 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rep: 2 }
+          - { runner: ubuntu-24.04, arch: x86_64, rep: 3 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rep: 3 }
+          - { runner: ubuntu-24.04, arch: x86_64, rep: 4 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rep: 4 }
+          - { runner: ubuntu-24.04, arch: x86_64, rep: 5 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rep: 5 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:
@@ -47,6 +55,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/acquire"
           {
             echo "arch=${{ matrix.arch }}"
+            echo "rep=${{ matrix.rep }}"
             echo "mounted=${{ steps.rfs.outputs.mounted }}"
             echo "fallback=${{ steps.rfs.outputs.fallback }}"
             echo "module_source=${{ steps.rfs.outputs.module-source }}"
@@ -64,7 +73,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: install-acquire-${{ matrix.arch }}
+          name: install-acquire-${{ matrix.arch }}-r${{ matrix.rep }}
           path: ${{ runner.temp }}/acquire/
           retention-days: 30
           if-no-files-found: warn
