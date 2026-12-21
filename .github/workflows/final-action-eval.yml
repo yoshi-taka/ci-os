@@ -43,17 +43,12 @@ jobs:
           - { runner: ubuntu-24.04-arm, arch: arm64, condition: ext4, rep: 5 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
-    env:
-      EVAL_DIR: ${{ runner.temp }}/final-action-eval
-    defaults:
-      run:
-        working-directory: ${{ runner.temp }}
     steps:
       - name: baseline snapshot
         run: |
-          mkdir -p "$EVAL_DIR"
-          printf 'step,rc,elapsed_ms,user_s,sys_s,maxrss_kb,fs_in_blocks,fs_out_blocks\n' > "$EVAL_DIR/steps.csv"
-          date +%s%N > "$EVAL_DIR/job_start_ns"
+          mkdir -p "$RUNNER_TEMP/final-action-eval"
+          printf 'step,rc,elapsed_ms,user_s,sys_s,maxrss_kb,fs_in_blocks,fs_out_blocks\n' > "$RUNNER_TEMP/final-action-eval/steps.csv"
+          date +%s%N > "$RUNNER_TEMP/final-action-eval/job_start_ns"
           {
             echo "arch=${{ matrix.arch }}"
             echo "condition=${{ matrix.condition }}"
@@ -65,7 +60,7 @@ jobs:
             npm --version 2>&1 || true
             free -b || true
             df -B1 "$RUNNER_TEMP" "$GITHUB_WORKSPACE" 2>&1 || true
-          } > "$EVAL_DIR/env.txt"
+          } > "$RUNNER_TEMP/final-action-eval/env.txt"
 
       - name: mount RustFS workspace (public Action)
         if: matrix.condition == 'rustfs'
@@ -79,13 +74,14 @@ jobs:
         if: matrix.condition == 'rustfs'
         run: |
           set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/final-action-eval"
           {
             echo "mounted=${{ steps.rfs.outputs.mounted }}"
             echo "fallback=${{ steps.rfs.outputs.fallback }}"
             echo "module_source=${{ steps.rfs.outputs.module-source }}"
             echo "module_origin=${{ steps.rfs.outputs.module-origin }}"
             echo "timings=${{ steps.rfs.outputs.timings }}"
-          } > "$EVAL_DIR/action.txt"
+          } > "$RUNNER_TEMP/final-action-eval/action.txt"
           test "${{ steps.rfs.outputs.mounted }}" = true
           test "${{ steps.rfs.outputs.fallback }}" = false
           test "${{ steps.rfs.outputs.module-source }}" = prebuilt
@@ -102,27 +98,32 @@ jobs:
 
       - name: snapshot after checkout
         run: |
-          bash "$GITHUB_WORKSPACE/experiments/bench/action_eval_snapshot.sh" after-checkout "$EVAL_DIR" "${{ matrix.condition }}"
+          mkdir -p "$RUNNER_TEMP/final-action-eval"
+          bash "$GITHUB_WORKSPACE/experiments/bench/action_eval_snapshot.sh" after-checkout "$RUNNER_TEMP/final-action-eval" "${{ matrix.condition }}"
 
       - name: dependency install
         run: |
-          bash "$GITHUB_WORKSPACE/experiments/bench/action_eval_step.sh" install "$EVAL_DIR/steps.csv" -- \
+          mkdir -p "$RUNNER_TEMP/final-action-eval"
+          bash "$GITHUB_WORKSPACE/experiments/bench/action_eval_step.sh" install "$RUNNER_TEMP/final-action-eval/steps.csv" -- \
             bash -c 'cd "$GITHUB_WORKSPACE/experiments/bench/action_fixture" && npm ci --offline --ignore-scripts --no-audit --no-fund --cache "$RUNNER_TEMP/npm-cache"'
 
       - name: build
         run: |
-          bash "$GITHUB_WORKSPACE/experiments/bench/action_eval_step.sh" build "$EVAL_DIR/steps.csv" -- \
+          mkdir -p "$RUNNER_TEMP/final-action-eval"
+          bash "$GITHUB_WORKSPACE/experiments/bench/action_eval_step.sh" build "$RUNNER_TEMP/final-action-eval/steps.csv" -- \
             bash -c 'cd "$GITHUB_WORKSPACE/experiments/bench/action_fixture" && npm run build'
 
       - name: test
         run: |
-          bash "$GITHUB_WORKSPACE/experiments/bench/action_eval_step.sh" test "$EVAL_DIR/steps.csv" -- \
+          mkdir -p "$RUNNER_TEMP/final-action-eval"
+          bash "$GITHUB_WORKSPACE/experiments/bench/action_eval_step.sh" test "$RUNNER_TEMP/final-action-eval/steps.csv" -- \
             bash -c 'cd "$GITHUB_WORKSPACE/experiments/bench/action_fixture" && npm test'
 
       - name: final snapshot
         run: |
-          bash "$GITHUB_WORKSPACE/experiments/bench/action_eval_snapshot.sh" after-test "$EVAL_DIR" "${{ matrix.condition }}"
-          date +%s%N > "$EVAL_DIR/job_end_ns"
+          mkdir -p "$RUNNER_TEMP/final-action-eval"
+          bash "$GITHUB_WORKSPACE/experiments/bench/action_eval_snapshot.sh" after-test "$RUNNER_TEMP/final-action-eval" "${{ matrix.condition }}"
+          date +%s%N > "$RUNNER_TEMP/final-action-eval/job_end_ns"
 
       - name: upload
         if: always()
