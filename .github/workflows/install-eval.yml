@@ -1,0 +1,127 @@
+name: install-eval
+
+# Same-runner dependency-install comparison (ext4 vs manual RustFS mount vs
+# RustFS Action mount) plus a separate real `uses:` introduction-cost run.
+# No checkpoint/clone/Lazy Restore is used.
+on:
+  workflow_dispatch:
+    inputs:
+      reps:
+        description: "performance repetitions per (arch, mode, condition)"
+        default: "5"
+      diag_reps:
+        description: "strace diagnostic repetitions per cell (0 disables)"
+        default: "1"
+      detail_trace:
+        description: "run detailed path/syscall trace (1) or only strace -c (0)"
+        default: "1"
+      modes:
+        description: "dependency modes"
+        default: "local registry-offline registry-online"
+
+permissions:
+  contents: read
+
+jobs:
+  acquire:
+    name: action-acquire-${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: x86_64 }
+          - { runner: ubuntu-24.04-arm, arch: arm64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - name: mount through public Action (real uses:)
+        id: rfs
+        uses: yoshi-taka/ci-os@instant-clone-kernel
+        with:
+          mount-point: ${{ runner.temp }}/ws
+          fallback: false
+
+      - name: record action outputs
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/acquire"
+          {
+            echo "arch=${{ matrix.arch }}"
+            echo "mounted=${{ steps.rfs.outputs.mounted }}"
+            echo "fallback=${{ steps.rfs.outputs.fallback }}"
+            echo "module_source=${{ steps.rfs.outputs.module-source }}"
+            echo "module_origin=${{ steps.rfs.outputs.module-origin }}"
+            echo "timings=${{ steps.rfs.outputs.timings }}"
+            uname -r
+          } > "$RUNNER_TEMP/acquire/action.txt"
+          test "${{ steps.rfs.outputs.mounted }}" = true
+          test "${{ steps.rfs.outputs.fallback }}" = false
+          test "${{ steps.rfs.outputs.module-source }}" = prebuilt
+          echo test > "$RUNNER_TEMP/ws/probe"
+          test "$(cat "$RUNNER_TEMP/ws/probe")" = test
+
+      - name: upload acquire result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: install-acquire-${{ matrix.arch }}
+          path: ${{ runner.temp }}/acquire/
+          retention-days: 30
+          if-no-files-found: warn
+
+  compare:
+    name: install-compare-${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: x86_64 }
+          - { runner: ubuntu-24.04-arm, arch: arm64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 240
+    env:
+      WORK: ${{ runner.temp }}/install-eval-work
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: install tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential python3 time util-linux git strace kmod
+          node --version
+          npm --version
+          strace --version | head -1
+          sudo -n true
+
+      - name: run same-runner A/B/C comparison
+        run: |
+          set -euo pipefail
+          OUT="install-eval-${{ matrix.arch }}"
+          env "REPO=$GITHUB_WORKSPACE" "WORK=$WORK" \
+            "REPS=${{ inputs.reps || '5' }}" \
+            "SEED=1" \
+            "MODES=${{ inputs.modes || 'local registry-offline registry-online' }}" \
+            "DIAG_REPS=${{ inputs.diag_reps || '1' }}" \
+            "DETAIL_TRACE=${{ inputs.detail_trace || '1' }}" \
+            bash experiments/bench/install_compare.sh "$OUT"
+          sudo chown -R "$(id -u):$(id -g)" "$OUT" || true
+
+      - name: cleanup any leftover mount/module
+        if: always()
+        run: |
+          if mountpoint -q "$RUNNER_TEMP/install-eval-work/"* 2>/dev/null; then true; fi
+          sudo sh -c 'grep -E "rustfs_probe|rustfs" /proc/modules /proc/mounts 2>/dev/null || true'
+        continue-on-error: true
+
+      - name: upload comparison results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: install-compare-${{ matrix.arch }}
+          path: install-eval-${{ matrix.arch }}/
+          retention-days: 30
+          if-no-files-found: warn
