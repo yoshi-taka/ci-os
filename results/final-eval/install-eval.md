@@ -210,10 +210,12 @@ Action/FS 特定の劣化ではありません。local→registry-offline の差
 - **ファイル生成・展開**: workspace の file syscall は 約 9,400–9,800 calls / 77–185 ms、
   workspace read/write は 約 2,100–3,000 calls / 15–48 ms、bytes は 3.8–4.8 MB。
   生成 file 数・bytes・symlink 数は三条件で完全に一致します。dominant syscall は
-  `statx`（約 8,000 calls / 100–110 ms）、`read`/`pread64`（合計 ~3.5k calls / ~40 ms）、
-  `futex`（1.6–2k calls / 24–30 ms）、`openat`（1.3–1.5k calls / 16–19 ms）。mmap 系
-  （mmap/munmap/madvise/mprotect 合計）は 659–1,016 calls / 6.7–18.3 ms、うち `mmap` 単体は
-  約 237 calls / 3.4 ms です（trace-syscalls.csv に syscall 別の全数値を記録）。
+  `statx`（約 8,000 calls / x86 85–95 ms、arm64 148–150 ms）、`read`/`pread64`
+  （合計 ~3.2–3.3k calls / x86 30–40 ms、arm64 53–62 ms）、
+  `futex`（local ~200–230 calls / 2–4.5 ms、registry 3.0–3.8k calls / 21–66 ms）、
+  `openat`（1.3–1.6k calls / 15–33 ms）。mmap 系（mmap/munmap/madvise/mprotect 合計）は
+  659–1,016 calls / 6.7–18.3 ms、うち `mmap` 単体は約 165–236 calls / 2.4–4.7 ms です
+  （trace-syscalls.csv に syscall 別の全数値を記録）。
   syscall 詳細は `results/final-eval/install/summary/trace-syscalls.csv`。
 - **hardlink/symlink/fsync**: hardlink 0、symlink 1（local 2）、fsync/fdatasync 0。
   hardlink/symlink は install の差分原因ではありません。fsync も発生していません。
