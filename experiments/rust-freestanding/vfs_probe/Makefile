@@ -10,10 +10,14 @@ RUST_TARGET ?= aarch64-unknown-none
 # The kernel's C code is built with -mgeneral-regs-only. Using NEON in
 # kernel mode without kernel_neon_begin() would clobber user FP state.
 RUST_SIMD := -C target-feature=-neon
+# arm64's module loader already handles the default Rust -> C relocations
+# (validated by the freestanding arm64 probe); -Z plt=yes is x86-only.
+RUST_PLT :=
 else
 RUST_TARGET ?= x86_64-unknown-none
 # Mirror arch/x86/Makefile: no SSE/AVX in ordinary kernel code.
 RUST_SIMD := -C target-feature=-sse,-sse2,-sse3,-ssse3,-sse4.1,-sse4.2,-avx,-avx2
+RUST_PLT := -Z plt=yes
 endif
 
 # -Z plt=yes makes Rust -> C calls use direct PLT32 relocations, which the
@@ -23,7 +27,7 @@ endif
 RUSTFLAGS := --edition 2021 --target $(RUST_TARGET) --cfg kernel_build \
 	-C panic=abort -C opt-level=2 -C codegen-units=1 -C debug-assertions=off \
 	$(RUST_SIMD) \
-	-Z plt=yes --crate-type lib --emit=obj
+	$(RUST_PLT) --crate-type lib --emit=obj
 
 ifneq ($(KERNELRELEASE),)
 obj-m := rustfs_probe.o

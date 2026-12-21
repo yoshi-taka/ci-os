@@ -16,15 +16,25 @@ permissions:
 
 jobs:
   vfs-probe:
-    name: vfs-probe-x86_64
-    runs-on: ubuntu-24.04
+    name: vfs-probe-${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+            rust_target: x86_64-unknown-none
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            rust_target: aarch64-unknown-none
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-unknown-none
+          targets: ${{ matrix.rust_target }}
 
       - name: install headers and tools
         run: |
@@ -37,24 +47,24 @@ jobs:
           sudo env "PATH=$PATH" "HOME=$HOME" \
             CLONES="${{ github.event.inputs.clones || '4' }}" \
             LIFE_CYCLES="${{ github.event.inputs.life_cycles || 100 }}" \
-            timeout -k 10 300 bash experiments/rust-freestanding/vfs_probe/run.sh "vfs-probe-x86_64"
-          sudo chown -R "$(id -u):$(id -g)" "vfs-probe-x86_64"
+            timeout -k 10 300 bash experiments/rust-freestanding/vfs_probe/run.sh "vfs-probe-${{ matrix.arch }}"
+          sudo chown -R "$(id -u):$(id -g)" "vfs-probe-${{ matrix.arch }}"
 
       - name: instruction audit
         if: always()
         run: |
           bash experiments/bench/insn_audit.sh \
             experiments/rust-freestanding/vfs_probe/rustfs_probe.ko \
-            > vfs-probe-x86_64/insn-audit.txt || true
+            > "vfs-probe-${{ matrix.arch }}/insn-audit.txt" || true
       - name: kernel log
         if: always()
-        run: sudo sh -c 'mkdir -p vfs-probe-x86_64 && dmesg > vfs-probe-x86_64/dmesg-runner.txt' || true
+        run: sudo sh -c 'mkdir -p "vfs-probe-${{ matrix.arch }}" && dmesg > "vfs-probe-${{ matrix.arch }}/dmesg-runner.txt"' || true
 
       - name: upload
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: vfs-probe-x86_64
-          path: vfs-probe-x86_64/
+          name: vfs-probe-${{ matrix.arch }}
+          path: vfs-probe-${{ matrix.arch }}/
           retention-days: 30
           if-no-files-found: warn
