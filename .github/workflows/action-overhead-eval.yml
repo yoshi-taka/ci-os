@@ -1,0 +1,119 @@
+name: action-overhead-eval
+
+# Same-runner comparison of GitHub Actions step fixed costs:
+# normal shell step, empty node24 JS action, empty composite action and the
+# RustFS Action. remote-cold puts the remote RustFS Action before any other
+# Node action; remote-warm and local-warm run it after the lightweight steps.
+on:
+  workflow_dispatch:
+    inputs:
+      reps:
+        description: "repetitions per (arch, variant)"
+        default: "5"
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    name: action-overhead-${{ matrix.arch }}-${{ matrix.variant }}-r${{ matrix.rep }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: x86_64, variant: remote-cold, rep: 1 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, variant: remote-cold, rep: 1 }
+          - { runner: ubuntu-24.04, arch: x86_64, variant: remote-warm, rep: 1 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, variant: remote-warm, rep: 1 }
+          - { runner: ubuntu-24.04, arch: x86_64, variant: local-warm, rep: 1 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, variant: local-warm, rep: 1 }
+          - { runner: ubuntu-24.04, arch: x86_64, variant: remote-cold, rep: 2 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, variant: remote-cold, rep: 2 }
+          - { runner: ubuntu-24.04, arch: x86_64, variant: remote-warm, rep: 2 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, variant: remote-warm, rep: 2 }
+          - { runner: ubuntu-24.04, arch: x86_64, variant: local-warm, rep: 2 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, variant: local-warm, rep: 2 }
+          - { runner: ubuntu-24.04, arch: x86_64, variant: remote-cold, rep: 3 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, variant: remote-cold, rep: 3 }
+          - { runner: ubuntu-24.04, arch: x86_64, variant: remote-warm, rep: 3 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, variant: remote-warm, rep: 3 }
+          - { runner: ubuntu-24.04, arch: x86_64, variant: local-warm, rep: 3 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, variant: local-warm, rep: 3 }
+          - { runner: ubuntu-24.04, arch: x86_64, variant: remote-cold, rep: 4 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, variant: remote-cold, rep: 4 }
+          - { runner: ubuntu-24.04, arch: x86_64, variant: remote-warm, rep: 4 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, variant: remote-warm, rep: 4 }
+          - { runner: ubuntu-24.04, arch: x86_64, variant: local-warm, rep: 4 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, variant: local-warm, rep: 4 }
+          - { runner: ubuntu-24.04, arch: x86_64, variant: remote-cold, rep: 5 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, variant: remote-cold, rep: 5 }
+          - { runner: ubuntu-24.04, arch: x86_64, variant: remote-warm, rep: 5 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, variant: remote-warm, rep: 5 }
+          - { runner: ubuntu-24.04, arch: x86_64, variant: local-warm, rep: 5 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, variant: local-warm, rep: 5 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - name: checkout-first
+        if: matrix.variant != 'remote-cold'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: tmpdskfs-cold
+        if: matrix.variant == 'remote-cold'
+        id: rfs_cold
+        uses: yoshi-taka/ci-os@instant-clone-kernel
+        with:
+          mount-point: ${{ runner.temp }}/ws
+          fallback: false
+
+      - name: checkout-after
+        if: matrix.variant == 'remote-cold'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: normal-shell-1
+        run: echo normal-shell-1
+
+      - name: empty-js-1
+        uses: ./experiments/bench/empty_js_action
+
+      - name: empty-composite-1
+        uses: ./experiments/bench/empty_composite_action
+
+      - name: normal-shell-2
+        run: echo normal-shell-2
+
+      - name: empty-js-2
+        uses: ./experiments/bench/empty_js_action
+
+      - name: empty-composite-2
+        uses: ./experiments/bench/empty_composite_action
+
+      - name: normal-shell-3
+        run: echo normal-shell-3
+
+      - name: tmpdskfs-warm-remote
+        if: matrix.variant == 'remote-warm'
+        id: rfs_warm_remote
+        uses: yoshi-taka/ci-os@instant-clone-kernel
+        with:
+          mount-point: ${{ runner.temp }}/ws
+          fallback: false
+
+      - name: tmpdskfs-warm-local
+        if: matrix.variant == 'local-warm'
+        id: rfs_warm_local
+        uses: ./
+        with:
+          mount-point: ${{ runner.temp }}/ws
+          fallback: false
+
+      - name: record action outputs
+        run: |
+          echo "variant=${{ matrix.variant }} arch=${{ matrix.arch }} rep=${{ matrix.rep }}"
+          echo "cold_mounted=${{ steps.rfs_cold.outputs.mounted }} cold_source=${{ steps.rfs_cold.outputs.module-source }} cold_origin=${{ steps.rfs_cold.outputs.module-origin }} cold_timings=${{ steps.rfs_cold.outputs.timings }}"
+          echo "warm_remote_mounted=${{ steps.rfs_warm_remote.outputs.mounted }} warm_remote_source=${{ steps.rfs_warm_remote.outputs.module-source }} warm_remote_origin=${{ steps.rfs_warm_remote.outputs.module-origin }} warm_remote_timings=${{ steps.rfs_warm_remote.outputs.timings }}"
+          echo "warm_local_mounted=${{ steps.rfs_warm_local.outputs.mounted }} warm_local_source=${{ steps.rfs_warm_local.outputs.module-source }} warm_local_origin=${{ steps.rfs_warm_local.outputs.module-origin }} warm_local_timings=${{ steps.rfs_warm_local.outputs.timings }}"

@@ -1,0 +1,9 @@
+name: Empty Composite Action
+description: Minimal composite action for measuring GitHub Actions step fixed cost.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        echo "empty-composite: start"
+        echo "empty-composite: end"
