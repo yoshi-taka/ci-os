@@ -55,7 +55,7 @@ dump_stuck() {
 				for task in /proc/$pid/task/*; do
 					tid=${task##*/}
 					echo "  tid=$tid comm=$(cat "$task/comm" 2>/dev/null) wchan=$(cat "$task/wchan" 2>/dev/null)"
-					cat "$task/stack" 2>/dev/null || true
+					timeout 1 cat "$task/stack" 2>/dev/null || true
 				done
 			done
 		fi

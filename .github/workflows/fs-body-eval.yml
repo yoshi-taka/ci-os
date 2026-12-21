@@ -590,7 +590,7 @@ jobs:
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
             "RUSTFS_KO_OLD=$RUNNER_TEMP/rustfs_old.ko" \
-            "FS_LIST=rustfs_old rustfs ext4 tmpfs" \
+            "FS_LIST=${{ inputs.memory_fs || 'rustfs_old rustfs ext4 tmpfs' }}" \
             "MEM_LIMITS=${{ inputs.memory_limits || '128M 256M 512M 1G 4G' }}" \
             SEED="${{ inputs.seed || '1' }}" MEM_REPS="${{ inputs.memory_reps || '2' }}" \
             timeout 3000 bash experiments/bench/fs_body_eval.sh memory fs-body-final
