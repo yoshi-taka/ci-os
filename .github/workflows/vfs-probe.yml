@@ -78,7 +78,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [mkdir, lookup, noatomic, noatomic_basic]
+        variant: [create_only, create_write]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 4
     steps:
@@ -109,15 +109,13 @@ jobs:
             truncate -s 128M /tmp/rf.img
             mount -t rustfs /tmp/rf.img /tmp/rf-m
             case "$VARIANT" in
-              mkdir)
-                mkdir /tmp/rf-m/d
-                rmdir /tmp/rf-m/d
+              create_only)
+                touch /tmp/rf-m/f
+                test -f /tmp/rf-m/f
+                rm /tmp/rf-m/f
                 ;;
-              lookup)
-                stat /tmp/rf-m/missing >/dev/null 2>&1 || true
-                ls -la /tmp/rf-m > /dev/null
-                ;;
-              noatomic|noatomic_basic)
+              create_write)
+                touch /tmp/rf-m/f
                 echo hello > /tmp/rf-m/f
                 test "$(cat /tmp/rf-m/f)" = hello
                 rm /tmp/rf-m/f
