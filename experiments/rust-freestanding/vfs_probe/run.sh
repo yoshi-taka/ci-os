@@ -174,7 +174,7 @@ run_mode() {
 		with open(path, "r+b") as f:
 		    f.truncate(8192 + 3)
 		    with mmap.mmap(f.fileno(), 0,
-				   prot=mmap.PROT_READ | mmap.PROT_WRITE) as m2:
+		           prot=mmap.PROT_READ | mmap.PROT_WRITE) as m2:
 		        m2[8000:8010] = b"tail-page!"
 		        m2[8192:8195] = b"end"
 		got = open(path, "rb").read()
@@ -364,15 +364,15 @@ run_mode() {
 		assert os.pread(fd, 4096, size) == b"\0" * 4096
 		assert os.pread(fd, 4096, size // 2) == b"\0" * 4096
 		try:
-			os.ftruncate(fd, 1 << 40)
-			raise AssertionError("oversized truncate succeeded")
+		    os.ftruncate(fd, 1 << 40)
+		    raise AssertionError("oversized truncate succeeded")
 		except OSError as e:
-			assert e.errno == errno.EFBIG, e
+		    assert e.errno == errno.EFBIG, e
 		try:
-			os.pwrite(fd, b"x", 1 << 62)
-			raise AssertionError("overflowing write succeeded")
+		    os.pwrite(fd, b"x", 1 << 62)
+		    raise AssertionError("overflowing write succeeded")
 		except OSError as e:
-			assert e.errno in (errno.EFBIG, errno.EINVAL, errno.ENOSPC), e
+		    assert e.errno in (errno.EFBIG, errno.EINVAL, errno.ENOSPC), e
 		os.close(fd)
 	PY
 	# Two files interleave direct reservations: verify no cross-file alias.
@@ -386,18 +386,18 @@ run_mode() {
 		random.Random(7).shuffle(order)
 		values = {}
 		for k in order:
-			for idx, fd in enumerate(fds):
-				off = k * 16384
-				block = bytes([(k + idx * 31) & 0xff]) * 4096
-				assert os.pwrite(fd, block, off) == 4096
-				values[(idx, k)] = block
+		    for idx, fd in enumerate(fds):
+		        off = k * 16384
+		        block = bytes([(k + idx * 31) & 0xff]) * 4096
+		        assert os.pwrite(fd, block, off) == 4096
+		        values[(idx, k)] = block
 		for k in range(n):
-			for idx, fd in enumerate(fds):
-				off = k * 16384
-				assert os.pread(fd, 4096, off) == values[(idx, k)], (idx, k)
-				assert os.pread(fd, 4096, off + 4096) == b"\0" * 4096, (idx, k)
+		    for idx, fd in enumerate(fds):
+		        off = k * 16384
+		        assert os.pread(fd, 4096, off) == values[(idx, k)], (idx, k)
+		        assert os.pread(fd, 4096, off + 4096) == b"\0" * 4096, (idx, k)
 		for fd in fds:
-			os.close(fd)
+		    os.close(fd)
 	PY
 	# sendfile/splice: pnpm copies package files with sendfile when
 	# copy_file_range is unavailable across filesystems.
