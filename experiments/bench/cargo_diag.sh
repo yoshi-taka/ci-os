@@ -25,6 +25,7 @@ DETAIL_FS=${DETAIL_FS:-"rustfs"}
 RUN_MODES=${RUN_MODES:-"timing strace"}
 IMG_MB=${IMG_MB:-8192}
 TMPFS_SIZE=${TMPFS_SIZE:-10G}
+CUR_IMG=""
 LP=/sys/module/rustfs_probe/parameters
 CG=""
 SAMPLER=""
@@ -63,6 +64,10 @@ cleanup_fs() {
 	if [ -d /sys/module/rustfs_probe ]; then
 		timeout 60 rmmod rustfs_probe 2>/dev/null || true
 	fi
+	if [ -n "$CUR_IMG" ]; then
+		rm -f "$CUR_IMG" "$CUR_IMG".priv.* 2>/dev/null || true
+		CUR_IMG=""
+	fi
 	rm -f "$WORK"/*.img "$WORK"/*.priv.* 2>/dev/null || true
 }
 
@@ -74,17 +79,24 @@ mount_fs() {
 	cleanup_fs
 	case "$fs" in
 	ext4)
-		truncate -s "${IMG_MB}M" "$WORK/fs.img" || return 1
-		mkfs.ext4 -q -F "$WORK/fs.img" || return 1
-		timeout 120 mount -o loop "$WORK/fs.img" "$MNT" || return 1
+		CUR_IMG="$WORK/fs.img"
+		truncate -s "${IMG_MB}M" "$CUR_IMG" || return 1
+		mkfs.ext4 -q -F "$CUR_IMG" || return 1
+		timeout 120 mount -o loop "$CUR_IMG" "$MNT" || return 1
 		;;
 	tmpfs)
 		timeout 120 mount -t tmpfs -o size="$TMPFS_SIZE" tmpfs "$MNT" || return 1
 		;;
 	rustfs)
+		local src_dir="${RUSTFS_SRC_DIR:-$WORK}"
+		if [ "$src_dir" != "$WORK" ] && ! mountpoint -q "$src_dir" 2>/dev/null; then
+			mkdir -p "$src_dir" || return 1
+			mount -t tmpfs -o size=2G tmpfs "$src_dir" || return 1
+		fi
+		CUR_IMG="$src_dir/fs.img"
 		timeout 60 insmod "$KO" || return 1
-		truncate -s "${IMG_MB}M" "$WORK/fs.img" || return 1
-		timeout 120 mount -t rustfs "$WORK/fs.img" "$MNT" || return 1
+		truncate -s "${IMG_MB}M" "$CUR_IMG" || return 1
+		timeout 120 mount -t rustfs "$CUR_IMG" "$MNT" || return 1
 		;;
 	*)
 		return 1

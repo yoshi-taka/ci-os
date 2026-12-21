@@ -18,6 +18,12 @@ on:
       cargo_diag_modes:
         description: "arm64 cargo diag modes: timing strace detail"
         default: "timing strace"
+      cargo_diag_timing_fs:
+        description: "filesystems for cargo diag timing cells"
+        default: "ext4 tmpfs rustfs"
+      cargo_diag_src_dir:
+        description: "optional tmpfs mount dir for RustFS backing source in cargo diag"
+        default: ""
       pnpm_reps:
         description: "repetitions for the pnpm syscall/counter probe"
         default: "3"
@@ -52,7 +58,7 @@ on:
         description: "file counts for the scale suite"
         default: "1000 10000 100000 1000000"
       suites:
-        description: "space separated suites to run (arm64-body / arm64-cargodiag run arm64 body / cargo-decomposition jobs)"
+        description: "space separated suites to run (arm64-body / x86-body / arm64-cargodiag run per-arch body or cargo-decomposition jobs)"
         default: "micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend lifecycle longrun pnpm-ab"
 
 permissions:
@@ -857,6 +863,8 @@ jobs:
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
             TIMING_REPS="${{ inputs.reps || '2' }}" STRACE_REPS=1 \
             DETAIL_REPS=1 RUN_MODES="${{ inputs.cargo_diag_modes || 'timing strace' }}" \
+            TIMING_FS="${{ inputs.cargo_diag_timing_fs || 'ext4 tmpfs rustfs' }}" \
+            RUSTFS_SRC_DIR="${{ inputs.cargo_diag_src_dir || '' }}" \
             timeout -k 10 3000 bash experiments/bench/cargo_diag.sh cargo-diag-arm64
           sudo chown -R "$(id -u):$(id -g)" cargo-diag-arm64 || true
       - name: run arm64 mmap suite
@@ -966,6 +974,91 @@ jobs:
         with:
           name: fs-body-arm64
           path: fs-body-arm64/
+          retention-days: 30
+          if-no-files-found: warn
+
+  x86-body:
+    # Explicit x86 full-body run (suites=x86-body): normal ops, read,
+    # cgroup memory budgets, disk footprint/write amp, and real CI workloads
+    # on ext4/tmpfs/RustFS in one same x86_64 runner.
+    if: contains(github.event.inputs.suites || '', 'x86-body')
+    name: fs-body-x86-body
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      WORK: /tmp/fs-body-work-x86-body
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: build x86 module and tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential python3 time git ripgrep zstd util-linux strace
+          sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
+          sudo env "PATH=$PATH" npm install -g pnpm
+          node --version
+          npm --version
+          pnpm --version
+          make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
+          cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
+      - name: x86 micro and read
+        continue-on-error: true
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            "FS_LIST=ext4 tmpfs rustfs" \
+            SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '2' }}" \
+            timeout 1800 bash experiments/bench/fs_body_eval.sh micro fs-body-x86
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            "FS_LIST=ext4 tmpfs rustfs" \
+            SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '2' }}" \
+            timeout 1200 bash experiments/bench/fs_body_eval.sh read fs-body-x86
+          sudo chown -R "$(id -u):$(id -g)" fs-body-x86 || true
+      - name: x86 cgroup memory budgets
+        continue-on-error: true
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            "FS_LIST=ext4 tmpfs rustfs" \
+            "MEM_LIMITS=${{ inputs.memory_limits || '128M 256M 512M 1G 4G' }}" \
+            SEED="${{ inputs.seed || '1' }}" MEM_REPS="${{ inputs.memory_reps || '2' }}" \
+            timeout 2400 bash experiments/bench/fs_body_eval.sh memory fs-body-x86
+          sudo chown -R "$(id -u):$(id -g)" fs-body-x86 || true
+      - name: x86 disk footprint and write amp
+        continue-on-error: true
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            "FS_LIST=ext4 tmpfs rustfs" \
+            SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '2' }}" \
+            timeout 1800 bash experiments/bench/fs_body_eval.sh disk fs-body-x86
+          sudo chown -R "$(id -u):$(id -g)" fs-body-x86 || true
+      - name: x86 real CI workloads
+        continue-on-error: true
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            "FS_LIST=ext4 tmpfs rustfs" \
+            SEED="${{ inputs.seed || '1' }}" WORKLOAD_REPS="${{ inputs.workload_reps || '2' }}" \
+            timeout 2400 bash experiments/bench/fs_body_eval.sh workloads fs-body-x86
+          sudo chown -R "$(id -u):$(id -g)" fs-body-x86 || true
+      - name: x86 lifecycle
+        continue-on-error: true
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            "FS_LIST=ext4 tmpfs rustfs" \
+            SEED="${{ inputs.seed || '1' }}" LIFE_REPS="${{ inputs.reps || '2' }}" \
+            timeout 600 bash experiments/bench/fs_body_eval.sh lifecycle fs-body-x86
+          sudo chown -R "$(id -u):$(id -g)" fs-body-x86 || true
+      - name: kernel log and upload
+        if: always()
+        run: sudo sh -c 'mkdir -p fs-body-x86 && dmesg > fs-body-x86/dmesg-runner.txt' || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fs-body-x86
+          path: fs-body-x86/
           retention-days: 30
           if-no-files-found: warn
 
