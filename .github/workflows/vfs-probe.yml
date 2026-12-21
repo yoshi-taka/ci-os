@@ -78,7 +78,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [stack]
+        variant: [wp_early, wp_noguard]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 4
     steps:
@@ -96,13 +96,27 @@ jobs:
           v = sys.argv[1]
           p = "experiments/rust-freestanding/vfs_probe/vfs_probe_main.c"
           s = open(p).read()
-          if v == "prep_log":
-              a = "while (left) {\n\t\tu64 doffs[RUSTFS_IO_SEGS], lens[RUSTFS_IO_SEGS];"
-              b = "if (left) {\n\t\tu64 d2[2], l2[2]; u8 n2[2]; u32 c2 = 0;\n\t\ts64 rr = rustfs_write_prepare(ctx, h, (u64)pos, (u64)left, d2, l2, n2, 2, &c2);\n\t\tpr_info(\"rustfs: diag wp rr=%lld c=%u l0=%llu new0=%u\\n\", (long long)rr, c2, (unsigned long long)l2[0], n2[0]);\n\t\treturn -EIO;\n\t}\n\twhile (left) {\n\t\tu64 doffs[RUSTFS_IO_SEGS], lens[RUSTFS_IO_SEGS];"
-              if a not in s:
-                  raise SystemExit("prep_log anchor")
-              s = s.replace(a, b, 1)
+          a = "while (left) {\n\t\tu64 doffs[RUSTFS_IO_SEGS], lens[RUSTFS_IO_SEGS];"
+          b = "if (left) {\n\t\tu64 d2[2], l2[2]; u8 n2[2]; u32 c2 = 0;\n\t\ts64 rr = rustfs_write_prepare(ctx, h, (u64)pos, (u64)left, d2, l2, n2, 2, &c2);\n\t\tpr_info(\"rustfs: diag wp rr=%lld c=%u l0=%llu new0=%u\\n\", (long long)rr, c2, (unsigned long long)l2[0], n2[0]);\n\t\treturn -EIO;\n\t}\n\twhile (left) {\n\t\tu64 doffs[RUSTFS_IO_SEGS], lens[RUSTFS_IO_SEGS];"
+          if a not in s:
+              raise SystemExit("prep_log anchor")
+          s = s.replace(a, b, 1)
           open(p, "w").write(s)
+          rp = "experiments/rust-freestanding/vfs_probe/vfs_probe_rust.rs"
+          r = open(rp).read()
+          if v == "wp_early":
+              a = "    let _g = Guard::new(ctx);\n    unsafe { kfs_stat_extent() };\n    if doffs.is_null()"
+              b = "    return -22;\n    let _g = Guard::new(ctx);\n    unsafe { kfs_stat_extent() };\n    if doffs.is_null()"
+              if a not in r:
+                  raise SystemExit("wp_early anchor")
+              r = r.replace(a, b, 1)
+          elif v == "wp_noguard":
+              a = "    let _g = Guard::new(ctx);\n    unsafe { kfs_stat_extent() };\n    if doffs.is_null()"
+              b = "    unsafe { kfs_stat_extent() };\n    if doffs.is_null()"
+              if a not in r:
+                  raise SystemExit("wp_noguard anchor")
+              r = r.replace(a, b, 1)
+          open(rp, "w").write(r)
           PATCH
           make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
           sudo env VARIANT="${{ matrix.variant }}" sh -c '
@@ -114,20 +128,11 @@ jobs:
             truncate -s 128M /tmp/rf.img
             mount -t rustfs /tmp/rf.img /tmp/rf-m
             case "$VARIANT" in
-              stack)
+              wp_early|wp_noguard)
                 touch /tmp/rf-m/f
-                dd if=/dev/zero of=/tmp/rf-m/f bs=1 count=1 > /dev/null 2>&1 &
-                p=$!
-                sleep 2
-                echo "diag pid=$p wchan=$(cat /proc/$p/wchan 2>/dev/null)"
-                head -8 /proc/$p/status 2>/dev/null || true
-                for t in /proc/$p/task/*; do
-                  echo "task $(basename $t) $(cat $t/comm 2>/dev/null) $(cat $t/wchan 2>/dev/null)"
-                  cat $t/stack 2>/dev/null || true
-                done
-                dmesg | tail -30
-                kill -9 $p 2>/dev/null || true
-                echo DIAG_DONE
+                echo hello > /tmp/rf-m/f || true
+                dmesg | tail -8
+                echo DIAG_OK
                 exit 0
                 ;;
             esac
