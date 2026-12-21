@@ -558,19 +558,68 @@ pub extern "C" fn rustfs_ns_create(
     name: *const u8,
     len: usize,
     dir: bool,
+    mode: u32,
 ) -> i64 {
     let _g = Guard::new(ctx);
     let Some(ns) = ns_of(ctx) else { return -5 };
     let name = unsafe { name_at(name, len) };
-    let r = if dir {
+    let ino = match if dir {
         ns.mkdir(parent, name)
     } else {
         ns.create(parent, name, namespace::Kind::File)
+    } {
+        Ok(ino) => ino,
+        Err(e) => return errno(e),
     };
-    match r {
-        Ok(ino) => ino as i64,
-        Err(e) => errno(e),
+    if mode != 0 {
+        if let Err(e) = ns.set_mode(ino, (mode & 0o7777) as u16) {
+            let _ = ns.unlink(parent, name);
+            return errno(e);
+        }
     }
+    ino as i64
+}
+
+/// Fetch inode metadata and mark the namespace node open in one lock. The VFS
+/// calls this only when it creates a new inode object for a namespace node.
+#[no_mangle]
+pub extern "C" fn rustfs_ns_iget(
+    ctx: u32,
+    ino: u64,
+    kind: *mut u32,
+    nlink: *mut u32,
+    size: *mut u64,
+    mode: *mut u32,
+    aux: *mut u64,
+) -> i64 {
+    let _g = Guard::new(ctx);
+    let Some(ns) = ns_of(ctx) else { return -5 };
+    let Some(st) = ns.stat(ino) else { return -2 };
+    let auxv = match ns.aux(ino) {
+        Ok(v) => v,
+        Err(e) => return errno(e),
+    };
+    if let Err(e) = ns.open(ino) {
+        return errno(e);
+    }
+    unsafe {
+        if let Some(v) = kind.as_mut() {
+            *v = kind_code(st.kind);
+        }
+        if let Some(v) = nlink.as_mut() {
+            *v = st.nlink;
+        }
+        if let Some(v) = size.as_mut() {
+            *v = st.size;
+        }
+        if let Some(v) = mode.as_mut() {
+            *v = st.mode as u32;
+        }
+        if let Some(v) = aux.as_mut() {
+            *v = auxv;
+        }
+    }
+    0
 }
 
 /// Reuse a file-table slot if one was freed, otherwise append. The slot is
@@ -674,39 +723,6 @@ pub extern "C" fn rustfs_ns_rename(
 }
 
 #[no_mangle]
-pub extern "C" fn rustfs_ns_stat(
-    ctx: u32,
-    ino: u64,
-    kind: *mut u32,
-    nlink: *mut u32,
-    size: *mut u64,
-    mode: *mut u32,
-) -> i64 {
-    let _g = Guard::new(ctx);
-    let Some(ns) = ns_of(ctx) else { return -5 };
-    match ns.stat(ino) {
-        Some(st) => {
-            unsafe {
-                if let Some(v) = kind.as_mut() {
-                    *v = kind_code(st.kind);
-                }
-                if let Some(v) = nlink.as_mut() {
-                    *v = st.nlink;
-                }
-                if let Some(v) = size.as_mut() {
-                    *v = st.size;
-                }
-                if let Some(v) = mode.as_mut() {
-                    *v = st.mode as u32;
-                }
-            }
-            0
-        }
-        None => -2,
-    }
-}
-
-#[no_mangle]
 pub extern "C" fn rustfs_ns_set_mode(ctx: u32, ino: u64, mode: u32) -> i64 {
     let _g = Guard::new(ctx);
     let Some(ns) = ns_of(ctx) else { return -5 };
@@ -758,16 +774,6 @@ pub extern "C" fn rustfs_ns_set_size(ctx: u32, ino: u64, size: u64) -> i64 {
 }
 
 #[no_mangle]
-pub extern "C" fn rustfs_ns_open(ctx: u32, ino: u64) -> i64 {
-    let _g = Guard::new(ctx);
-    let Some(ns) = ns_of(ctx) else { return -5 };
-    match ns.open(ino) {
-        Ok(()) => 0,
-        Err(e) => errno(e),
-    }
-}
-
-#[no_mangle]
 pub extern "C" fn rustfs_ns_close(ctx: u32, ino: u64) -> i64 {
     let _g = Guard::new(ctx);
     let Some(ns) = ns_of(ctx) else { return -5 };
@@ -785,13 +791,6 @@ pub extern "C" fn rustfs_ns_set_aux(ctx: u32, ino: u64, aux: u64) -> i64 {
         Ok(()) => 0,
         Err(e) => errno(e),
     }
-}
-
-#[no_mangle]
-pub extern "C" fn rustfs_ns_aux(ctx: u32, ino: u64) -> u64 {
-    let _g = Guard::new(ctx);
-    let Some(ns) = ns_of(ctx) else { return 0 };
-    ns.aux(ino).unwrap_or(0)
 }
 
 pub type EmitFn =
@@ -1464,6 +1463,7 @@ pub extern "C" fn rustfs_write_prepare(
 pub extern "C" fn rustfs_write_commit(
     ctx: u32,
     h: u32,
+    ino: u64,
     pos: u64,
     doff: u64,
     len: u64,
@@ -1472,10 +1472,16 @@ pub extern "C" fn rustfs_write_commit(
     unsafe { kfs_stat_extent() };
     let Some(files) = files_of(ctx) else { return -5 };
     let Some(fd) = files.get_mut(h as usize) else { return -5 };
-    match fd.map.insert_ctx(pos, doff, len, &ctx) {
-        Ok(()) => 0,
-        Err(e) => errno(e),
+    if let Err(e) = fd.map.insert_ctx(pos, doff, len, &ctx) {
+        return errno(e);
     }
+    if let Some(ns) = ns_of(ctx) {
+        let end = pos.saturating_add(len);
+        if ns.stat(ino).is_some_and(|st| end > st.size) {
+            let _ = ns.set_size(ino, end);
+        }
+    }
+    0
 }
 
 /// Direct-path write: a clone never reuses a base extent, so a partial

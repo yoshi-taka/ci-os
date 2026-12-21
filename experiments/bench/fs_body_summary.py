@@ -464,6 +464,24 @@ def summarize_counters(root, out):
               ["op", "fs", "reps"] + fields)
 
 
+def summarize_path_ops(root, out):
+    rows = parse_csv(os.path.join(root, "counters", "path-ops.csv"))
+    if not rows:
+        return
+    fields = ["locks", "extents", "backing_calls", "copy_events",
+              "copy_bytes", "bounce_bytes", "temp_alloc_bytes",
+              "chunk_allocs", "chunk_frees", "elapsed_ns"]
+    res = []
+    for op in sorted({r["op"] for r in rows}):
+        g = [r for r in rows if r["op"] == op]
+        row = {"op": op, "fs": "rustfs", "reps": len(g)}
+        for k in fields:
+            row[k] = int(med([num(r.get(k)) for r in g]) or 0)
+        res.append(row)
+    write_csv(os.path.join(out, "path-ops.csv"), res,
+              ["op", "fs", "reps"] + fields)
+
+
 def summarize_workloads(root, out):
     cells = parse_csv(os.path.join(root, "workloads", "cells.csv"))
     res = []
@@ -1221,6 +1239,7 @@ def main():
         summarize_read(root, out)
     if os.path.isdir(os.path.join(root, "counters")):
         summarize_counters(root, out)
+        summarize_path_ops(root, out)
     if os.path.isdir(os.path.join(root, "perf")):
         summarize_perf(root, out)
     if os.path.isdir(os.path.join(root, "scale")):

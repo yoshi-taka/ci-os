@@ -63,7 +63,8 @@ extern s64 rustfs_read_segments(u32 ctx, u32 h, u64 pos, u64 len,
 extern s64 rustfs_write_prepare(u32 ctx, u32 h, u64 pos, u64 len,
 				u64 *doffs, u64 *lens, u8 *is_new, u32 max,
 				u32 *count);
-extern s64 rustfs_write_commit(u32 ctx, u32 h, u64 pos, u64 doff, u64 len);
+extern s64 rustfs_write_commit(u32 ctx, u32 h, u64 ino, u64 pos, u64 doff,
+			      u64 len);
 extern s64 rustfs_file_fsync_range(u32 ctx, u32 h, u64 *off, u64 *len);
 extern s64 rustfs_extent_run(u32 ctx, u32 h, u64 pos, u64 *out_off, u64 *out_len);
 extern void rustfs_truncate_file(u32 ctx, u32 h, u64 size);
@@ -71,7 +72,7 @@ extern void rustfs_truncate_file(u32 ctx, u32 h, u64 size);
 extern u64 rustfs_ns_root(u32 ctx);
 extern u64 rustfs_ns_lookup(u32 ctx, u64 parent, const u8 *name, size_t len);
 extern s64 rustfs_ns_create(u32 ctx, u64 parent, const u8 *name, size_t len,
-			   bool dir);
+			   bool dir, u32 mode);
 extern s64 rustfs_ns_symlink(u32 ctx, u64 parent, const u8 *name, size_t len);
 extern s64 rustfs_ns_create_file(u32 ctx, u64 parent, const u8 *name,
 				 size_t len, u32 mode, u64 *out_aux);
@@ -79,16 +80,14 @@ extern s64 rustfs_ns_unlink(u32 ctx, u64 parent, const u8 *name, size_t len,
 			   bool dir);
 extern s64 rustfs_ns_rename(u32 ctx, u64 op, const u8 *on, size_t ol, u64 np,
 			   const u8 *nn, size_t nl);
-extern s64 rustfs_ns_stat(u32 ctx, u64 ino, u32 *kind, u32 *nlink, u64 *size,
-			 u32 *mode);
+extern s64 rustfs_ns_iget(u32 ctx, u64 ino, u32 *kind, u32 *nlink,
+			   u64 *size, u32 *mode, u64 *aux);
 extern s64 rustfs_ns_set_mode(u32 ctx, u64 ino, u32 mode);
 extern s64 rustfs_ns_link(u32 ctx, u64 parent, const u8 *name, size_t len,
 			 u64 ino);
 extern s64 rustfs_ns_set_size(u32 ctx, u64 ino, u64 size);
-extern s64 rustfs_ns_open(u32 ctx, u64 ino);
 extern s64 rustfs_ns_close(u32 ctx, u64 ino);
 extern s64 rustfs_ns_set_aux(u32 ctx, u64 ino, u64 aux);
-extern u64 rustfs_ns_aux(u32 ctx, u64 ino);
 extern s64 rustfs_file_hist(u32 ctx, u64 *counts, u32 n);
 
 typedef bool (*rustfs_emit_fn)(void *ctx, u64 slot, u64 ino, u32 kind,
@@ -180,6 +179,8 @@ static atomic64_t rustfs_stat_copy_events = ATOMIC64_INIT(0);
 static atomic64_t rustfs_stat_copy_bytes = ATOMIC64_INIT(0);
 static atomic64_t rustfs_stat_bounce_bytes = ATOMIC64_INIT(0);
 static atomic64_t rustfs_stat_temp_alloc_bytes = ATOMIC64_INIT(0);
+static atomic64_t rustfs_stat_chunk_allocs = ATOMIC64_INIT(0);
+static atomic64_t rustfs_stat_chunk_frees = ATOMIC64_INIT(0);
 static atomic64_t rustfs_stat_mmap_read_folios = ATOMIC64_INIT(0);
 static atomic64_t rustfs_stat_mmap_read_bytes = ATOMIC64_INIT(0);
 static atomic64_t rustfs_stat_mmap_wp_folios = ATOMIC64_INIT(0);
@@ -257,6 +258,8 @@ static int rustfs_data_stats_reset_set(const char *val,
 	atomic64_set(&rustfs_stat_copy_bytes, 0);
 	atomic64_set(&rustfs_stat_bounce_bytes, 0);
 	atomic64_set(&rustfs_stat_temp_alloc_bytes, 0);
+	atomic64_set(&rustfs_stat_chunk_allocs, 0);
+	atomic64_set(&rustfs_stat_chunk_frees, 0);
 	atomic64_set(&rustfs_stat_mmap_read_folios, 0);
 	atomic64_set(&rustfs_stat_mmap_read_bytes, 0);
 	atomic64_set(&rustfs_stat_mmap_wp_folios, 0);
@@ -375,6 +378,19 @@ static const struct kernel_param_ops rustfs_mmap_stats_ops = {
 	.get = rustfs_mmap_stats_get,
 };
 module_param_cb(rustfs_mmap_stats, &rustfs_mmap_stats_ops, NULL, 0444);
+
+static int rustfs_alloc_stats_get(char *buf, const struct kernel_param *kp)
+{
+	(void)kp;
+	return scnprintf(buf, PAGE_SIZE, "allocs=%llu frees=%llu\n",
+			 (unsigned long long)atomic64_read(&rustfs_stat_chunk_allocs),
+			 (unsigned long long)atomic64_read(&rustfs_stat_chunk_frees));
+}
+
+static const struct kernel_param_ops rustfs_alloc_stats_ops = {
+	.get = rustfs_alloc_stats_get,
+};
+module_param_cb(rustfs_alloc_stats, &rustfs_alloc_stats_ops, NULL, 0444);
 
 #define RUSTFS_CHECKPOINT_MAX (1UL << 30)
 
@@ -760,6 +776,8 @@ void *kfs_chunk_alloc(size_t bytes)
 	h->index = i;
 	rustfs_chunks[i] = h;
 	rustfs_live_chunks++;
+	if (unlikely(rustfs_stats_enabled))
+		atomic64_inc(&rustfs_stat_chunk_allocs);
 	mutex_unlock(&rustfs_chunk_lock);
 	return h + 1;
 }
@@ -782,6 +800,8 @@ void kfs_chunk_free(void *p, size_t bytes)
 			rustfs_chunk_reuse[rustfs_nreuse++] = i;
 		if (rustfs_live_chunks)
 			rustfs_live_chunks--;
+		if (unlikely(rustfs_stats_enabled))
+			atomic64_inc(&rustfs_stat_chunk_frees);
 		dead = h;
 	}
 	mutex_unlock(&rustfs_chunk_lock);
@@ -924,7 +944,7 @@ static ssize_t rustfs_read_kbuf_direct(struct rustfs_mount *m, u32 ctx,
  * for the legacy LRU store.
  */
 static ssize_t rustfs_write_kbuf_direct(struct rustfs_mount *m, u32 ctx,
-					u32 h, u64 pos, const void *buf,
+					u32 h, u64 ino, u64 pos, const void *buf,
 					size_t len)
 {
 	size_t done = 0;
@@ -955,7 +975,7 @@ static ssize_t rustfs_write_kbuf_direct(struct rustfs_mount *m, u32 ctx,
 			if (!n)
 				return done ? (ssize_t)done : -EIO;
 			if (is_new[i]) {
-				cr = rustfs_write_commit(ctx, h, pos + done,
+				cr = rustfs_write_commit(ctx, h, ino, pos + done,
 							 doffs[i], (u64)n);
 				if (cr < 0)
 					return done ? (ssize_t)done : cr;
@@ -1111,8 +1131,9 @@ static ssize_t rustfs_write_iter_direct(struct kiocb *iocb,
 				return n;
 			}
 			if (is_new[i] && n > 0) {
-				cr = rustfs_write_commit(ctx, h, (u64)pos,
-							 doffs[i], (u64)n);
+				cr = rustfs_write_commit(ctx, h, inode->i_ino,
+							 (u64)pos, doffs[i],
+							 (u64)n);
 				if (cr < 0) {
 					*err_out = cr;
 					*ppos = pos;
@@ -1141,7 +1162,6 @@ static ssize_t rustfs_write_iter_direct(struct kiocb *iocb,
 static ssize_t rustfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 {
 	struct inode *inode = file_inode(iocb->ki_filp);
-	u32 ctx = rustfs_ctx(inode->i_sb);
 	ssize_t ret = generic_write_checks(iocb, from);
 	loff_t start = iocb->ki_pos;
 	loff_t pos = iocb->ki_pos;
@@ -1166,10 +1186,8 @@ static ssize_t rustfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 		if (derr < 0)
 			ret = derr;
 	}
-	if (pos > i_size_read(inode)) {
+	if (pos > i_size_read(inode))
 		i_size_write(inode, pos);
-		rustfs_ns_set_size(ctx, inode->i_ino, (u64)pos);
-	}
 	if (done && !mapping_empty(inode->i_mapping)) {
 		long r = invalidate_inode_pages2_range(
 			inode->i_mapping, start >> PAGE_SHIFT,
@@ -1538,7 +1556,8 @@ static int rustfs_writepages(struct address_space *mapping,
 		}
 		folio_start_writeback(folio);
 		kaddr = kmap_local_folio(folio, 0);
-		n = rustfs_write_kbuf_direct(m, ctx, h, (u64)pos, kaddr, len);
+		n = rustfs_write_kbuf_direct(m, ctx, h, inode->i_ino, (u64)pos,
+					     kaddr, len);
 		kunmap_local(kaddr);
 		folio_end_writeback(folio);
 		if (n != (ssize_t)len) {
@@ -1581,19 +1600,14 @@ static struct inode *rustfs_iget(struct super_block *sb, u64 ino)
 	u32 ctx = rustfs_ctx(sb);
 	u32 kind = RUSTFS_KIND_REG, nlink = 1;
 	u32 mode = 0;
-	u64 size = 0;
+	u64 size = 0, aux = 0;
 	s64 err;
 
 	if (!inode)
 		return ERR_PTR(-ENOMEM);
 	if (!(inode_state_read_once(inode) & I_NEW))
 		return inode;
-	err = rustfs_ns_stat(ctx, ino, &kind, &nlink, &size, &mode);
-	if (err) {
-		iget_failed(inode);
-		return ERR_PTR((int)err);
-	}
-	err = rustfs_ns_open(ctx, ino);
+	err = rustfs_ns_iget(ctx, ino, &kind, &nlink, &size, &mode, &aux);
 	if (err) {
 		iget_failed(inode);
 		return ERR_PTR((int)err);
@@ -1617,8 +1631,6 @@ static struct inode *rustfs_iget(struct super_block *sb, u64 ino)
 		inode->i_fop = &rustfs_file_operations;
 		inode->i_mapping->a_ops = &rustfs_aops;
 		if (kind == RUSTFS_KIND_REG || kind == RUSTFS_KIND_LNK) {
-			u64 aux = rustfs_ns_aux(ctx, ino);
-
 			if (!aux) {
 				rustfs_ns_close(ctx, ino);
 				iget_failed(inode);
@@ -1741,17 +1753,12 @@ static struct dentry *rustfs_mkdir(struct mnt_idmap *idmap, struct inode *dir,
 	size_t len = dentry->d_name.len;
 	struct inode *inode;
 	u32 ctx = rustfs_ctx(dir->i_sb);
-	s64 ino, err;
+	s64 ino;
 
 	(void)idmap;
-	ino = rustfs_ns_create(ctx, dir->i_ino, name, len, true);
+	ino = rustfs_ns_create(ctx, dir->i_ino, name, len, true, mode);
 	if (ino < 0)
 		return ERR_PTR((int)ino);
-	err = rustfs_ns_set_mode(ctx, ino, mode);
-	if (err) {
-		rustfs_ns_unlink(ctx, dir->i_ino, name, len, true);
-		return ERR_PTR((int)err);
-	}
 	inode = rustfs_iget(dir->i_sb, ino);
 	if (IS_ERR(inode)) {
 		rustfs_ns_unlink(ctx, dir->i_ino, name, len, true);
@@ -2092,10 +2099,10 @@ static u64 rustfs_tar_walk(u32 ctx, const char *path, bool create, u32 mode)
 
 			if (!create)
 				return 0;
-			r = rustfs_ns_create(ctx, cur, (const u8 *)s, len, true);
+			r = rustfs_ns_create(ctx, cur, (const u8 *)s, len, true,
+					     mode);
 			if (r < 0)
 				return 0;
-			rustfs_ns_set_mode(ctx, (u64)r, mode);
 			ino = (u64)r;
 		}
 		cur = ino;
@@ -2140,11 +2147,10 @@ static int rustfs_tar_file(u32 ctx, const char *path, u32 mode, u64 size,
 	dir = rustfs_tar_walk(ctx, parent, true, 0755);
 	if (!dir)
 		return -ENOENT;
-	r = rustfs_ns_create(ctx, dir, (const u8 *)name, nlen, false);
+	r = rustfs_ns_create(ctx, dir, (const u8 *)name, nlen, false, mode);
 	if (r < 0)
 		return (int)r;
 	ino = (u64)r;
-	rustfs_ns_set_mode(ctx, ino, mode);
 	h = rustfs_new_file(ctx);
 	if (h == RUSTFS_NO_HANDLE)
 		return -ENOMEM;

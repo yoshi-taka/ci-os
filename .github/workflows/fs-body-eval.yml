@@ -42,6 +42,9 @@ on:
       memory_reps:
         description: "repetitions per limit/fs for memory suite"
         default: "2"
+      memory_fs:
+        description: "space separated filesystems for memory suite"
+        default: "rustfs_old rustfs ext4 tmpfs"
       scale_n:
         description: "file counts for the scale suite"
         default: "1000 10000 100000 1000000"
@@ -255,7 +258,7 @@ jobs:
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" \
             "RUSTFS_KO_OLD=$RUNNER_TEMP/rustfs_old.ko" \
-            "FS_LIST=rustfs_old rustfs ext4 tmpfs" \
+            "FS_LIST=${{ inputs.memory_fs || 'rustfs_old rustfs ext4 tmpfs' }}" \
             "MEM_LIMITS=${{ inputs.memory_limits || '128M 256M 512M' }}" \
             SEED="${{ inputs.seed || '1' }}" \
             MEM_REPS="${{ inputs.memory_reps || '2' }}" \
@@ -621,7 +624,7 @@ jobs:
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
             "RUSTFS_KO_OLD=$RUNNER_TEMP/rustfs_old.ko" \
-            "BACKEND_CFGS=single multi4 mmapdirect memvfs direct ext4 tmpfs" \
+            "BACKEND_CFGS=single ext4 tmpfs" \
             "BACKEND_MMAP_READ_MEM=1" \
             SEED="${{ inputs.seed || '1' }}" BACKEND_REPS=1 \
             timeout 1800 bash experiments/bench/fs_body_eval.sh backend fs-body-final

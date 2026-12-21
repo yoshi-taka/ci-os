@@ -89,7 +89,7 @@ drop_caches() {
 }
 
 # One checkpoint per (file count, build mode); the last listed mode is the one
-# later configurations mount. RUSTFS_BUILD may be "vfs tar dir".
+# later configurations mount. RUSTFS_BUILD may be "vfs tar".
 prepare_rustfs() {
 	local n=$1 mode
 
@@ -130,11 +130,9 @@ prepare_rustfs_one() {
 		echo "rustfs-tar,$n,$(( (t1 - t0) / 1000000 )),$(stat -c %s "$tar")" >> "$OUT/prepare.csv"
 		;;
 	dir)
-		mount -t rustfs -o build_dir="$SRC" "$back" "$WORK/prep-mnt" || {
-			rmmod rustfs_probe
-			return 1
-		}
-		t2=$(now)
+		echo "build_dir ingest was removed; use tar" >&2
+		rmmod rustfs_probe
+		return 1
 		;;
 	*)
 		mount -t rustfs "$back" "$WORK/prep-mnt" || { rmmod rustfs_probe; return 1; }

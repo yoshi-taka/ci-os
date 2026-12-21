@@ -38,7 +38,7 @@ log() { echo "[$(date -u +%H:%M:%S)] $*"; }
 
 is_rustfs_fs() {
 	case "$1" in
-	rustfs|rustfs_old|single|multi2|multi4|multi8|multi16|cpu4|mem|memvfs|mmapdirect|mmapdirect4) return 0 ;;
+	rustfs|rustfs_old|single) return 0 ;;
 	*) return 1 ;;
 	esac
 }
@@ -373,6 +373,7 @@ suite_perf() {
 suite_counters() {
 	mkdir -p "$OUT/counters"
 	printf 'op,fs,rep,locks,extents,backing_calls,copy_events,copy_bytes,bounce_bytes,temp_alloc_bytes\n' > "$OUT/counters/results.csv"
+	printf 'op,fs,rep,locks,extents,backing_calls,copy_events,copy_bytes,bounce_bytes,temp_alloc_bytes,chunk_allocs,chunk_frees,elapsed_ns\n' > "$OUT/counters/path-ops.csv"
 	local rep
 	for rep in $(seq 1 "$REPS"); do
 		log "counters rustfs r$rep"
@@ -382,6 +383,8 @@ suite_counters() {
 		fi
 		local LP=/sys/module/rustfs_probe/parameters
 		echo 1 > "$LP/rustfs_stats_enable"
+		python3 "$HERE/path_probe.py" "$MNT" "$rep" >> "$OUT/counters/path-ops.csv" || \
+			echo "path probe failed r$rep" >> "$OUT/errors.log"
 		# Create one 1 MiB file, then reset counters and time read / write.
 		timeout 120 "$BENCH" -d "$MNT/c" -n 1 -t 1 -s 1048576 --dirs 1 --ops create > /dev/null 2>&1
 		echo 1 > "$LP/rustfs_data_stats_reset"
@@ -762,13 +765,9 @@ mount_named_fs() { # cfg label
 	local cfg=$1 label=$2
 	RUSTFS_MOUNT_OPTS=""
 	case "$cfg" in
-	single) RUSTFS_MOUNT_OPTS="backend=single"; mount_fs rustfs "$label" ;;
-	multi4) RUSTFS_MOUNT_OPTS="backend=multi,shards=4"; mount_fs rustfs "$label" ;;
-	mmapdirect) RUSTFS_MOUNT_OPTS="backend=single,mmap_direct=1"; mount_fs rustfs "$label" ;;
-	mmapdirect4) RUSTFS_MOUNT_OPTS="backend=multi,shards=4,mmap_direct=1"; mount_fs rustfs "$label" ;;
-	memvfs) RUSTFS_MOUNT_OPTS="backend=mem,mem_storage=pagecache"; mount_fs rustfs "$label" ;;
-	mem) RUSTFS_MOUNT_OPTS="backend=mem"; mount_fs rustfs "$label" ;;
-	*) mount_fs "$cfg" "$label" ;;
+	single|rustfs|rustfs_old) mount_fs "$cfg" "$label" ;;
+	ext4|tmpfs) mount_fs "$cfg" "$label" ;;
+	*) return 1 ;;
 	esac
 }
 
@@ -1051,7 +1050,7 @@ suite_pnpm_ab() {
 	fi
 	export PNPM_STORE TMPL
 	local reps=${PNPM_AB_REPS:-10}
-	local cfgs=${PNPM_AB_CFGS:-"old new ext4 tmpfs multi4 mem"}
+	local cfgs=${PNPM_AB_CFGS:-"old new ext4 tmpfs"}
 	local list="$WORK/pnpm-ab-order.txt"
 	: > "$list"
 	local rep cfg
@@ -1082,12 +1081,7 @@ PYW
 			;;
 		ext4|tmpfs)
 			is_rustfs=0 ;;
-		multi4)
-			RUSTFS_MOUNT_OPTS="backend=multi,shards=4" ;;
-		multi8)
-			RUSTFS_MOUNT_OPTS="backend=multi,shards=8" ;;
-		mem)
-			RUSTFS_MOUNT_OPTS="backend=mem" ;;
+		*) ;;
 		esac
 		if [ "$is_rustfs" = 1 ]; then
 			if ! mount_fs rustfs "pnpmab-$cfg-r$rep"; then
@@ -1130,7 +1124,8 @@ PYW
 
 # ---------------------------------------------------------------- backend
 backend_mount() { # cfg label
-	local cfg=$1 label=$2 loop
+	local cfg=$1 label=$2
+
 	RUSTFS_MOUNT_OPTS=""
 	RUSTFS_MOUNT_SOURCE=""
 	case "$cfg" in
@@ -1138,63 +1133,8 @@ backend_mount() { # cfg label
 		mount_fs "$cfg" "$label"
 		;;
 	single)
-		RUSTFS_MOUNT_OPTS="backend=single"
+		RUSTFS_MOUNT_OPTS=""
 		mount_fs rustfs "$label"
-		;;
-	multi2)
-		RUSTFS_MOUNT_OPTS="backend=multi,shards=2"
-		mount_fs rustfs "$label"
-		;;
-	multi4)
-		RUSTFS_MOUNT_OPTS="backend=multi,shards=4"
-		mount_fs rustfs "$label"
-		;;
-	multi8)
-		RUSTFS_MOUNT_OPTS="backend=multi,shards=8"
-		mount_fs rustfs "$label"
-		;;
-	multi16)
-		RUSTFS_MOUNT_OPTS="backend=multi,shards=16"
-		mount_fs rustfs "$label"
-		;;
-	cpu4)
-		RUSTFS_MOUNT_OPTS="backend=cpu,shards=4"
-		mount_fs rustfs "$label"
-		;;
-	mem)
-		RUSTFS_MOUNT_OPTS="backend=mem"
-		mount_fs rustfs "$label"
-		;;
-	direct)
-		RUSTFS_MOUNT_OPTS="backend=direct"
-		mount_fs rustfs "$label"
-		;;
-	mmapdirect)
-		RUSTFS_MOUNT_OPTS="backend=single,mmap_direct=1"
-		mount_fs rustfs "$label"
-		;;
-	mmapdirect4)
-		RUSTFS_MOUNT_OPTS="backend=multi,shards=4,mmap_direct=1"
-		mount_fs rustfs "$label"
-		;;
-	memvfs)
-		RUSTFS_MOUNT_OPTS="backend=mem,mem_storage=pagecache"
-		mount_fs rustfs "$label"
-		;;
-	block)
-		# Safe experiment only: a dedicated loop block device, not a shared
-		# system device. The loop module is available on the ext4 runner.
-		cleanup_fs
-		mkdir -p "$MNT" || return 1
-		CUR_IMG="$WORK/block-$label.img"
-		truncate -s 1024M "$CUR_IMG" || return 1
-		loop=$(losetup --find --show "$CUR_IMG" 2>/dev/null) || return 1
-		CUR_LOOP="$loop"
-		insmod "$KO" || return 1
-		RUSTFS_MOUNT_SOURCE="$loop"
-		RUSTFS_MOUNT_OPTS="backend=block"
-		mount -t rustfs -o "$RUSTFS_MOUNT_OPTS" "$loop" "$MNT" || return 1
-		CUR_FS=block
 		;;
 	*)
 		return 2
@@ -1245,7 +1185,7 @@ suite_backend() {
 	[ -x "$PAR" ] || { echo "missing $PAR" >> "$OUT/errors.log"; return 1; }
 	[ -x "$MMAP" ] || { echo "missing $MMAP" >> "$OUT/errors.log"; return 1; }
 	local reps=${BACKEND_REPS:-2}
-	local cfgs=${BACKEND_CFGS:-"single multi2 multi4 multi8 multi16 mem block direct mmapdirect memvfs ext4 tmpfs"}
+	local cfgs=${BACKEND_CFGS:-"single ext4 tmpfs"}
 	local scale_ns=${BACKEND_SCALE_NS:-"10000 100000"}
 	local modes="same_file_read same_file_write diff_inode_read diff_inode_write same_dir_create diff_dir_create"
 	local LP=/sys/module/rustfs_probe/parameters
