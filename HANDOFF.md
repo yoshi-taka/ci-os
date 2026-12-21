@@ -23,6 +23,11 @@ release candidate `v0.1.0-rc2` として固定。次のセッションはこの�
 
 ## 直近の green
 
+- Research Round 1（hotpath-eval `50874263140` / `50874763777`）:
+  - Core metadata fusion 候補: arm64 instructions/op lookup 507→414、
+    stat 136→88、create 1642→1443、write-size 115→87。VFS/実 workload は
+    明確な勝ち未確認のため **RC 未採用**（baseline tag `v0.1.0-rc2` 維持）。
+    field 監査・PMU 表・VFS A/B は `research/hotpaths.md`。
 - Round 12（Action prebuilt bundle 同梱・単一配布物化・導入 network 削除）:
   - `module-release` `50859486212`（x86_64 azure/aws + arm64 azure の `.bundle` 公開）
   - `rustfs-action` self-test `50859863852`（10/10、bundled no-release-network、

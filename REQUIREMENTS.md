@@ -718,3 +718,33 @@ Core 境界チェックを通過させる。
 - スコープ外: GitHub Action の追加最適化、Workspace 管理機能追加、CAS、Lazy
   Restore、GC、世代・履歴管理、独自キャッシュ追加、Windows/macOS Adapter 実装、
   汎用 FS 化。本 3 領域と設計原則は `AGENTS.md` にも永続化する。
+
+### 13.5 研究 Round 1（2026-12-22）: Core metadata hot-path fusion
+
+実装候補は `69b0507` + `3c483c5`（研究ブランチ上。RC tag `v0.1.0-rc2` は
+変更せず baseline のまま）。詳細・field 監査・全表は
+`research/hotpaths.md`、raw は `results/hotpath/`。
+
+- **削除した処理**: `rustfs_ns_lookup_iget` / `rustfs_ns_iget` /
+  `rustfs_ns_lookup_or_create_file` の `lookup/stat/aux/open` 多重 Node 参照を
+  Core の fusion API `lookup_open` / `open_stat` / `lookup_or_create` に統合。
+  `create` miss の重複 `find_with_hash` と重複 table probe を削除。
+  `rustfs_write_commit` の `stat`+`set_size` を `set_size_if_larger` の
+  1 Node access に削減。既存 file の O_CREAT open では name validation を
+  miss 後に移し name scan を削除（一度目は lookup 前に置いて逆効果だったため
+  棄却・修正）。削除した field/state/lock/copy/allocation は 0（`Stat` 返却
+  copy に aux を追加したが Node 40 B・memory 12,435,456 B/100k は不変）。
+- **Core Engine 実測**（`hotpath-eval.yml` run `50874263140` / `50874763777`、
+  arm64 PMU は setup 差分、x86 PMU なし・推測なし）: name_len=10 で
+  lookup instructions/op 507→414、cycles/op 325→314、L1D loads 121→110、
+  stat/iget instructions 136→88、cycles 148→47、ns/op 46.6→14.7、
+  create cycle instructions 1642→1443、cycles 328→286、ns/op 102.9→90.0、
+  write size instructions 115→87、cycles 55→47、ns/op 17.4→15.0。
+  2 回目 runner でも instructions 削減は再現。L1D miss/op はほぼ不変
+  （2.74→2.67 等）、L2/LLC/TLB/dependent-load/cache-line-straddle は runner で
+  取得できず未計測として明記。
+- **VFS/実 workload**: micro 全 op の old/new 比は 2 run・2 arch で概ね ±3–5%、
+  cargo は x86 0.988/0.991、arm64 0.971/0.992 と小幅改善だが npm/pnpm は
+  ノイズ混在。VFS/実 workload で明確な勝ちが未確認のため **RC へは未採用**。
+  次ラウンドで extent 最小化（単一 extent 経路・1/2/8/100/1k/25k/100k
+  ベンチ）と並列 write 分離、VFS 再現性確認を実施する。

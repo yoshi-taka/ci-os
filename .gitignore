@@ -4,6 +4,8 @@ results/*
 !results/phase1/**
 !results/fs-body/
 !results/fs-body/**
+!results/hotpath/
+!results/hotpath/**
 .work/
 *.o
 rust_panic_stubs.c
