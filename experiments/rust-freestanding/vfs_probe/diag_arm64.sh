@@ -45,17 +45,21 @@ echo "w.err:"
 cat /tmp/w.err 2>/dev/null || true
 echo "file_size=$(stat -c %s /tmp/rf-m/f 2>/dev/null || echo NA)"
 if [ -e "/proc/$p" ]; then
-	cat "/proc/$p/stack" > /tmp/pstack 2>&1 &
-	sp=$!
-	sleep 1
-	kill -9 "$sp" 2>/dev/null || true
-	echo "pstack:"
-	cat /tmp/pstack 2>/dev/null || true
+	echo "syscall:"
+	cat "/proc/$p/syscall" 2>&1 || true
+	echo "status:"
+	cat "/proc/$p/status" 2>&1 || true
 	echo "stat:"
-	cat "/proc/$p/stat" 2>/dev/null || true
-	kill -9 "$p" 2>/dev/null || true
+	cat "/proc/$p/stat" 2>&1 || true
+	echo "sysrq=$(cat /proc/sys/kernel/sysrq 2>/dev/null || echo NA)"
+	echo TRIGGER_SYSRQ_L
+	echo l > /proc/sysrq-trigger 2>&1 || true
+	sleep 1
+	echo TRIGGER_SYSRQ_T
+	echo t > /proc/sysrq-trigger 2>&1 || true
+	sleep 1
 fi
 echo "dmesg-tail:"
-dmesg | tail -10 2>/dev/null || true
+dmesg | tail -200 2>/dev/null || true
 echo DIAG_DONE
 exit 0
