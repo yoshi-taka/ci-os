@@ -99,7 +99,7 @@ jobs:
         run: |
           set -euo pipefail
           OUT="install-eval-${{ matrix.arch }}"
-          env "REPO=$GITHUB_WORKSPACE" "WORK=$WORK" \
+          env "REPO=$GITHUB_WORKSPACE" "WORK=$RUNNER_TEMP/install-eval-work" \
             "REPS=${{ inputs.reps || '5' }}" \
             "SEED=1" \
             "MODES=${{ inputs.modes || 'local registry-offline registry-online' }}" \
@@ -111,7 +111,7 @@ jobs:
       - name: cleanup any leftover mount/module
         if: always()
         run: |
-          if mountpoint -q "$RUNNER_TEMP/install-eval-work/"* 2>/dev/null; then true; fi
+          if mountpoint -q "$RUNNER_TEMP/install-eval-work" 2>/dev/null; then true; fi
           sudo sh -c 'grep -E "rustfs_probe|rustfs" /proc/modules /proc/mounts 2>/dev/null || true'
         continue-on-error: true
 
