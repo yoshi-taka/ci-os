@@ -83,8 +83,11 @@ enum mode {
 	M_SAME_DIR_INODE_WRITE,
 	M_DIFF_INODE_READ,
 	M_DIFF_INODE_WRITE,
+	M_DIFF_INODE_APPEND,
+	M_DIFF_INODE_WRITE_RAND,
 	M_SAME_DIR_CREATE,
 	M_DIFF_DIR_CREATE,
+	M_DIFF_DIR_MIXED,
 	M_SAME_DIR_RENAME,
 	M_DIFF_DIR_RENAME,
 	M_SAME_DIR_UNLINK,
@@ -96,7 +99,8 @@ static const char *const mode_name[M_NUM] = {
 	"same_file_read", "same_file_write", "same_file_write_off",
 	"same_dir_inode_read", "same_dir_inode_write",
 	"diff_inode_read", "diff_inode_write",
-	"same_dir_create", "diff_dir_create",
+	"diff_inode_append", "diff_inode_write_rand",
+	"same_dir_create", "diff_dir_create", "diff_dir_mixed",
 	"same_dir_rename", "diff_dir_rename",
 	"same_dir_unlink", "diff_dir_unlink",
 };
@@ -165,7 +169,16 @@ struct worker {
 	char **paths2;
 	uint64_t total_ns;
 	uint64_t errors;
+	uint64_t *lat;
 };
+
+static int cmp_u64(const void *a, const void *b)
+{
+	uint64_t va = *(const uint64_t *)a;
+	uint64_t vb = *(const uint64_t *)b;
+
+	return (va > vb) - (va < vb);
+}
 
 static uint64_t now_ns(void)
 {
@@ -296,13 +309,20 @@ static int mode_is_read(enum mode m)
 static int mode_is_write(enum mode m)
 {
 	return m == M_SAME_FILE_WRITE || m == M_SAME_FILE_WRITE_OFF ||
-	       m == M_SAME_DIR_INODE_WRITE || m == M_DIFF_INODE_WRITE;
+	       m == M_SAME_DIR_INODE_WRITE || m == M_DIFF_INODE_WRITE ||
+	       m == M_DIFF_INODE_APPEND || m == M_DIFF_INODE_WRITE_RAND;
+}
+
+static int mode_is_mixed(enum mode m)
+{
+	return m == M_DIFF_DIR_MIXED;
 }
 
 struct setup_file_arg {
 	char *path;
 	int tid;
 	size_t size;
+	size_t total;
 	const unsigned char *zero;
 	int err;
 };
@@ -315,9 +335,22 @@ static void *setup_inode_file(void *arg)
 	if (opt_pin)
 		pin_to_tid(a->tid);
 	fd = open(a->path, O_CREAT | O_TRUNC | O_RDWR, 0644);
-	if (fd < 0 || write_full(fd, a->zero, a->size) != 0 ||
-	    close(fd) < 0)
+	if (fd >= 0) {
+		size_t off = 0;
+
+		while (off < a->total) {
+			size_t n = a->total - off;
+			if (n > a->size)
+				n = a->size;
+			if (write_full(fd, a->zero, n) != 0)
+				break;
+			off += n;
+		}
+		if (off != a->total || close(fd) < 0)
+			a->err = 1;
+	} else {
 		a->err = 1;
+	}
 	return NULL;
 }
 
@@ -332,9 +365,12 @@ static void *worker_main(void *arg)
 		pin_to_tid(w->tid);
 	int dir = (w->mode == M_DIFF_INODE_READ ||
 		   w->mode == M_DIFF_INODE_WRITE ||
+		   w->mode == M_DIFF_INODE_APPEND ||
+		   w->mode == M_DIFF_INODE_WRITE_RAND ||
 		   w->mode == M_DIFF_DIR_CREATE ||
 		   w->mode == M_DIFF_DIR_RENAME ||
-		   w->mode == M_DIFF_DIR_UNLINK) ? w->tid : 0;
+		   w->mode == M_DIFF_DIR_UNLINK ||
+		   w->mode == M_DIFF_DIR_MIXED) ? w->tid : 0;
 	size_t plen = strlen(w->root) + 96;
 
 	if (mode_is_read(w->mode) || mode_is_write(w->mode)) {
@@ -347,7 +383,9 @@ static void *worker_main(void *arg)
 		else
 			snprintf(path, sizeof(path), "%s/t%02d/file%02d", w->root,
 				 dir, w->tid);
-		fd = open(path, (mode_is_read(w->mode) ? O_RDONLY : O_RDWR));
+		fd = open(path, mode_is_read(w->mode) ? O_RDONLY :
+			  (w->mode == M_DIFF_INODE_APPEND ?
+			   (O_WRONLY | O_APPEND) : O_RDWR));
 		if (fd < 0) {
 			w->errors++;
 			ok = 0;
@@ -362,7 +400,7 @@ static void *worker_main(void *arg)
 			}
 		}
 	} else if (mode_is_create(w->mode) || mode_is_rename(w->mode) ||
-		   mode_is_unlink(w->mode)) {
+		   mode_is_unlink(w->mode) || mode_is_mixed(w->mode)) {
 		w->paths = calloc((size_t)w->iters, sizeof(char *));
 		w->paths2 = calloc((size_t)w->iters, sizeof(char *));
 		if (!w->paths || !w->paths2) {
@@ -378,12 +416,25 @@ static void *worker_main(void *arg)
 					break;
 				}
 				fmt_path(w->paths[i], plen, w->root, dir,
+					 mode_is_mixed(w->mode) ? "m" :
 					 mode_is_rename(w->mode) ? "f" :
 					 mode_is_unlink(w->mode) ? "u" : "c",
 					 w->tid, i);
 				if (mode_is_rename(w->mode))
 					fmt_path(w->paths2[i], plen, w->root, dir,
 						 "g", w->tid, i);
+				if (mode_is_mixed(w->mode))
+					fmt_path(w->paths2[i], plen, w->root, dir,
+						 "n", w->tid, i);
+			}
+		}
+		if (ok && mode_is_mixed(w->mode)) {
+			w->buf = malloc((size_t)w->size);
+			if (!w->buf) {
+				w->errors++;
+				ok = 0;
+			} else {
+				memset(w->buf, (int)(0x41 + w->tid), (size_t)w->size);
 			}
 		}
 	}
@@ -392,7 +443,10 @@ static void *worker_main(void *arg)
 	if (ok) {
 		uint64_t t0 = now_ns();
 
+		uint64_t rng = 0x9e3779b97f4a7c15ull ^ (uint64_t)w->tid;
 		for (i = 0; i < w->iters; i++) {
+			uint64_t t0 = now_ns();
+
 			if (w->mode == M_SAME_FILE_READ ||
 			    w->mode == M_SAME_DIR_INODE_READ ||
 			    w->mode == M_DIFF_INODE_READ) {
@@ -405,6 +459,19 @@ static void *worker_main(void *arg)
 					w->errors++;
 			} else if (w->mode == M_SAME_FILE_WRITE_OFF) {
 				off_t off = (off_t)w->tid * (off_t)w->size;
+
+				if (pwrite_full(w->fd, w->buf, (size_t)w->size, off) < 0)
+					w->errors++;
+			} else if (w->mode == M_DIFF_INODE_APPEND) {
+				ssize_t n = write(w->fd, w->buf, (size_t)w->size);
+
+				if (n != (ssize_t)w->size)
+					w->errors++;
+			} else if (w->mode == M_DIFF_INODE_WRITE_RAND) {
+				rng ^= rng << 13;
+				rng ^= rng >> 7;
+				rng ^= rng << 17;
+				off_t off = (off_t)(rng % 4) * (off_t)w->size;
 
 				if (pwrite_full(w->fd, w->buf, (size_t)w->size, off) < 0)
 					w->errors++;
@@ -423,7 +490,18 @@ static void *worker_main(void *arg)
 			} else if (mode_is_unlink(w->mode)) {
 				if (unlink(w->paths[i]) < 0)
 					w->errors++;
+			} else if (mode_is_mixed(w->mode)) {
+				int fd = open(w->paths[i],
+					      O_CREAT | O_EXCL | O_RDWR, 0644);
+
+				if (fd < 0 || write_full(fd, w->buf, (size_t)w->size) != 0 ||
+				    close(fd) < 0 ||
+				    rename(w->paths[i], w->paths2[i]) < 0 ||
+				    unlink(w->paths2[i]) < 0)
+					w->errors++;
 			}
+			if (w->lat)
+				w->lat[i] = now_ns() - t0;
 		}
 		w->total_ns = now_ns() - t0;
 	}
@@ -516,13 +594,17 @@ int main(int argc, char **argv)
 	if (mode == M_SAME_DIR_CREATE || mode == M_SAME_DIR_RENAME ||
 	    mode == M_SAME_DIR_UNLINK || mode == M_SAME_DIR_INODE_READ ||
 	    mode == M_SAME_DIR_INODE_WRITE || mode == M_DIFF_DIR_CREATE ||
+	    mode == M_DIFF_DIR_MIXED ||
 	    mode == M_SAME_FILE_READ || mode == M_SAME_FILE_WRITE ||
 	    mode == M_SAME_FILE_WRITE_OFF ||
-	    mode == M_DIFF_INODE_READ || mode == M_DIFF_INODE_WRITE) {
+	    mode == M_DIFF_INODE_READ || mode == M_DIFF_INODE_WRITE ||
+	    mode == M_DIFF_INODE_APPEND || mode == M_DIFF_INODE_WRITE_RAND) {
 		char path[512 + 96];
 
 		if (mode == M_DIFF_INODE_READ ||
-		    mode == M_DIFF_INODE_WRITE || mode == M_DIFF_DIR_CREATE) {
+		    mode == M_DIFF_INODE_WRITE || mode == M_DIFF_INODE_APPEND ||
+		    mode == M_DIFF_INODE_WRITE_RAND || mode == M_DIFF_DIR_CREATE ||
+		    mode == M_DIFF_DIR_MIXED) {
 			for (i = 0; i < (int)threads; i++) {
 				snprintf(path, sizeof(path), "%s/t%02d", root, i);
 				if (mkdir_p(path) != 0)
@@ -555,9 +637,12 @@ int main(int argc, char **argv)
 		close(fd);
 	}
 	if (mode == M_SAME_DIR_INODE_READ || mode == M_SAME_DIR_INODE_WRITE ||
-	    mode == M_DIFF_INODE_READ || mode == M_DIFF_INODE_WRITE) {
+	    mode == M_DIFF_INODE_READ || mode == M_DIFF_INODE_WRITE ||
+	    mode == M_DIFF_INODE_APPEND || mode == M_DIFF_INODE_WRITE_RAND) {
 		if (opt_pin && (mode == M_DIFF_INODE_READ ||
-				mode == M_DIFF_INODE_WRITE)) {
+				mode == M_DIFF_INODE_WRITE ||
+				mode == M_DIFF_INODE_APPEND ||
+				mode == M_DIFF_INODE_WRITE_RAND)) {
 			pthread_t *st = calloc((size_t)threads, sizeof(*st));
 			struct setup_file_arg *sa = calloc((size_t)threads,
 							  sizeof(*sa));
@@ -574,6 +659,8 @@ int main(int argc, char **argv)
 						 "%s/t%02d/file%02d", root, i, i);
 					sa[i].tid = i;
 					sa[i].size = (size_t)size;
+					sa[i].total = (mode == M_DIFF_INODE_WRITE_RAND) ?
+						(size_t)size * 4 : (size_t)size;
 					sa[i].zero = zero;
 					if (pthread_create(&st[i], NULL,
 							   setup_inode_file,
@@ -598,22 +685,35 @@ int main(int argc, char **argv)
 			for (i = 0; i < (int)threads; i++) {
 				char path[512 + 96];
 				int d = (mode == M_DIFF_INODE_READ ||
-					 mode == M_DIFF_INODE_WRITE) ? i : 0;
+					 mode == M_DIFF_INODE_WRITE ||
+					 mode == M_DIFF_INODE_APPEND ||
+					 mode == M_DIFF_INODE_WRITE_RAND) ? i : 0;
+				uint64_t total = (mode == M_DIFF_INODE_WRITE_RAND) ?
+					size * 4 : size;
 
 				snprintf(path, sizeof(path), "%s/t%02d/file%02d",
 					 root, d, i);
 				fd = open(path, O_CREAT | O_TRUNC | O_RDWR, 0644);
 				if (fd < 0)
 					goto out_free_zero;
-				if (write_full(fd, zero, (size_t)size) != 0 ||
-				    close(fd) < 0)
+				for (uint64_t off = 0; off < total; off += size) {
+					uint64_t chunk = (total - off < size) ?
+						total - off : size;
+
+					if (write_full(fd, zero, (size_t)chunk) != 0) {
+						close(fd);
+						goto out_free_zero;
+					}
+				}
+				if (close(fd) < 0)
 					goto out_free_zero;
 			}
 		}
 	}
-	if (mode_is_rename(mode) || mode_is_unlink(mode)) {
+	if (mode_is_rename(mode) || mode_is_unlink(mode) || mode_is_mixed(mode)) {
 		int dirs = (mode == M_DIFF_DIR_RENAME ||
-			    mode == M_DIFF_DIR_UNLINK) ? (int)threads : 1;
+			    mode == M_DIFF_DIR_UNLINK ||
+			    mode == M_DIFF_DIR_MIXED) ? (int)threads : 1;
 
 		if (dirs == (int)threads) {
 			for (i = 0; i < (int)threads; i++) {
@@ -624,7 +724,7 @@ int main(int argc, char **argv)
 					goto out_free_zero;
 			}
 		}
-		for (int t = 0; t < (int)threads; t++) {
+		for (int t = 0; t < (int)threads && !mode_is_mixed(mode); t++) {
 			int d = (mode == M_DIFF_DIR_RENAME ||
 				 mode == M_DIFF_DIR_UNLINK) ? t : 0;
 
@@ -661,6 +761,9 @@ int main(int argc, char **argv)
 		ws[i].start = &start;
 		ws[i].end = &end;
 		ws[i].fd = -1;
+		ws[i].lat = calloc((size_t)iters, sizeof(uint64_t));
+		if (!ws[i].lat)
+			goto out_threads;
 		if (pthread_create(&th[i], NULL, worker_main, &ws[i]) != 0)
 			goto out_threads;
 	}
@@ -705,14 +808,34 @@ int main(int argc, char **argv)
 		double mean = total_ops ? (double)total_ns / (double)total_ops : 0.0;
 		double bytes = (double)threads * (double)iters * (double)size;
 		double mbps = total_ns ? bytes * 1e9 / (double)total_ns / (1024.0 * 1024.0) : 0.0;
+		uint64_t p50 = 0, p95 = 0, p99 = 0;
+		uint64_t *all = calloc((size_t)total_ops, sizeof(uint64_t));
 
-		printf("mode,threads,ops,bytes,mean_ns,mb_per_s,errors,locks,extents,backing_calls,copy_events,copy_bytes,bounce_bytes,temp_alloc_bytes,lock_contended,lock_wait_ns\n");
+		if (all) {
+			uint64_t k = 0;
+
+			for (i = 0; i < (int)threads; i++)
+				if (ws[i].lat)
+					for (uint64_t j = 0; j < iters; j++)
+						all[k++] = ws[i].lat[j];
+			if (k) {
+				qsort(all, (size_t)k, sizeof(uint64_t), cmp_u64);
+				p50 = all[(k - 1) * 50 / 100];
+				p95 = all[(k - 1) * 95 / 100];
+				p99 = all[(k - 1) * 99 / 100];
+			}
+			free(all);
+		}
+		printf("mode,threads,ops,bytes,mean_ns,mb_per_s,errors,locks,extents,backing_calls,copy_events,copy_bytes,bounce_bytes,temp_alloc_bytes,lock_contended,lock_wait_ns,p50_ns,p95_ns,p99_ns\n");
 		printf("%s,%" PRIu64 ",%" PRIu64 ",%.0f,%.3f,%.3f,%" PRIu64
-		       ",%llu,%llu,%llu,%llu,%llu,%llu,%llu,%d,%llu\n",
+		       ",%llu,%llu,%llu,%llu,%llu,%llu,%llu,%d,%llu,%" PRIu64 ",%" PRIu64 ",%" PRIu64 "\n",
 		       mode_name[mode], threads, total_ops, bytes, mean, mbps,
 		       total_err, st_locks, st_extents, st_backing, st_copy_events,
-		       st_copy_bytes, st_bounce, st_temp, st_contended, st_wait);
+		       st_copy_bytes, st_bounce, st_temp, st_contended, st_wait,
+		       p50, p95, p99);
 	}
+	for (i = 0; i < (int)threads; i++)
+		free(ws[i].lat);
 	rc = total_err ? 1 : 0;
 out_threads:
 	barrier_destroy(&start);

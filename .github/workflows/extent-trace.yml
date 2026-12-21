@@ -1,0 +1,53 @@
+name: extent-trace
+
+# Evaluation-only trace of real Cargo/linker file writes on RustFS. Builds the
+# VFS probe with --cfg rustfs_extent_trace, so the production module and
+# FileData 40 B layout are untouched.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  trace:
+    name: extent-trace ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+            rust_target: x86_64-unknown-none
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            rust_target: aarch64-unknown-none
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+      - name: install tools and headers
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential python3 time git
+          sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
+      - name: trace real build/link extent generation
+        run: |
+          make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe EXTENT_TRACE=1
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            timeout -k 20 2700 bash experiments/bench/extent_trace.sh \
+            "extent-trace-${{ matrix.arch }}"
+          sudo chown -R "$(id -u):$(id -g)" "extent-trace-${{ matrix.arch }}" || true
+      - name: kernel log
+        if: always()
+        run: sudo sh -c 'mkdir -p "extent-trace-${{ matrix.arch }}" && dmesg > "extent-trace-${{ matrix.arch }}/dmesg-runner.txt"' || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: extent-trace-${{ matrix.arch }}
+          path: extent-trace-${{ matrix.arch }}/
+          retention-days: 30
+          if-no-files-found: warn

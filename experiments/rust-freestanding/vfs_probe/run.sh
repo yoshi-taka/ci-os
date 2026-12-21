@@ -140,6 +140,12 @@ run_mode() {
 		fd = os.open(path, os.O_RDWR)
 		m = mmap.mmap(fd, 0, prot=mmap.PROT_READ | mmap.PROT_WRITE)
 		m[100:110] = b"ABCDEFGHIJ"
+		# A fresh read-only mapping must observe dirty fallback folios too,
+		# before read()/msync forces writeback to the backing extent.
+		with open(path, "rb") as f:
+		    with mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ) as r:
+		        assert r[90:120] == b"0123456789ABCDEFGHIJ0123456789", \
+		            r[90:120]
 		# no msync: read() must flush the dirty page first
 		with open(path, "rb") as f:
 		    data = f.read()
@@ -295,6 +301,93 @@ run_mode() {
 		        want = bytes([i & 0xff]) * 8
 		    assert os.pread(fd, 8, i * 8192) == want, i
 		os.close(fd)
+	PY
+	# Pre-sized output: ftruncate before writes reserves a linear sparse
+	# mapping, preserving holes/zero fill, truncate-invalidate semantics and
+	# real backing disk sparsity (only written pages consume blocks).
+	stamp "== $label: pre-sized sparse =="
+	python3 - "$MNT/pre" "$RIMG" <<-'PY' || fail "$label pre-sized sparse"
+		import os, sys
+		path, img = sys.argv[1:]
+		fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_TRUNC, 0o644)
+		size = 64 * 1024 * 1024
+		os.ftruncate(fd, size)
+		assert os.fstat(fd).st_size == size
+		blk0 = os.stat(img).st_blocks
+		off = 32 * 1024 * 1024
+		assert os.pwrite(fd, b"X" * 4096, off) == 4096
+		assert os.pread(fd, 4096, off) == b"X" * 4096
+		assert os.pread(fd, 4096, 0) == b"\0" * 4096
+		assert os.pread(fd, 100, size - 100) == b"\0" * 100
+		grow = os.stat(img).st_blocks - blk0
+		assert grow <= 4096, f"sparse ftruncate allocated {grow * 512} bytes"
+		# Shrink drops the written tail; regrow must not resurrect it.
+		os.ftruncate(fd, 16 * 1024 * 1024)
+		os.ftruncate(fd, size)
+		assert os.pread(fd, 4096, off) == b"\0" * 4096
+		# Out-of-order writes within the pre-sized range stay linear.
+		blocks = [bytes([65 + i]) * 4096 for i in range(16)]
+		pos_of = lambda i: (i * 257 + 17) * 4096
+		for i in range(15, -1, -1):
+		    assert os.pwrite(fd, blocks[i], pos_of(i)) == 4096
+		for i in range(16):
+		    pos = pos_of(i)
+		    assert os.pread(fd, 4096, pos) == blocks[i], i
+		    if i + 1 < 16:
+		        assert os.pread(fd, 4096, pos + 4096) == b"\0" * 4096, i
+		os.ftruncate(fd, 8 * 1024 * 1024)
+		os.ftruncate(fd, size)
+		assert os.pread(fd, 4096, pos_of(0)) == blocks[0]
+		assert os.pread(fd, 4096, pos_of(8)) == b"\0" * 4096
+		assert os.pread(fd, 4096, 0) == b"\0" * 4096
+		os.close(fd)
+	PY
+	# Large sparse logical files and offset handling: no huge reservation,
+	# holes read zero, truncate/grow does not resurrect the removed tail.
+	stamp "== $label: large sparse and offset =="
+	python3 - "$MNT/large" <<-'PY' || fail "$label large sparse"
+		import os, sys
+		path = sys.argv[1]
+		size = 1 << 40
+		fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_TRUNC, 0o644)
+		os.ftruncate(fd, size + 8192)
+		assert os.fstat(fd).st_size == size + 8192
+		assert os.pwrite(fd, b"A" * 4096, 0) == 4096
+		assert os.pwrite(fd, b"B" * 4096, size) == 4096
+		assert os.pread(fd, 4096, 4096) == b"\0" * 4096
+		assert os.pread(fd, 4096, size // 2) == b"\0" * 4096
+		assert os.pread(fd, 4096, 0) == b"A" * 4096
+		assert os.pread(fd, 4096, size) == b"B" * 4096
+		os.ftruncate(fd, size // 2)
+		assert os.fstat(fd).st_size == size // 2
+		os.ftruncate(fd, size + 8192)
+		assert os.pread(fd, 4096, size) == b"\0" * 4096
+		assert os.pread(fd, 4096, size // 2) == b"\0" * 4096
+		os.close(fd)
+	PY
+	# Two files interleave direct reservations: verify no cross-file alias.
+	stamp "== $label: interleaved direct spans =="
+	python3 - "$MNT/int-a" "$MNT/int-b" <<-'PY' || fail "$label interleaved direct spans"
+		import os, sys, random
+		paths = sys.argv[1:3]
+		fds = [os.open(p, os.O_CREAT | os.O_RDWR | os.O_TRUNC, 0o644) for p in paths]
+		n = 512
+		order = list(range(n))
+		random.Random(7).shuffle(order)
+		values = {}
+		for k in order:
+			for idx, fd in enumerate(fds):
+				off = k * 16384
+				block = bytes([(k + idx * 31) & 0xff]) * 4096
+				assert os.pwrite(fd, block, off) == 4096
+				values[(idx, k)] = block
+		for k in range(n):
+			for idx, fd in enumerate(fds):
+				off = k * 16384
+				assert os.pread(fd, 4096, off) == values[(idx, k)], (idx, k)
+				assert os.pread(fd, 4096, off + 4096) == b"\0" * 4096, (idx, k)
+		for fd in fds:
+			os.close(fd)
 	PY
 	# sendfile/splice: pnpm copies package files with sendfile when
 	# copy_file_range is unavailable across filesystems.

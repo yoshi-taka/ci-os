@@ -64,6 +64,7 @@ extern s64 rustfs_write_prepare(u32 ctx, u32 h, u64 pos, u64 len,
 				u32 *count);
 extern s64 rustfs_write_commit(u32 ctx, u32 h, u64 ino, u64 pos, u64 doff,
 			      u64 len);
+extern s64 rustfs_write_set_size(u32 ctx, u64 ino, u64 size);
 extern s64 rustfs_file_fsync_range(u32 ctx, u32 h, u64 *off, u64 *len);
 extern s64 rustfs_extent_run(u32 ctx, u32 h, u64 pos, u64 *out_off, u64 *out_len);
 extern void rustfs_truncate_file(u32 ctx, u32 h, u64 ino, u64 size);
@@ -95,6 +96,13 @@ extern s64 rustfs_ns_set_size(u32 ctx, u64 ino, u64 size);
 extern s64 rustfs_ns_close(u32 ctx, u64 ino);
 extern s64 rustfs_ns_set_aux(u32 ctx, u64 ino, u64 aux);
 extern s64 rustfs_file_hist(u32 ctx, u64 *counts, u32 n);
+#ifdef RUSTFS_EXTENT_TRACE
+extern s64 rustfs_trace_reset(u32 ctx);
+extern s64 rustfs_trace_get(u32 ctx, u64 *out, size_t n);
+extern s64 rustfs_trace_file(u32 ctx, u64 ino, u64 *out, size_t n);
+extern s64 rustfs_trace_top(u32 ctx, size_t k, u64 *inos, u64 *exts,
+			    u64 *sizes, u64 *mapped);
+#endif
 
 typedef bool (*rustfs_emit_fn)(void *ctx, u64 slot, u64 ino, u32 kind,
 			       const u8 *name, size_t len);
@@ -361,6 +369,158 @@ static const struct kernel_param_ops rustfs_file_hist_ops = {
 module_param_cb(rustfs_file_hist, &rustfs_file_hist_ops, NULL, 0444);
 MODULE_PARM_DESC(rustfs_file_hist,
 		 "non-empty file extent-count histogram (evaluation)");
+
+#ifdef RUSTFS_EXTENT_TRACE
+static unsigned int rustfs_live_chunks;
+static atomic64_t rustfs_trace_chunk_bytes = ATOMIC64_INIT(0);
+
+static int rustfs_trace_get_param(char *buf, const struct kernel_param *kp)
+{
+	u64 v[64] = {0};
+	int len, i, rc;
+
+	(void)kp;
+	rc = rustfs_trace_get(0, v, 64);
+	if (rc < 0)
+		return rc;
+	len = scnprintf(buf, PAGE_SIZE,
+		"files=%llu pre_trunc_files=%llu pre_trunc_exact=%llu write_only=%llu trunc_only=%llu "
+		"writes=%llu write_bytes=%llu overwrite_bytes=%llu new_bytes=%llu "
+		"allocs=%llu alloc_bytes=%llu interleave_events=%llu interleave_allocs=%llu "
+		"extents=%llu mapped_bytes=%llu holes_bytes=%llu phys_gap_pairs=%llu "
+		"logical_gap_pairs=%llu files_gt1=%llu files_gt8=%llu max_extents=%llu "
+		"pre_trunc_size_sum=%llu pre_trunc_mapped_sum=%llu "
+		"extent_inserts=%llu extent_removes=%llu extent_moved_bytes=%llu "
+		"direct_maps=%llu direct_bytes=%llu "
+		"live_chunks=%u live_chunk_bytes=%llu ctx_size=%llu\n",
+		(unsigned long long)v[0], (unsigned long long)v[1],
+		(unsigned long long)v[2], (unsigned long long)v[3], (unsigned long long)v[4],
+		(unsigned long long)v[5], (unsigned long long)v[6],
+		(unsigned long long)v[7], (unsigned long long)v[8],
+		(unsigned long long)v[9], (unsigned long long)v[10],
+		(unsigned long long)v[11], (unsigned long long)v[12],
+		(unsigned long long)v[13], (unsigned long long)v[14],
+		(unsigned long long)v[15], (unsigned long long)v[16],
+		(unsigned long long)v[17], (unsigned long long)v[18],
+		(unsigned long long)v[19], (unsigned long long)v[20],
+		(unsigned long long)v[21], (unsigned long long)v[22],
+		(unsigned long long)v[43], (unsigned long long)v[44],
+		(unsigned long long)v[45], (unsigned long long)v[46],
+		(unsigned long long)v[47],
+		rustfs_live_chunks, (unsigned long long)atomic64_read(&rustfs_trace_chunk_bytes),
+		(unsigned long long)rustfs_ctx_size());
+	for (i = 0; i < 12; i++)
+		len += scnprintf(buf + len, PAGE_SIZE - len,
+				 i ? ",%llu" : " wsize=%llu",
+				 (unsigned long long)v[24 + i]);
+	for (i = 0; i < 4; i++)
+		len += scnprintf(buf + len, PAGE_SIZE - len,
+				 "%s%llu", i ? "," : " offset=",
+				 (unsigned long long)v[36 + i]);
+	for (i = 0; i < 3; i++)
+		len += scnprintf(buf + len, PAGE_SIZE - len,
+				 "%s%llu", i ? "," : " align=",
+				 (unsigned long long)v[40 + i]);
+	len += scnprintf(buf + len, PAGE_SIZE - len, "\n");
+	return len;
+}
+
+static const struct kernel_param_ops rustfs_trace_get_ops = {
+	.get = rustfs_trace_get_param,
+};
+module_param_cb(rustfs_extent_trace, &rustfs_trace_get_ops, NULL, 0444);
+MODULE_PARM_DESC(rustfs_extent_trace,
+		 "extent-generation trace summary (evaluation build only)");
+
+static int rustfs_trace_reset_set(const char *val,
+				  const struct kernel_param *kp)
+{
+	(void)val;
+	(void)kp;
+	return (int)rustfs_trace_reset(0);
+}
+
+static const struct kernel_param_ops rustfs_trace_reset_ops = {
+	.set = rustfs_trace_reset_set,
+};
+module_param_cb(rustfs_extent_trace_reset, &rustfs_trace_reset_ops, NULL, 0200);
+
+static u64 rustfs_trace_selected_ino;
+
+static int rustfs_trace_ino_set(const char *val, const struct kernel_param *kp)
+{
+	u64 v;
+
+	(void)kp;
+	if (kstrtou64(val, 10, &v) != 0)
+		return -EINVAL;
+	rustfs_trace_selected_ino = v;
+	return 0;
+}
+
+static int rustfs_trace_ino_get(char *buf, const struct kernel_param *kp)
+{
+	u64 v[19] = {0};
+	int rc;
+
+	(void)kp;
+	rc = rustfs_trace_file(0, rustfs_trace_selected_ino, v, 19);
+	if (rc < 0)
+		return rc;
+	return scnprintf(buf, PAGE_SIZE,
+		"found=%llu ino=%llu size=%llu extents=%llu mapped=%llu holes=%llu "
+		"writes=%llu write_bytes=%llu overwrite_bytes=%llu new_bytes=%llu "
+		"allocs=%llu interleave_events=%llu interleave_allocs=%llu flags=%llu "
+		"pre_trunc_size=%llu phys_gap_pairs=%llu logical_gap_pairs=%llu "
+		"first_write_off=%llu first_write_len=%llu\n",
+		(unsigned long long)v[0], (unsigned long long)v[1],
+		(unsigned long long)v[2], (unsigned long long)v[3],
+		(unsigned long long)v[4], (unsigned long long)v[5],
+		(unsigned long long)v[6], (unsigned long long)v[7],
+		(unsigned long long)v[8], (unsigned long long)v[9],
+		(unsigned long long)v[10], (unsigned long long)v[11],
+		(unsigned long long)v[12], (unsigned long long)v[13],
+		(unsigned long long)v[14], (unsigned long long)v[15],
+		(unsigned long long)v[16], (unsigned long long)v[17],
+		(unsigned long long)v[18]);
+}
+
+static const struct kernel_param_ops rustfs_trace_ino_ops = {
+	.set = rustfs_trace_ino_set,
+	.get = rustfs_trace_ino_get,
+};
+module_param_cb(rustfs_trace_ino, &rustfs_trace_ino_ops, NULL, 0644);
+MODULE_PARM_DESC(rustfs_trace_ino,
+		 "select an inode for extent-generation trace detail (evaluation)");
+
+static int rustfs_trace_top_get(char *buf, const struct kernel_param *kp)
+{
+	u64 ino[8] = {0}, ext[8] = {0}, sz[8] = {0}, mp[8] = {0};
+	int len, i, rc;
+
+	(void)kp;
+	rc = rustfs_trace_top(0, 8, ino, ext, sz, mp);
+	if (rc < 0)
+		return rc;
+	len = scnprintf(buf, PAGE_SIZE, "extent_top=ino,extents,size,mapped");
+	for (i = 0; i < rc && i < 8; i++)
+		len += scnprintf(buf + len, PAGE_SIZE - len,
+				 "|%llu,%llu,%llu,%llu",
+				 (unsigned long long)ino[i],
+				 (unsigned long long)ext[i],
+				 (unsigned long long)sz[i],
+				 (unsigned long long)mp[i]);
+	len += scnprintf(buf + len, PAGE_SIZE - len, "\n");
+	return len;
+}
+
+static const struct kernel_param_ops rustfs_trace_top_ops = {
+	.get = rustfs_trace_top_get,
+};
+module_param_cb(rustfs_trace_top, &rustfs_trace_top_ops, NULL, 0444);
+MODULE_PARM_DESC(rustfs_trace_top,
+		 "largest extent-count files in extent-generation trace (evaluation)");
+#endif
 
 static int rustfs_mmap_stats_get(char *buf, const struct kernel_param *kp)
 {
@@ -731,7 +891,6 @@ static void *rustfs_chunks[RUSTFS_CHUNKS_MAX];
 static u32 rustfs_chunk_reuse[RUSTFS_CHUNKS_MAX];
 static u32 rustfs_nchunks;
 static u32 rustfs_nreuse;
-static unsigned int rustfs_live_chunks;
 module_param(rustfs_live_chunks, uint, 0444);
 MODULE_PARM_DESC(rustfs_live_chunks, "live kernel chunks owned by the module");
 
@@ -758,6 +917,9 @@ void *kfs_chunk_alloc(size_t bytes)
 	h->index = i;
 	rustfs_chunks[i] = h;
 	rustfs_live_chunks++;
+#ifdef RUSTFS_EXTENT_TRACE
+	atomic64_add(bytes + sizeof(*h), &rustfs_trace_chunk_bytes);
+#endif
 	if (unlikely(rustfs_stats_enabled))
 		atomic64_inc(&rustfs_stat_chunk_allocs);
 	mutex_unlock(&rustfs_chunk_lock);
@@ -769,7 +931,9 @@ void kfs_chunk_free(void *p, size_t bytes)
 	struct rustfs_chunk_hdr *h, *dead = NULL;
 	u32 i;
 
+#ifndef RUSTFS_EXTENT_TRACE
 	(void)bytes;
+#endif
 	if (!p)
 		return;
 	mutex_lock(&rustfs_chunk_lock);
@@ -782,6 +946,9 @@ void kfs_chunk_free(void *p, size_t bytes)
 			rustfs_chunk_reuse[rustfs_nreuse++] = i;
 		if (rustfs_live_chunks)
 			rustfs_live_chunks--;
+#ifdef RUSTFS_EXTENT_TRACE
+		atomic64_sub(bytes + sizeof(*h), &rustfs_trace_chunk_bytes);
+#endif
 		if (unlikely(rustfs_stats_enabled))
 			atomic64_inc(&rustfs_stat_chunk_frees);
 		dead = h;
@@ -1070,7 +1237,7 @@ static ssize_t rustfs_read_iter(struct kiocb *iocb, struct iov_iter *to)
 static ssize_t rustfs_write_iter_direct(struct kiocb *iocb,
 					struct iov_iter *from, loff_t *ppos,
 					size_t *leftp, ssize_t *done_out,
-					ssize_t *err_out)
+					ssize_t *err_out, u64 *committed_end)
 {
 	struct inode *inode = file_inode(iocb->ki_filp);
 	struct rustfs_mount *m = inode->i_sb->s_fs_info;
@@ -1080,6 +1247,7 @@ static ssize_t rustfs_write_iter_direct(struct kiocb *iocb,
 	ssize_t done = *done_out;
 	size_t left = *leftp;
 
+	*committed_end = 0;
 	while (left) {
 		u64 doffs[RUSTFS_IO_SEGS], lens[RUSTFS_IO_SEGS];
 		u8 is_new[RUSTFS_IO_SEGS];
@@ -1120,6 +1288,7 @@ static ssize_t rustfs_write_iter_direct(struct kiocb *iocb,
 					*leftp = left;
 					return cr;
 				}
+				*committed_end = (u64)pos + (u64)n;
 			}
 			pos += n;
 			done += n;
@@ -1144,6 +1313,8 @@ static ssize_t rustfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	ssize_t ret = generic_write_checks(iocb, from);
 	loff_t start = iocb->ki_pos;
 	loff_t pos = iocb->ki_pos;
+	loff_t old_size = i_size_read(inode);
+	u64 committed_end = 0;
 	ssize_t done = 0;
 	ssize_t derr = 0;
 	size_t left;
@@ -1161,12 +1332,17 @@ static ssize_t rustfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 			return err;
 	}
 	if (left) {
-		rustfs_write_iter_direct(iocb, from, &pos, &left, &done, &derr);
+		rustfs_write_iter_direct(iocb, from, &pos, &left, &done, &derr,
+					 &committed_end);
 		if (derr < 0)
 			ret = derr;
 	}
-	if (pos > i_size_read(inode))
+	if (pos > old_size) {
+		if (done > 0 && committed_end < (u64)pos)
+			rustfs_write_set_size(rustfs_ctx(inode->i_sb),
+					      inode->i_ino, (u64)pos);
 		i_size_write(inode, pos);
+	}
 	if (done && !mapping_empty(inode->i_mapping)) {
 		long r = invalidate_inode_pages2_range(
 			inode->i_mapping, start >> PAGE_SHIFT,
@@ -1380,6 +1556,11 @@ static vm_fault_t rustfs_direct_fault(struct vm_fault *vmf)
 		return VM_FAULT_SIGBUS;
 	if (pos >= size)
 		return VM_FAULT_SIGBUS;
+	/* Writable mappings may leave dirty folios in the inode's fallback
+	 * page cache. Direct backing-page mapping must not bypass them until
+	 * writeback has reached the extent data path. */
+	if (rustfs_range_needs_writeback(inode, pos, pos + 1))
+		return filemap_fault(vmf);
 	if ((u64)(size - pos) < PAGE_SIZE)
 		return filemap_fault(vmf);
 	if (!(vmf->vma->vm_flags & VM_WRITE)) {

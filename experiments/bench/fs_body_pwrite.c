@@ -86,7 +86,16 @@ struct worker {
 	unsigned char *buf;
 	struct barrier *start, *end;
 	uint64_t total_ns, errors;
+	uint64_t *lat;
 };
+
+static int cmp_u64(const void *a, const void *b)
+{
+	uint64_t va = *(const uint64_t *)a;
+	uint64_t vb = *(const uint64_t *)b;
+
+	return (va > vb) - (va < vb);
+}
 
 static void *worker_main(void *arg)
 {
@@ -98,8 +107,11 @@ static void *worker_main(void *arg)
 	barrier_wait(w->start);
 	uint64_t t0 = now_ns();
 	for (i = 0; i < w->iters; i++) {
+		uint64_t t0 = now_ns();
 		ssize_t n = pwrite(w->fd, w->buf, (size_t)w->size, off);
 
+		if (w->lat)
+			w->lat[i] = now_ns() - t0;
 		if (n != (ssize_t)w->size)
 			w->errors++;
 	}
@@ -194,6 +206,9 @@ int main(int argc, char **argv)
 			goto out;
 		ws[t].start = &start;
 		ws[t].end = &end;
+		ws[t].lat = calloc((size_t)iters, sizeof(uint64_t));
+		if (!ws[t].lat)
+			goto out;
 		if (pthread_create(&th[t], NULL, worker_main, &ws[t]) != 0)
 			goto out;
 	}
@@ -208,14 +223,33 @@ int main(int argc, char **argv)
 	double mean = ops ? (double)total_ns / (double)ops : 0.0;
 	double bytes = (double)ops * (double)size;
 	double mbps = total_ns ? bytes * 1e9 / (double)total_ns / (1024.0 * 1024.0) : 0.0;
-	printf("mode,threads,ops,size,mean_ns,mb_per_s,errors\n");
-	printf("%s,%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%.3f,%.3f,%" PRIu64 "\n",
-	       mode, threads, ops, size, mean, mbps, errs);
+	uint64_t p50 = 0, p95 = 0, p99 = 0;
+	uint64_t *all = calloc((size_t)ops, sizeof(uint64_t));
+	if (all) {
+		uint64_t k = 0;
+		for (uint64_t t = 0; t < threads; t++)
+			if (ws[t].lat)
+				for (uint64_t j = 0; j < iters; j++)
+					all[k++] = ws[t].lat[j];
+		if (k) {
+			qsort(all, (size_t)k, sizeof(uint64_t), cmp_u64);
+			p50 = all[(k - 1) * 50 / 100];
+			p95 = all[(k - 1) * 95 / 100];
+			p99 = all[(k - 1) * 99 / 100];
+		}
+		free(all);
+	}
+	printf("mode,threads,ops,size,mean_ns,mb_per_s,errors,p50_ns,p95_ns,p99_ns\n");
+	printf("%s,%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%.3f,%.3f,%" PRIu64
+	       ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 "\n",
+	       mode, threads, ops, size, mean, mbps, errs, p50, p95, p99);
 	rc = 0;
 out:
 	for (uint64_t t = 0; t < threads; t++) {
 		if (ws && ws[t].buf)
 			free(ws[t].buf);
+		if (ws)
+			free(ws[t].lat);
 		if (fds && fds[t] >= 0 && (!same || t == 0))
 			close(fds[t]);
 	}

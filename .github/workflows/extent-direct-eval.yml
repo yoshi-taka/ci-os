@@ -1,0 +1,101 @@
+name: extent-direct-eval
+
+# A/B evaluation of the sparse linear direct-mapping candidate against the
+# frozen RC product baseline (86a0bc8), ext4 and tmpfs on the same runner:
+# micro ops, disk footprint, and real npm/pnpm/cargo workloads with randomized
+# order and repetitions.
+on:
+  workflow_dispatch:
+    inputs:
+      reps:
+        description: "micro/disk repetitions"
+        default: "2"
+      workload_reps:
+        description: "workload repetitions"
+        default: "2"
+      workloads:
+        description: "space separated workloads"
+        default: "npm pnpm cargo"
+
+permissions:
+  contents: read
+
+jobs:
+  eval:
+    name: extent-direct ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+            rust_target: x86_64-unknown-none
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            rust_target: aarch64-unknown-none
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    env:
+      WORK: /tmp/extent-direct-work-actions
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: build candidate and RC baseline modules
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential python3 time util-linux procps git nodejs npm
+          sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
+          sudo env "PATH=$PATH" npm install -g pnpm
+          make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
+          cp experiments/rust-freestanding/vfs_probe/rustfs_probe.ko "$RUNNER_TEMP/rustfs_direct.ko"
+          BASE="$RUNNER_TEMP/rustfs-base"
+          git worktree add --detach "$BASE" 86a0bc8
+          make -j"$(nproc)" -C "$BASE/experiments/rust-freestanding/vfs_probe"
+          cp "$BASE/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" "$RUNNER_TEMP/rustfs_base.ko"
+          cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
+      - name: micro ops A/B
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            RUSTFS_KO="$RUNNER_TEMP/rustfs_direct.ko" \
+            RUSTFS_KO_OLD="$RUNNER_TEMP/rustfs_base.ko" \
+            FS_LIST="rustfs_old rustfs ext4 tmpfs" \
+            SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '2' }}" \
+            bash experiments/bench/fs_body_eval.sh micro extent-direct-${{ matrix.arch }}
+          sudo chown -R "$(id -u):$(id -g)" "extent-direct-${{ matrix.arch }}" || true
+      - name: disk A/B
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            RUSTFS_KO="$RUNNER_TEMP/rustfs_direct.ko" \
+            RUSTFS_KO_OLD="$RUNNER_TEMP/rustfs_base.ko" \
+            FS_LIST="rustfs_old rustfs ext4 tmpfs" \
+            SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '2' }}" \
+            bash experiments/bench/fs_body_eval.sh disk extent-direct-${{ matrix.arch }}
+          sudo chown -R "$(id -u):$(id -g)" "extent-direct-${{ matrix.arch }}" || true
+      - name: real workloads A/B
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            RUSTFS_KO="$RUNNER_TEMP/rustfs_direct.ko" \
+            RUSTFS_KO_OLD="$RUNNER_TEMP/rustfs_base.ko" \
+            FS_LIST="rustfs_old rustfs ext4 tmpfs" \
+            WORKLOADS="${{ inputs.workloads || 'npm pnpm cargo' }}" \
+            WORKLOAD_REPS="${{ inputs.workload_reps || '2' }}" \
+            SEED="${{ inputs.seed || '1' }}" \
+            bash experiments/bench/fs_body_eval.sh workloads extent-direct-${{ matrix.arch }}
+          sudo chown -R "$(id -u):$(id -g)" "extent-direct-${{ matrix.arch }}" || true
+      - name: kernel log
+        if: always()
+        run: sudo sh -c 'mkdir -p "extent-direct-${{ matrix.arch }}" && dmesg > "extent-direct-${{ matrix.arch }}/dmesg-runner.txt"' || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: extent-direct-${{ matrix.arch }}
+          path: extent-direct-${{ matrix.arch }}/
+          retention-days: 30
+          if-no-files-found: warn
