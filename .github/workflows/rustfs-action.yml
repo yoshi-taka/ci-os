@@ -10,14 +10,20 @@ permissions:
 
 jobs:
   mount:
-    name: mount and use
-    runs-on: ubuntu-24.04
+    name: mount and use ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: x86_64, rust_target: x86_64-unknown-none }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rust_target: aarch64-unknown-none }
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-unknown-none
+          targets: ${{ matrix.rust_target }}
       - name: mount workspace
         id: ws
         uses: ./
@@ -92,14 +98,20 @@ jobs:
           test "$(cat "${{ runner.temp }}/bk/backing.img")" = precious
 
   prebuilt:
-    name: prebuilt module
-    runs-on: ubuntu-24.04
+    name: prebuilt module ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: x86_64, rust_target: x86_64-unknown-none }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rust_target: aarch64-unknown-none }
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-unknown-none
+          targets: ${{ matrix.rust_target }}
       - name: build once
         run: make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
       - name: pin the module
