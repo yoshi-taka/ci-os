@@ -55,6 +55,7 @@ jobs:
           git worktree add --detach "$BASE" 86a0bc8
           make -j"$(nproc)" -C "$BASE/experiments/rust-freestanding/vfs_probe"
           cp "$BASE/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko" "$RUNNER_TEMP/rustfs_base.ko"
+          cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
           cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_par experiments/bench/fs_body_par.c
           cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_pwrite experiments/bench/fs_body_pwrite.c
       - name: prepare warm Cargo source and cache

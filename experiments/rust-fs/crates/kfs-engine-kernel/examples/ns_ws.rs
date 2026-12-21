@@ -1,7 +1,8 @@
 //! Working-set lookup latency curve for the Core Engine namespace.
 //!
-//! Usage: ns_ws <random|sequential|local> <n> <dirs> <ops> [name_len]
-//! Outputs ns/op and actual allocated metadata bytes for the requested entry
+//! Usage: ns_ws <random|sequential|local|ino> <n> <dirs> <ops> [name_len]
+//! `ino` is the random Child-only lookup (no Node fetch/open); the other
+//! modes return Stat through `lookup_open`. Outputs ns/op and actual allocated metadata bytes for the requested entry
 //! count. This deliberately reports latency and working-set size rather than
 //! guessing unavailable L2/LLC miss counts.
 
@@ -85,6 +86,7 @@ fn main() {
     let hot = core::cmp::max(1, n / 16);
     let mut sum = 0u64;
     let t = Instant::now();
+    let ino_only = mode == "ino";
     for k in 0..ops {
         let i = match mode {
             "sequential" => k % n,
@@ -95,13 +97,18 @@ fn main() {
                     rng.next() % n
                 }
             }
-            "random" => rng.next() % n,
+            "random" | "ino" => rng.next() % n,
             other => panic!("unknown mode {other}"),
         };
         let dir = dir_inos[i % dirs];
         let nm = fmt_name(i, name_len, &mut buf);
-        let st = ns.lookup_open(dir, nm).unwrap().unwrap();
-        sum = sum.wrapping_add(st.ino + st.size + st.aux as u64);
+        if ino_only {
+            let ino = ns.lookup(dir, nm).unwrap().unwrap();
+            sum = sum.wrapping_add(ino);
+        } else {
+            let st = ns.lookup_open(dir, nm).unwrap().unwrap();
+            sum = sum.wrapping_add(st.ino + st.size + st.aux as u64);
+        }
     }
     let elapsed_ns = t.elapsed().as_nanos() as u64;
     black_box(sum);
