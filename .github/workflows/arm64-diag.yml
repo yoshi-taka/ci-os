@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [r_all, r_pro, r_loop, r_reuse, r_next, r_dense, r_end]
+        variant: [def, r_end, r_reuse, r_all]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 2
     steps:

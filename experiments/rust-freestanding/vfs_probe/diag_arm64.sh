@@ -45,6 +45,14 @@ echo "w.err:"
 cat /tmp/w.err 2>/dev/null || true
 echo "file_size=$(stat -c %s /tmp/rf-m/f 2>/dev/null || echo NA)"
 if [ -e "/proc/$p" ]; then
+	cat "/proc/$p/stack" > /tmp/pstack 2>&1 &
+	sp=$!
+	sleep 1
+	kill -9 "$sp" 2>/dev/null || true
+	echo "pstack:"
+	cat /tmp/pstack 2>/dev/null || true
+	echo "stat:"
+	cat "/proc/$p/stat" 2>/dev/null || true
 	kill -9 "$p" 2>/dev/null || true
 fi
 echo "dmesg-tail:"
