@@ -74,7 +74,7 @@ jobs:
           if-no-files-found: warn
   arm64-diag:
     if: github.event.inputs.arm64_diag == '1'
-    name: arm64-diag-wp_log2
+    name: arm64-diag-wp_one
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     steps:
@@ -103,6 +103,27 @@ jobs:
           """
           s = s.replace(a, b, 1)
           open(p, "w").write(s)
+          rp = "experiments/rust-freestanding/vfs_probe/vfs_probe_rust.rs"
+          r = open(rp).read()
+          a = "    let mut off = pos;\n    let mut i = 0u32;"
+          if a not in r:
+              raise SystemExit("rust body anchor")
+          b = """    let reuse = reusable_extent(ctx, h, pos);
+              if let Some((d, avail)) = reuse {
+                  let l = core::cmp::min(avail, len);
+                  unsafe { doffs.write(d); lens.write(l); is_new.write(0); *count = 1; }
+                  return l as i64;
+              }
+              let boundary = next_reusable_start(ctx, h, pos, end);
+              let gap = boundary - pos;
+              if gap == 0 { return -5; }
+              let Some(d) = dense_alloc(ctx, gap) else { return -12; };
+              unsafe { doffs.write(d); lens.write(gap); is_new.write(1); *count = 1; }
+              return gap as i64;
+              let mut off = pos;
+              let mut i = 0u32;"""
+          r = r.replace(a, b, 1)
+          open(rp, "w").write(r)
           PATCH
           make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
           sudo sh -c '
