@@ -78,7 +78,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [skip_both, no_direct]
+        variant: [no_neon_write]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 4
     steps:
@@ -112,6 +112,10 @@ jobs:
               if a not in s:
                   raise SystemExit("no_direct anchor")
               s = s.replace(a, b, 1)
+          elif v == "no_neon_write":
+              mp = "experiments/rust-freestanding/vfs_probe/Makefile"
+              m = open(mp).read().replace("RUST_SIMD := -C target-feature=-neon", "RUST_SIMD :=")
+              open(mp, "w").write(m)
           open(p, "w").write(s)
           PATCH
           make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
@@ -124,7 +128,7 @@ jobs:
             truncate -s 128M /tmp/rf.img
             mount -t rustfs /tmp/rf.img /tmp/rf-m
             case "$VARIANT" in
-              skip_both|no_direct)
+              skip_both|no_direct|no_neon_write)
                 touch /tmp/rf-m/f
                 echo hello > /tmp/rf-m/f
                 echo DIAG_OK
