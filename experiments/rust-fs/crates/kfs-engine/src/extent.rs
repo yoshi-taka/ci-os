@@ -100,6 +100,15 @@ impl<S: ExtentStore> ExtentMap<S> {
 
     /// Mapped data offset and remaining mapped length at `foff`, if any.
     pub fn lookup_ctx(&self, foff: u64, ctx: &S::Ctx) -> Option<(u64, u64)> {
+        // Single-extent files are the overwhelmingly common case; avoid the
+        // binary-search loop and second store lookup.
+        if self.extents.len() == 1 {
+            let e = self.extents.get(0, ctx)?;
+            if foff >= e.foff && foff < e.end() {
+                return Some((e.doff + (foff - e.foff), e.end() - foff));
+            }
+            return None;
+        }
         let i = self.upper_bound_ctx(|e| e.foff <= foff, ctx);
         if i == 0 {
             return None;
@@ -151,26 +160,29 @@ impl<S: ExtentStore> ExtentMap<S> {
         doff.checked_add(len).ok_or(Error::Overflow)?;
 
         let n = self.extents.len();
-        if n > 0 {
-            if let Some(last) = self.extents.get(n - 1, ctx) {
-                if foff >= last.end() {
-                    // Append/contiguous extension fast path: no scan across
-                    // existing extents and no split search.
-                    self.extents.try_reserve(1, ctx)?;
-                    if foff == last.end() && doff == last.doff + last.len {
-                        self.extents.set(
-                            n - 1,
-                            Extent {
-                                len: last.len + len,
-                                ..last
-                            },
-                            ctx,
-                        );
-                    } else {
-                        self.extents.insert(n, Extent { foff, doff, len }, ctx);
-                    }
-                    return Ok(());
+        if n == 0 {
+            self.extents.try_reserve(1, ctx)?;
+            self.extents.insert(0, Extent { foff, doff, len }, ctx);
+            return Ok(());
+        }
+        if let Some(last) = self.extents.get(n - 1, ctx) {
+            if foff >= last.end() {
+                // Append/contiguous extension fast path: no scan across
+                // existing extents and no split search.
+                self.extents.try_reserve(1, ctx)?;
+                if foff == last.end() && doff == last.doff + last.len {
+                    self.extents.set(
+                        n - 1,
+                        Extent {
+                            len: last.len + len,
+                            ..last
+                        },
+                        ctx,
+                    );
+                } else {
+                    self.extents.insert(n, Extent { foff, doff, len }, ctx);
                 }
+                return Ok(());
             }
         }
 
@@ -540,5 +552,20 @@ mod tests {
         );
         assert!(map.invariants_hold_ctx(&()));
         assert_eq!(map.lookup(off), Some((9_000_000, 8192)));
+    }
+
+    #[test]
+    fn single_extent_lookup_and_empty_insert_are_minimal() {
+        let mut map = ExtentMap::from_store(VecStore::default());
+        map.extents.gets.set(0);
+        map.insert(4096, 8192, 4096).unwrap();
+        assert_eq!(map.extents.gets.get(), 0);
+        map.extents.gets.set(0);
+        assert_eq!(map.lookup(4096), Some((8192, 4096)));
+        assert_eq!(map.extents.gets.get(), 1);
+        assert_eq!(map.lookup(8192), Some((12288, 4096)));
+        assert_eq!(map.lookup(8191), Some((12287, 1)));
+        assert_eq!(map.lookup(8192 + 4096), None);
+        assert_eq!(map.lookup(4095), None);
     }
 }

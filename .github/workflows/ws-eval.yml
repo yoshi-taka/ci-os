@@ -38,7 +38,7 @@ jobs:
           cols = ["arch","mode","n","dirs","ops","name_len","ns_per_op","build_ns","mem_bytes"]
           w = csv.DictWriter(sys.stdout, fieldnames=cols)
           w.writeheader()
-          for n in (1000, 2000, 4000, 8000, 16000, 32000, 64000, 128000, 256000, 512000, 1000000):
+          for n in (64, 128, 256, 512, 1000, 2000, 4000, 8000, 16000, 32000, 64000, 128000, 256000, 512000, 1000000):
               dirs = max(1, min(128, n // 100))
               for mode in ("random", "sequential", "local"):
                   ops = 1_000_000
