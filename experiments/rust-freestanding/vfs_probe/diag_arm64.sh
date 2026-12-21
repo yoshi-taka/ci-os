@@ -52,14 +52,22 @@ if [ -e "/proc/$p" ]; then
 	echo "stat:"
 	cat "/proc/$p/stat" 2>&1 || true
 	echo "sysrq=$(cat /proc/sys/kernel/sysrq 2>/dev/null || echo NA)"
+	dmesg -c > /dev/null 2>&1 || true
+	echo 1 > /proc/sys/kernel/sysrq 2>&1 || true
+	echo "sysrq-after=$(cat /proc/sys/kernel/sysrq 2>/dev/null || echo NA)"
 	echo TRIGGER_SYSRQ_L
 	echo l > /proc/sysrq-trigger 2>&1 || true
 	sleep 1
+	l_rc=$?
+	dmesg -c > /tmp/dm_l 2>/dev/null || true
+	echo "sysrq_l_rc=$l_rc dm_l_lines=$(wc -l < /tmp/dm_l 2>/dev/null || echo 0)"
+	cat /tmp/dm_l
 	echo TRIGGER_SYSRQ_T
 	echo t > /proc/sysrq-trigger 2>&1 || true
 	sleep 1
+	dmesg -c > /tmp/dm_t 2>/dev/null || true
+	echo "dm_t_lines=$(wc -l < /tmp/dm_t 2>/dev/null || echo 0)"
+	grep -B5 -A80 -E "python3|rustfs" /tmp/dm_t | head -200 || true
 fi
-echo "dmesg-tail:"
-dmesg | tail -200 2>/dev/null || true
 echo DIAG_DONE
 exit 0

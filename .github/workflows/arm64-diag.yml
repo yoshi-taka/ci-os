@@ -40,6 +40,6 @@ jobs:
           echo ====DIS_WRITE_ITER====
           awk '/<rustfs_write_iter>:/,/^$/' /tmp/main.dis
           echo ====DIS_WRITE_ITER_DIRECT====
-          awk '/<rustfs_write_iter_direct.constprop.isra>:/,/^$/' /tmp/main.dis
+          objdump -dr --no-show-raw-insn --disassemble=rustfs_write_iter_direct.constprop.0.isra.0 vfs_probe_main.o
           cd "$GITHUB_WORKSPACE"
           sudo bash experiments/rust-freestanding/vfs_probe/diag_arm64.sh python6
