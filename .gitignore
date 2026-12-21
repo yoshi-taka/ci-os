@@ -6,6 +6,8 @@ results/*
 !results/fs-body/**
 !results/hotpath/
 !results/hotpath/**
+!results/final-eval/
+!results/final-eval/**
 .work/
 *.o
 rust_panic_stubs.c

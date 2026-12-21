@@ -1,0 +1,21 @@
+phase=after-test
+condition=ext4
+timestamp_ns=1797888211142686047
+workspace=/home/runner/work/ci-os/ci-os
+cgroup=/sys/fs/cgroup/system.slice/hosted-compute-agent.service
+workspace_files=3156
+workspace_du_apparent=8020043
+workspace_du_allocated=19931136
+root_df_used=60380753920
+root_df_avail=94496657408
+cg_memory_current=480882688
+cg_memory_peak=547938304
+cg_memory_max=max
+cg_memory_events=low 0;high 0;max 0;oom 0;oom_kill 0;oom_group_kill 0;sock_throttled 0;
+MemTotal:       16078388 kB
+MemAvailable:   15124752 kB
+Cached:           782568 kB
+SwapCached:            0 kB
+Dirty:             25708 kB
+Writeback:             4 kB
+WritebackTmp:          0 kB

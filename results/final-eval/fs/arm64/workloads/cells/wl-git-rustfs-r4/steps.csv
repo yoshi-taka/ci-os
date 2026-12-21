@@ -1,0 +1,6 @@
+fs,workload,rep,step,rc,elapsed_ms,elapsed_s,user_s,sys_s,maxrss_kb,fs_in_blocks,fs_out_blocks
+rustfs,git,4,git-clone,0,274,0.27,0.07,0.19,6064,0,174184
+rustfs,git,4,git-status,0,256,0.25,0.22,0.03,6128,0,1008
+rustfs,git,4,git-checkout,0,15,0.01,0.00,0.01,5888,0,1008
+rustfs,git,4,git-worktree,0,189,0.18,0.06,0.12,6256,0,172656
+rustfs,git,4,git-worktree-remove,0,26,0.02,0.00,0.02,4296,0,0

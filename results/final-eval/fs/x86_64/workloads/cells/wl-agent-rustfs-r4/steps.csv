@@ -1,0 +1,6 @@
+fs,workload,rep,step,rc,elapsed_ms,elapsed_s,user_s,sys_s,maxrss_kb,fs_in_blocks,fs_out_blocks
+rustfs,agent,4,agent-copy,0,94,0.09,0.00,0.08,2444,0,42680
+rustfs,agent,4,agent-list,0,14,0.00,0.00,0.00,5656,0,0
+rustfs,agent,4,agent-grep,0,22,0.01,0.01,0.04,6908,0,0
+rustfs,agent,4,agent-read,0,43,0.03,0.00,0.04,3572,0,8
+rustfs,agent,4,agent-edit,0,35,0.03,0.01,0.01,12236,0,7104

@@ -1,0 +1,5 @@
+memory cell oom-killed rc=137 tmpfs limit=128M r2
+memory cell oom-killed rc=137 tmpfs limit=128M r5
+memory cell oom-killed rc=137 tmpfs limit=128M r3
+memory cell oom-killed rc=137 tmpfs limit=128M r4
+memory cell oom-killed rc=137 tmpfs limit=128M r1

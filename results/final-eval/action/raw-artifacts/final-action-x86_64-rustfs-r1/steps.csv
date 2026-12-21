@@ -1,0 +1,4 @@
+step,rc,elapsed_ms,user_s,sys_s,maxrss_kb,fs_in_blocks,fs_out_blocks
+install,0,546,0.29,0.09,83224,18776,4400
+build,0,366,0.11,0.05,61268,152,1080
+test,0,153,0.10,0.05,63448,16,24

@@ -55,6 +55,30 @@ Core mutex 分割は製品経路に含めていません。
 | `FileData` | 40 B | inline extent 1 個を含む。`FileData <= 40 B` をコンパイル時 assert |
 | `Extent` | 24 B | `foff` / `doff` / `len` |
 
+## 最終性能評価（2026-12-22）
+
+最新最小構成（product code `3383750` / branch commit `10fa425`）について、新しい機能や
+最適化を追加せず、通常 mount の FS 本体と公開 GitHub Action を分離して最終評価しました。
+全条件 5 reps の中央値・範囲・成功率、生データ、全比較表は
+**[results/final-eval/README.md](results/final-eval/README.md)** にまとめています。
+
+- **A. Filesystem Performance** — `final-fs-eval` run `50902762560`（x86_64 / arm64）。
+  Action / checkpoint / clone を使わない normal writer mount で ext4 / tmpfs / RustFS を
+  同一 runner 内で乱順比較。create/stat/open(lookup)/read/write/rename/unlink/readdir、
+  64B〜64MiB I/O、1k〜1M files の劣化曲線、1/4/16 threads、mmap、allocate/populate/clear/release、
+  128MiB〜4GiB memory budget、disk allocation / physical I/O、npm/pnpm/cargo/git/Agent を計測。
+- **B. GitHub Actions Performance** — `final-action-eval` run `50902380331`（x86_64 / arm64、
+  20 jobs）。公開 Action を実際に `uses:` で導入した通常 CI ジョブ（checkout / dependency install /
+  build / test / cleanup、checkpoint・clone・Lazy Restore 不使用）と標準 ext4 ジョブを比較。
+  Action 取得・実行・FS 初期化を job 全体から除外せず、工程別と job 全体の中央値・範囲・
+  成功率を記録しました。
+- **結論の要約**: FS 本体は小ファイル metadata / readdir / 1M-file scaling / 低メモリ /
+  disk allocation で優位、mmap read と短い CI job では不利です。今回の短い通常 CI fixture では
+  RustFS Action の固定費（Action 取得 約 0.53 s、実行・初期化 約 0.12–0.29 s）が FS 優位を
+  上回り、job 全体の短縮率は arm64 **-45.1%** / x86_64 **-48.8%**（負は増加）でした。
+  この結果は追加のアーキテクチャ研究や性能改善の開始理由にはせず、現構成の適用条件・
+  既知の制約として扱います。
+
 ## 最新の FS 性能
 
 同じ runner 上で順序をランダム化して 2 回計測した中央値です

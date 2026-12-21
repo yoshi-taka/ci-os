@@ -1,0 +1,7 @@
+fs,workload,rep,step,rc,elapsed_ms,elapsed_s,user_s,sys_s,maxrss_kb,fs_in_blocks,fs_out_blocks
+tmpfs,cargo,1,oss-clone,0,66,0.06,0.08,0.01,12444,0,0
+tmpfs,cargo,1,oss-status,0,16,0.01,0.00,0.00,5308,0,0
+tmpfs,cargo,1,oss-checkout,0,26,0.02,0.01,0.00,5112,0,0
+tmpfs,cargo,1,oss-clean-build,0,10532,10.52,25.40,5.00,375416,0,0
+tmpfs,cargo,1,oss-incremental-build,0,1508,1.50,1.08,0.47,331864,0,0
+tmpfs,cargo,1,oss-test,0,6879,6.87,10.57,1.99,354120,0,0

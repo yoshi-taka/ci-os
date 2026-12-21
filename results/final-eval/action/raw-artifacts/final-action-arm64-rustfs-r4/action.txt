@@ -1,0 +1,5 @@
+mounted=true
+fallback=false
+module_source=prebuilt
+module_origin=bundled
+timings=verify_ms=23.3;insmod_ms=8.8;mount_ms=7.8;total_ms=52.8
