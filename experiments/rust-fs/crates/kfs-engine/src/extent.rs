@@ -120,10 +120,16 @@ impl<S: ExtentStore> ExtentMap<S> {
         ctx: &'a S::Ctx,
     ) -> Segments<'a, S> {
         let end = foff.saturating_add(len);
+        // Start at the first extent whose end is past foff. `next()` used to
+        // walk from index 0 on every call, so an append/read on a file with
+        // many non-contiguous extents rescanned all earlier extents. Extents
+        // are sorted by foff with increasing positive ends, so upper_bound
+        // finds the start in O(log n) without changing iterator semantics.
+        let idx = self.upper_bound_ctx(|e| e.end() <= foff, ctx);
         Segments {
             map: self,
             ctx,
-            idx: 0,
+            idx,
             pos: foff,
             end,
         }
@@ -447,5 +453,65 @@ impl<S: ExtentStore> Iterator for Segments<'_, S> {
         };
         self.pos += len;
         Some(seg)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec::Vec;
+
+    #[derive(Default)]
+    struct VecStore(Vec<Extent>);
+
+    impl ExtentStore for VecStore {
+        type Ctx = ();
+
+        fn len(&self) -> usize {
+            self.0.len()
+        }
+
+        fn get(&self, i: usize, _ctx: &()) -> Option<Extent> {
+            self.0.as_slice().get(i).copied()
+        }
+
+        fn set(&mut self, i: usize, e: Extent, _ctx: &()) {
+            self.0[i] = e;
+        }
+
+        fn try_reserve(&mut self, extra: usize, _ctx: &()) -> Result<(), Error> {
+            self.0.try_reserve(extra).map_err(|_| Error::NoMem)
+        }
+
+        fn insert(&mut self, i: usize, e: Extent, _ctx: &()) {
+            self.0.insert(i, e);
+        }
+
+        fn remove(&mut self, i: usize, _ctx: &()) {
+            self.0.remove(i);
+        }
+
+        fn truncate(&mut self, n: usize, _ctx: &()) {
+            self.0.truncate(n);
+        }
+    }
+
+    #[test]
+    fn segments_start_at_first_extent_past_foff() {
+        let mut map = ExtentMap::from_store(VecStore::default());
+        for i in 0..100u64 {
+            map.insert(i * 4096, 1_000_000 + i * 8192, 4096).unwrap();
+        }
+        let segs = map.segments_ctx(50 * 4096, 10 * 4096, &());
+        assert_eq!(segs.idx, 50);
+        let first = map
+            .segments_ctx(50 * 4096, 10 * 4096, &())
+            .next()
+            .unwrap();
+        assert_eq!(first.foff, 50 * 4096);
+        assert_eq!(first.doff, Some(1_000_000 + 50 * 8192));
+        assert_eq!(first.len, 4096);
+        let all = map.segments_ctx(0, 100 * 4096, &());
+        assert_eq!(all.idx, 0);
     }
 }
