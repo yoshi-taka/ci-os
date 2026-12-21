@@ -34,4 +34,14 @@ jobs:
           timeout -k 2 60 make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
       - name: run kprobe trace of hung write
         run: |
-          sudo timeout -k 2 20 bash experiments/rust-freestanding/vfs_probe/diag_arm64.sh python6 || echo "diag_outer_rc=$?"
+          mkdir -p diag-out
+          sudo timeout -k 2 20 bash experiments/rust-freestanding/vfs_probe/diag_arm64.sh python6 2>&1 | tee diag-out/run.txt || echo "diag_outer_rc=$?"
+          sudo cp /tmp/diag-trace-full.txt /tmp/diag-kallsyms.txt /tmp/kprobe.err diag-out/ 2>/dev/null || true
+      - name: upload diag output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: arm64-diag-${{ matrix.variant }}
+          path: diag-out/
+          retention-days: 7
+          if-no-files-found: warn

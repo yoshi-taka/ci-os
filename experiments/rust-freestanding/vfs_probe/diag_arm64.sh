@@ -25,10 +25,7 @@ if [ -d "$tr" ]; then
 			"p:st kfs_stat_extent" \
 			"p:copy kfs_stat_copy" \
 			"p:back kfs_stat_backing_call" \
-			"p:vfs vfs_iter_write" \
-			"p:adv iov_iter_advance" \
-			"p:gc generic_write_checks" \
-			"p:fm file_modified" \
+			"p:alloc kfs_chunk_alloc" \
 			"p:wp rustfs_write_prepare" \
 			"p:wc rustfs_write_commit"; do
 			echo "$spec" >> "$tr/kprobe_events" 2>> /tmp/kprobe.err || echo "kprobe fail: $spec" >> /tmp/kprobe.err
@@ -84,14 +81,16 @@ if [ -e "/proc/$p" ]; then
 	timeout -k 1 2 cat /tmp/kprobe.err 2>/dev/null || true
 	echo SECTION_trace_tail
 	if [ -r "$tr/trace" ]; then
-		timeout -k 1 2 cat "$tr/trace" 2>&1 | tail -120
+		timeout -k 1 2 cat "$tr/trace" > /tmp/diag-trace-full.txt 2>&1 || true
+		tail -200 /tmp/diag-trace-full.txt 2>/dev/null || true
 	fi
 	echo SECTION_kprobe_profile
 	timeout -k 1 2 cat "$tr/kprobe_profile" 2>/dev/null || true
 	echo SECTION_error_log
 	timeout -k 1 2 cat "$tr/error_log" 2>/dev/null || true
 	echo SECTION_kallsyms
-	timeout -k 1 2 grep -E "rustfs_write|kfs_|rustfs_backing" /proc/kallsyms || true
+	timeout -k 1 2 grep -E "rustfs_write|kfs_|rustfs_backing" /proc/kallsyms > /tmp/diag-kallsyms.txt 2>&1 || true
+	cat /tmp/diag-kallsyms.txt 2>/dev/null || true
 fi
 echo DIAG_DONE
 exit 0
