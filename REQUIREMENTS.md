@@ -614,3 +614,107 @@ Core 境界チェックを通過させる。
 - 旧来の <1 s target は action-controlled total で維持し、`action-intro-perf.yml` は
   bundled の `local_median < 100 ms` と `total_median < 1000 ms` を検査する。
   ネットワーク通信の最適化ではなく、実行時 module 取得通信そのものを削除した。
+
+## 13. CI / Coding Agent 専用 FS 研究開発方針（2026-12-22 固定）
+
+**目的**: CI / Coding Agent 専用の最小・高速・低メモリな disk-backed filesystem を
+開発する。汎用 FS との機能競争は行わず、不要な仕事をしないことで既存 FS を上回る。
+現在の release candidate（`v0.1.0-rc2`、製品コード `86a0bc8`）を baseline とし、
+以下の 3 項目だけを研究・改善対象とする。既存実装の最適化自体を目的とせず、
+既存構造を持たない方式も比較対象とする。
+
+1. L1/L2 局所性と命令数の削減
+2. extent 管理の最小化
+3. 並列 write の不要な直列化の排除
+
+### 13.1 L1/L2 局所性と命令数
+
+- 実際の hot path を Core Engine 単体と VFS 経由で分離し、lookup / create /
+  stat / read / write / rename / unlink / readdir の各操作を計測する。
+- 取得可能な範囲で cycles/op、instructions/op、L1D miss/op、L2 miss/op、
+  LLC/TLB miss/op、メモリ参照回数、dependent load 深さ、cache line 跨ぎアクセス、
+  branch/branch miss、確保回数、実参照 metadata bytes を報告する。PMU が使えない
+  環境では推測値を報告しない。キャッシュミス率だけでなく操作あたり miss 数と
+  実行時間を重視する。
+- Node / Child / FileData / NameArena / Extent の全 field を、全操作で必要 /
+  特定操作のみ / 安価に導出可能 / VFS 互換性のみ / checkpoint のみ / 重複・不要
+  に分類する。Node と FileData の分離参照、Child→Node 間接参照、Node と VFS
+  inode の重複、handle/index/offset の重複、未使用 padding、名前管理の間接参照、
+  空ディレクトリ・空ファイルの状態量を監査する。圧縮前に情報自体の削除を考える。
+- fixed16 を基準に、必要性のある候補だけを最小実験する: AoS / SoA / hot-cold
+  分離、lookup に必要な情報の連続配置、ディレクトリ単位局所配置、短名 inline +
+  長名 arena、packed record、cache-line 単位 group probe、dense ID 直接参照。
+  実ファイル名分布（npm/pnpm/cargo）、10k/100k/1M/10M entries、少数巨大 dir、
+  多数小 dir、sequential/random/Zipf、create/delete/rename churn で評価し、
+  L1/L2 に収まる条件と境界、ファイル数増加の性能劣化曲線を測る。struct size
+  削減だけを成果にせず、メモリ参照・命令数・実行時間で判断する。
+- SIMD は手段であり目的ではない。group probe、短 filename 比較、hash/fingerprint
+  一括比較、extent 範囲探索について scalar 最小実装と比較する。kernel SIMD 制約を
+  避けるための不要な処理・状態保存を増やさず、Core Engine の移植性を維持する。
+
+### 13.2 Extent 管理の最小化
+
+- 空ファイル、単一連続領域、sequential append、少数非連続、sparse file、
+  大量 out-of-order write、truncate / overwrite、clone COW を区別し、
+  実 workload の大半の file（1 extent）に汎用 extent map の管理コストを
+  負わせない。extent 探索の高速化より先に、allocation policy の分断、append 配置、
+  上書き split、sparse write、COW 分割、merge されない連続範囲など extent が
+  増える理由を調べ、不要な extent を生成しない。事前割当による空間増幅や不要な
+  disk I/O は避ける。
+- 単一 extent の read/write が範囲検証と address 計算だけで成立する経路を追求し、
+  extent lookup、pointer chasing、arena 参照、split/merge 判定、確保、全体走査、
+  配列シフトを削減する。
+- arm64 linker の約 25,400 extent 事例を必須評価対象とする。現行連続配列 + bulk
+  shift と、小さな独立 chunk 管理、sparse index、分断時だけ使う追加表現などを
+  1 / 2 / 8 / 100 / 1k / 25k / 100k extent の lookup / insert / overwrite /
+  truncate で時間・命令数・移動 bytes・メモリ量比較する。B-tree、複雑な range
+  tree、汎用 extent allocator を最初から導入しない。通常 file を高速に保つ例外
+  経路とし、複雑 file の対応コストを全 file に課さない。
+
+### 13.3 並列 write の不要な直列化排除
+
+- 独立 file write の主要律速が Core mutex ではなく single backing inode の host
+  FS lock であるという既存実測を前提に、Core mutex の細粒度化・lock-free 化を
+  無条件に繰り返さない。Core Engine 内共有状態、allocation/extent commit、VFS
+  Adapter 制約、backing inode 競合、host page cache/writeback、物理 disk 帯域・
+  IOPS を分離する。
+- 同一 file 以外の write で順序保証が本当に必要な状態（disk 領域割当、file size、
+  extent、namespace、backing I/O）を特定し、物理データ write と metadata commit を
+  分離できるか検討する。排他的所有、事前予約、不変情報、独立範囲アクセスで共有
+  可変状態を減らす。同一 file の原子性、partial write、ENOSPC、allocation failure、
+  COW 正当性は維持する。
+- single backing を変更不能な前提としない。独立範囲並行 write、複数 write 結合、
+  range reservation、host FS 呼び出し削減、最小限の backing 分割、下層 FS を
+  経由しない経路（利用可能環境のみ）を必要に応じ最小実験する。以前の
+  multi4/multi16/CPU専有方式を理由なく製品へ復活させず、実 CI/Agent で十分な
+  改善がある場合のみ採用し、管理機構・メモリ・fsync 回数・空間増幅も評価する。
+  GitHub-hosted runner に専用物理 block device があると仮定しない。
+- 1/2/4/8/16/32 threads で同一 file、異なる file・同一 dir、異なる dir、
+  sequential write、random overwrite、append、metadata と write の混在を測定し、
+  throughput、p50/p95/p99 latency、CPU 時間、lock wait、cache miss、disk I/O、
+  メモリ、scaling 効率を評価する。microbenchmark 改善だけで採用せず、実并行
+  build、package install、複数 Agent のファイル更新でも確認する。
+
+### 13.4 共通設計原則・採用条件・報告
+
+- 最適化優先順位: (1) 処理を削除 (2) 状態を削除 (3) 共有状態をなくす
+  (4) 間接参照をなくす (5) 個別処理を一括化 (6) メモリ配置改善
+  (7) 残存処理を SIMD 等で高速化。
+- ロック、inode、extent、hash table、allocator を当然必要と扱わない。
+  Core Engine は OS/CPU 非依存、Linux 固有処理は VFS Adapter に隔離する。
+  維持する性質: disk-backed、小ファイル密配置、低 DRAM、bump allocation と一括回収、
+  可能な限り単一データ owner、高速 Allocate/Clear、最小限の互換性、x86_64/arm64 の
+  動作と正当性。
+- 変更は独立に A/B 評価し、現在の RC / 改善後 RustFS / ext4 / tmpfs を同一 runner
+  内ランダム順・反復で比較する。実 CI の npm/pnpm/cargo に加え Agent の探索・編集・
+  生成・削除を評価する。重要な変更は複数独立 runner で再現性を確認する。
+- 性能改善のために小ファイル disk 効率、低メモリ完走率、通常 I/O、データ整合性、
+  初期化・破棄、総メモリ使用量を退行させない。複雑性を増やす変更は実 workload で
+  明確な価値がなければ棄却し、有効な機構だけを現行実装に統合する。
+- 各ラウンドで削除した処理・state/field・メモリ参照・命令・lock/同期・
+  copy/allocation、メモリ量と disk 消費の変化、実 workload 改善幅、棄却設計と理由を
+  報告する。改善候補の列挙や文書作成だけで終了せず、有望候補は実装・検証・比較まで
+  実施する。
+- スコープ外: GitHub Action の追加最適化、Workspace 管理機能追加、CAS、Lazy
+  Restore、GC、世代・履歴管理、独自キャッシュ追加、Windows/macOS Adapter 実装、
+  汎用 FS 化。本 3 領域と設計原則は `AGENTS.md` にも永続化する。
