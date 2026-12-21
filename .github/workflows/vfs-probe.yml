@@ -74,11 +74,7 @@ jobs:
           if-no-files-found: warn
   arm64-diag:
     if: github.event.inputs.arm64_diag == '1'
-    name: arm64-diag-${{ matrix.variant }}
-    strategy:
-      fail-fast: false
-      matrix:
-        variant: [full_body, fixed_body]
+    name: arm64-diag-wp_log2
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     steps:
@@ -91,26 +87,22 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq build-essential python3
           sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
-          python3 - "${{ matrix.variant }}" <<'PATCH'
-          import sys
-          v = sys.argv[1]
+          python3 - <<'PATCH'
           p = "experiments/rust-freestanding/vfs_probe/vfs_probe_main.c"
           s = open(p).read()
-          a = "while (left) {\n\t\tu64 doffs[RUSTFS_IO_SEGS], lens[RUSTFS_IO_SEGS];"
-          b = "if (left) {\n\t\tu64 d2[2], l2[2]; u8 n2[2]; u32 c2 = 0;\n\t\ts64 rr = rustfs_write_prepare(ctx, h, (u64)pos, (u64)left, d2, l2, n2, 2, &c2);\n\t\tpr_info(\"rustfs: diag wp rr=%lld c=%u l0=%llu new0=%u\\n\", (long long)rr, c2, (unsigned long long)l2[0], n2[0]);\n\t\treturn -EIO;\n\t}\n\twhile (left) {\n\t\tu64 doffs[RUSTFS_IO_SEGS], lens[RUSTFS_IO_SEGS];"
-          if a not in s:
-              raise SystemExit("prep_log anchor")
+          a = """\t\tcov = rustfs_write_prepare(ctx, h, (u64)pos, (u64)left,
+          \t\t\t\t\t   doffs, lens, is_new, RUSTFS_IO_SEGS,
+          \t\t\t\t\t   &cnt);
+          """
+          if s.count(a) != 1:
+              raise SystemExit("write_prepare call count %d" % s.count(a))
+          b = a + """\t\tif (cnt)
+          \t\t\tpr_info("rustfs: diag wp cov=%lld cnt=%u l0=%llu new0=%u\\n",
+          \t\t\t\t(long long)cov, cnt, (unsigned long long)lens[0], is_new[0]);
+          \t\treturn -EIO;
+          """
           s = s.replace(a, b, 1)
           open(p, "w").write(s)
-          if v == "fixed_body":
-              rp = "experiments/rust-freestanding/vfs_probe/vfs_probe_rust.rs"
-              r = open(rp).read()
-              a = "    let Some(end) = pos.checked_add(len) else { return -75 };"
-              b = "    unsafe { doffs.write(0); lens.write(len); is_new.write(0); *count = 1; }\n    return len as i64;\n    let Some(end) = pos.checked_add(len) else { return -75 };"
-              if a not in r:
-                  raise SystemExit("fixed_body anchor")
-              r = r.replace(a, b, 1)
-              open(rp, "w").write(r)
           PATCH
           make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
           sudo sh -c '
@@ -123,7 +115,7 @@ jobs:
             mount -t rustfs /tmp/rf.img /tmp/rf-m
             touch /tmp/rf-m/f
             echo hello > /tmp/rf-m/f || echo WRITE_ERR
-            dmesg | tail -8
+            dmesg | tail -10
             echo DIAG_OK
             exit 0
           '
