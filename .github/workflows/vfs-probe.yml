@@ -78,7 +78,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [prep_log]
+        variant: [stack]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 4
     steps:
@@ -114,11 +114,19 @@ jobs:
             truncate -s 128M /tmp/rf.img
             mount -t rustfs /tmp/rf.img /tmp/rf-m
             case "$VARIANT" in
-              prep_log)
+              stack)
                 touch /tmp/rf-m/f
-                echo hello > /tmp/rf-m/f
-                dmesg | tail -10
-                echo DIAG_OK
+                dd if=/dev/zero of=/tmp/rf-m/f bs=1 count=1 > /dev/null 2>&1 &
+                p=$!
+                sleep 2
+                echo "diag pid=$p state=$(awk '/^State:/{print $2,$3}' /proc/$p/status 2>/dev/null) wchan=$(cat /proc/$p/wchan 2>/dev/null)"
+                for t in /proc/$p/task/*; do
+                  echo "task $(basename $t) $(cat $t/comm 2>/dev/null) $(cat $t/wchan 2>/dev/null)"
+                  cat $t/stack 2>/dev/null || true
+                done
+                dmesg | tail -30
+                kill -9 $p 2>/dev/null || true
+                echo DIAG_DONE
                 exit 0
                 ;;
             esac
