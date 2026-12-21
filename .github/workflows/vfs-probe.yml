@@ -1,7 +1,7 @@
 name: vfs-probe
 
-# Focused VFS integration run (x86_64 is the primary path; arm64 write path
-# still wedges the arm64 Azure runner and is diagnosed separately).
+# Focused VFS integration run on x86_64 and arm64 (including write/read,
+# mmap coherence, atomic_open, lifecycle cycles, and clone isolation).
 on:
   workflow_dispatch:
     inputs:
@@ -17,20 +17,30 @@ permissions:
 
 jobs:
   vfs-probe:
-    name: vfs-probe-x86_64
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+            rust_target: x86_64-unknown-none
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            rust_target: aarch64-unknown-none
+    name: vfs-probe-${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-unknown-none
+          targets: ${{ matrix.rust_target }}
 
       - name: install headers and tools
         run: |
           sudo timeout 300 apt-get update -qq || true
-          sudo timeout 300 apt-get install -y -qq build-essential || true
+          sudo timeout 300 apt-get install -y -qq build-essential python3 || true
           sudo timeout 300 apt-get install -y -qq "linux-headers-$(uname -r)" || true
 
       - name: build/mount/io/unlink/umount
@@ -38,24 +48,31 @@ jobs:
           sudo env "PATH=$PATH" "HOME=$HOME" \
             CLONES="${{ github.event.inputs.clones || '4' }}" \
             LIFE_CYCLES="${{ github.event.inputs.life_cycles || 100 }}" \
-            timeout -k 10 300 bash experiments/rust-freestanding/vfs_probe/run.sh "vfs-probe-x86_64"
-          sudo chown -R "$(id -u):$(id -g)" "vfs-probe-x86_64"
+            timeout -k 10 300 bash experiments/rust-freestanding/vfs_probe/run.sh "vfs-probe-${{ matrix.arch }}"
+          sudo chown -R "$(id -u):$(id -g)" "vfs-probe-${{ matrix.arch }}"
+
+      - name: rust x18 ABI guard (arm64)
+        if: matrix.arch == 'arm64'
+        run: |
+          # Kernel C may reserve x18 for the shadow call stack; Rust must not use it.
+          ! objdump -d --no-show-raw-insn experiments/rust-freestanding/vfs_probe/vfs_probe_rust.o \
+            | grep -Eq '(^|[[:space:]])(x|w)18([[:space:],]|$)'
 
       - name: instruction audit
-        if: always()
+        if: always() && matrix.arch == 'x86_64'
         run: |
           bash experiments/bench/insn_audit.sh \
             experiments/rust-freestanding/vfs_probe/rustfs_probe.ko \
             > vfs-probe-x86_64/insn-audit.txt || true
       - name: kernel log
         if: always()
-        run: sudo sh -c 'mkdir -p vfs-probe-x86_64 && dmesg > vfs-probe-x86_64/dmesg-runner.txt' || true
+        run: sudo sh -c 'mkdir -p "vfs-probe-${{ matrix.arch }}" && dmesg > "vfs-probe-${{ matrix.arch }}/dmesg-runner.txt"' || true
 
       - name: upload
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: vfs-probe-x86_64
-          path: vfs-probe-x86_64/
+          name: vfs-probe-${{ matrix.arch }}
+          path: vfs-probe-${{ matrix.arch }}/
           retention-days: 30
           if-no-files-found: warn
