@@ -98,7 +98,7 @@ WARM_CACHE_FILES=$(find "$WARM_CACHE" -type f | wc -l)
   findmnt -n -o TARGET,FSTYPE,SOURCE -T "$WORK" 2>/dev/null || true
 } > "$OUT/meta.txt"
 
-printf 'idx,diag,condition,mode,rep,rc,setup_ms,intro_ms,backing_ms,insmod_ms,mount_ms,chown_ms,action_step_ms,action_verify_ms,action_insmod_ms,action_mount_ms,action_total_ms,action_mounted,action_fallback,action_module_source,action_module_origin,action_sha_ok,checkout_ms,install_ms,install_user_s,install_sys_s,install_maxrss_kb,install_fs_in_blocks,install_fs_out_blocks,build_ms,build_user_s,build_sys_s,build_maxrss_kb,test_ms,test_user_s,test_sys_s,test_maxrss_kb,cleanup_ms,post_rc,cleanup_rc,run_total_ms,other_ms,mount_fstype,mount_source,mount_target,statfs_type,fixture,cache_kind,cache_bytes_start,cache_bytes_end,files_before,files_after,bytes_files_after,dirs_after,symlinks_after,hardlinks_after,install_rc,build_rc,test_rc\n' > "$OUT/runs.csv"
+printf 'idx,diag,condition,mode,rep,rc,setup_ms,intro_ms,backing_ms,insmod_ms,mount_ms,chown_ms,action_step_ms,action_verify_ms,action_insmod_ms,action_mount_ms,action_total_ms,action_mounted,action_fallback,action_module_source,action_module_origin,action_sha_ok,checkout_ms,install_ms,install_user_s,install_sys_s,install_maxrss_kb,install_fs_in_blocks,install_fs_out_blocks,build_ms,build_user_s,build_sys_s,build_maxrss_kb,test_ms,test_user_s,test_sys_s,test_maxrss_kb,cleanup_ms,post_rc,cleanup_rc,run_total_ms,other_ms,mount_fstype,mount_source,mount_target,statfs_type,fixture,cache_kind,cache_bytes_start,cache_bytes_end,files_before,files_after,bytes_files_after,dirs_after,symlinks_after,hardlinks_after,install_rc,build_rc,test_rc,files_after_install,bytes_after_install,dirs_after_install,symlinks_after_install,hardlinks_after_install\n' > "$OUT/runs.csv"
 
 get_kv() { # file key
   awk -F= -v k="$2" '$1 == k {print $2; exit}' "$1" 2>/dev/null
@@ -242,6 +242,7 @@ run_cell() { # diag detail condition mode rep idx
   local install_ms=0 install_rc=1 install_user=0 install_sys=0 install_rss=0 install_in=0 install_out=0
   local build_ms=0 build_rc=0 build_user=0 build_sys=0 build_rss=0
   local test_ms=0 test_rc=0 test_user=0 test_sys=0 test_rss=0
+  local files_after_install=0 bytes_after_install=0 dirs_after_install=0 symlinks_after_install=0 hardlinks_after_install=0
   if [ "$setup_rc" = 0 ] && [ "$checkout_rc" = 0 ]; then
     local npm_cmd
     case "$mode" in
@@ -281,6 +282,12 @@ run_cell() { # diag detail condition mode rep idx
     fi
     t_inst1=$(now)
     install_ms=$(ms_between "$t_inst0" "$t_inst1")
+    fs_snapshot "$fixture" 2>/dev/null || true
+    files_after_install=${S_FILES:-0}
+    bytes_after_install=${S_BYTES:-0}
+    dirs_after_install=${S_DIRS:-0}
+    symlinks_after_install=${S_LINKS:-0}
+    hardlinks_after_install=${S_HARDLINKS:-0}
     # build/test after dependency install
     if [ "$install_rc" = 0 ]; then
       t_bld0=$(now)
@@ -347,7 +354,7 @@ run_cell() { # diag detail condition mode rep idx
   local rc=0
   [ "$setup_rc" = 0 ] && [ "$checkout_rc" = 0 ] && [ "$install_rc" = 0 ] && [ "$build_rc" = 0 ] && [ "$test_rc" = 0 ] && [ "$post_rc" = 0 ] && [ "$cleanup_rc" = 0 ] || rc=1
 
-  printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
+  printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
     "$idx" "$diag" "$cond" "$mode" "$rep" "$rc" "$setup_ms" "$intro_ms" \
     "$backing_ms" "$insmod_ms" "$mount_ms" "$chown_ms" "$action_step_ms" \
     "$action_verify_ms" "$action_insmod_ms" "$action_mount_ms" "$action_total_ms" \
@@ -358,7 +365,9 @@ run_cell() { # diag detail condition mode rep idx
     "$run_total_ms" "$other_ms" "$mount_fstype" "$mount_source" "$mount_target" "$statfs_type" \
     "$fixture_name" "$cache_kind" "$cache_bytes_start" "$cache_bytes_end" \
     "$files_before" "$files_after" "$bytes_after" "$dirs_after" "$symlinks_after" \
-    "$hardlinks_after" "$install_rc" "$build_rc" "$test_rc" >> "$OUT/runs.csv"
+    "$hardlinks_after" "$install_rc" "$build_rc" "$test_rc" \
+    "$files_after_install" "$bytes_after_install" "$dirs_after_install" \
+    "$symlinks_after_install" "$hardlinks_after_install" >> "$OUT/runs.csv"
   printf "[%s] %s %s %s r%s install=%sms rc=%s\n" "$(date -u +%H:%M:%S)" "$tag" "$cond" "$mode" "$rep" "$install_ms" "$install_rc"
   cleanup_all
 }

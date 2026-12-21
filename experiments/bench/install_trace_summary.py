@@ -27,6 +27,7 @@ LINK = {"link", "linkat", "symlink", "symlinkat"}
 MMAP = {"mmap", "munmap", "madvise", "mprotect"}
 READS = {"read", "pread64", "readv"}
 WRITES = {"write", "pwrite64", "writev"}
+COPY = {"copy_file_range", "sendfile", "splice"}
 WAIT = {"epoll_wait", "epoll_pwait", "poll", "ppoll", "select", "futex",
         "nanosleep", "clock_nanosleep", "wait4", "clone", "clone3"}
 FILE = {
@@ -62,7 +63,7 @@ def classify(name, args, ws, cache):
             in_cache = True
         elif p.startswith(ws + "/") or p == ws or (not p.startswith("/") and not p.startswith("<")):
             in_ws = True
-    if name in READS or name in WRITES:
+    if name in READS or name in WRITES or name in COPY:
         if in_cache:
             return "read_write_cache"
         if in_ws:
@@ -84,6 +85,7 @@ def main():
     ws = ws.rstrip("/")
     cache = cache.rstrip("/")
     stats = defaultdict(lambda: {"calls": 0, "ms": 0.0, "read_bytes": 0, "write_bytes": 0})
+    by_sys = defaultdict(lambda: {"calls": 0, "ms": 0.0, "read_bytes": 0, "write_bytes": 0})
     with open(trace_path, errors="replace") as f:
         for line in f:
             m = LINE_RE.match(line.rstrip("\n"))
@@ -94,14 +96,19 @@ def main():
             s = stats[cat]
             s["calls"] += 1
             s["ms"] += float(dur) * 1000.0
+            sy = by_sys[name]
+            sy["calls"] += 1
+            sy["ms"] += float(dur) * 1000.0
             # First integer token of return value is bytes for read/write.
             rm = re.match(r"(-?\d+)", ret)
             if rm:
                 val = int(rm.group(1))
                 if val > 0 and name in READS:
                     s["read_bytes"] += val
-                elif val > 0 and name in WRITES:
+                    sy["read_bytes"] += val
+                elif val > 0 and (name in WRITES or name in COPY):
                     s["write_bytes"] += val
+                    sy["write_bytes"] += val
     total_calls = sum(x["calls"] for x in stats.values())
     total_ms = sum(x["ms"] for x in stats.values())
     stats["TOTAL"] = {"calls": total_calls, "ms": total_ms,
@@ -112,6 +119,12 @@ def main():
         for cat in sorted(stats):
             x = stats[cat]
             f.write(f"{cat},{x['calls']},{x['ms']:.3f},{x['read_bytes']},{x['write_bytes']}\n")
+    sys_path = out_path.replace(".csv", "-syscalls.csv")
+    with open(sys_path, "w") as f:
+        f.write("syscall,calls,ms,read_bytes,write_bytes\n")
+        for name in sorted(by_sys):
+            x = by_sys[name]
+            f.write(f"{name},{x['calls']},{x['ms']:.3f},{x['read_bytes']},{x['write_bytes']}\n")
 
 
 if __name__ == "__main__":
