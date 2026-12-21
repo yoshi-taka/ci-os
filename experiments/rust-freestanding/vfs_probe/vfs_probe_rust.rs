@@ -866,6 +866,24 @@ fn direct_write_prepare(ctx: u32, h: u32, off: u64, end: u64) -> Option<(u64, u6
     }
     let files = files_of(ctx)?;
     let fd = files.get_mut(h as usize)?;
+    let page = PAGE_SIZE as u64;
+    let map_len = fd.map.len();
+    if map_len == 0 {
+        // A one-shot small write already stays a single extent and dense
+        // packing must not spend a whole page on tiny files.
+        return None;
+    }
+    let mut total = 0u64;
+    if map_len <= 64 {
+        for e in fd.map.extents_ctx(&ctx) {
+            total = total.saturating_add(e.len);
+        }
+        if total < page {
+            return None;
+        }
+    } else {
+        total = u64::MAX;
+    }
     let dist;
     {
         let mut segs = fd.map.segments_ctx(off, u64::MAX, &ctx);
@@ -875,7 +893,6 @@ fn direct_write_prepare(ctx: u32, h: u32, off: u64, end: u64) -> Option<(u64, u6
         }
         dist = seg.len;
     }
-    let page = PAGE_SIZE as u64;
     let aligned = off & !(page - 1);
     let start = if aligned < off {
         let gap = off - aligned;
@@ -893,22 +910,6 @@ fn direct_write_prepare(ctx: u32, h: u32, off: u64, end: u64) -> Option<(u64, u6
         off
     };
     let next_exists = dist < u64::MAX - off;
-    let map_len = fd.map.len();
-    let mut total = 0u64;
-    if map_len == 0 {
-        // A one-shot small write already stays a single extent and dense
-        // packing must not spend a whole page on tiny files.
-        return None;
-    } else if map_len <= 64 {
-        for e in fd.map.extents_ctx(&ctx) {
-            total = total.saturating_add(e.len);
-        }
-        if total < page {
-            return None;
-        }
-    } else {
-        total = u64::MAX;
-    }
     let mut growth = page;
     let cap = 16 * 1024 * 1024u64;
     while growth <= total && growth < cap {
