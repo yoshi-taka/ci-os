@@ -856,11 +856,21 @@ fn direct_write_prepare(ctx: u32, h: u32, off: u64, end: u64) -> Option<(u64, u6
         off
     };
     let next_exists = dist < u64::MAX - off;
+    let map_len = fd.map.len();
     let mut total = 0u64;
-    if fd.map.len() <= 64 {
+    if map_len == 0 {
+        // A one-shot small write already stays a single extent and dense
+        // packing must not spend a whole page on tiny files.
+        return None;
+    } else if map_len <= 64 {
         for e in fd.map.extents_ctx(&ctx) {
             total = total.saturating_add(e.len);
         }
+        if total < page {
+            return None;
+        }
+    } else {
+        total = u64::MAX;
     }
     let mut growth = page;
     let cap = 16 * 1024 * 1024u64;
