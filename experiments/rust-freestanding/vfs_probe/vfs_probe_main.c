@@ -2533,6 +2533,8 @@ static void rustfs_release_one(struct rustfs_mount *m)
 	mutex_unlock(&rustfs_retired_lock);
 }
 
+static int rustfs_ensure_release_thread(void);
+
 static int rustfs_release_thread(void *unused)
 {
 	(void)unused;
