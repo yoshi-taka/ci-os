@@ -1,8 +1,10 @@
 # RustFS on GitHub Actions
 
 Status: experimental. Targets GitHub-hosted Linux runners (x86_64 and arm64).
-The current simple implementation is fixed as release candidate `v0.1.0-rc2`.
-The action mounts one RustFS workspace per job.
+The current minimal implementation (OS-independent Core Engine, OS adapter,
+single backing, dense packing, sparse linear direct mapping, inline extent,
+bump allocation/bulk reclaim, direct mmap, fast Allocate/Clear) is fixed as
+release candidate `v0.1.0-rc3`. The action mounts one RustFS workspace per job.
 
 ## Usage
 
@@ -45,7 +47,7 @@ source when no verified module is available:
 2. Bundled module in the action repository: the action ships a single
    `.bundle` file per supported kernel/arch under
    `.github/rustfs-action/modules/` (for the current supported kernels,
-   3 files, about 393-400 KB each). The bundle is one gzip-compressed JSON
+   3 files, about 396-403 KB each). The bundle is one gzip-compressed JSON
    object containing the module bytes, its sha256 and the signed
    `.attestation.jsonl` text. The action decodes it, checks the module sha256,
    checks `vermagic`/name/`rustfs_fs_rev` via `modinfo`, and runs the full

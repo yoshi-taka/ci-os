@@ -162,18 +162,23 @@ small64 の ext4 は 64.4× の割当で、RustFS の 1.001× と大きく異な
 ## 検証と prebuilt module
 
 - Core Engine の単体・property・allocation failure・formal (Z3/TLA+)・Miri・
-  fuzz は `.github/workflows/rust-engine.yml`、Linux kernel module の
+  fuzz と x86_64 / aarch64 bare-target の OS/CPU 非依存チェックは
+  `.github/workflows/rust-engine.yml`、Linux kernel module の
   write/read/mmap/truncate/ENOSPC/COW/clone/並行性/sparse 回帰は
   `.github/workflows/vfs-probe.yml` で x86_64 / arm64 を検証します。
+  最終実装（product code `3383750`）の回帰は `vfs-probe` run `50897961400`
+  （x86_64 / arm64 成功）と `rust-engine` run `50897967595`（成功）で確認済みです。
   sparse 回帰には、zero hole、truncate 後の旧データ非復活、1 GiB offset、
   EFBIG/overflow 拒否、interleaved direct span の非重複、dirty mmap coherence
   を含みます。
 - kernel-matched prebuilt module は `.github/workflows/module-release.yml` が
   x86_64 / arm64 でビルドし、SHA-256 と Sigstore attestation を付けて
-  `modules` release に公開します。workspace Action は attestation をオフライン
-  検証してから、対応 kernel の bundled module を優先し、なければ release から
-  取得し、それもなければソースビルドに fallback します。詳細は
-  `GITHUB_ACTIONS.md` を参照してください。
+  `modules` release に公開します。最新実装は `module-release` run `50897972602`
+  で再生成し、3 kernel/arch 分の `.bundle` をリポジトリ内の
+  `.github/rustfs-action/modules/` にも反映しています。workspace Action は
+  attestation をオフライン検証してから、対応 kernel の bundled module を優先し、
+  なければ release から取得し、それもなければソースビルドに fallback します。
+  詳細は `GITHUB_ACTIONS.md` を参照してください。
 
 ## 既知の制約
 
