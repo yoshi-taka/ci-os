@@ -2,9 +2,14 @@
 
 最終更新: 2026-12-22
 状態: **Phase 1 完了 + 3領域研究 Round 4 完了（sparse linear direct mapping 採用）**。
-clean baseline `86a0bc8` + direct mapping の `extent-direct-clean` を release
-candidate `v0.1.0-rc3` として固定。歴史的 baseline は `v0.1.0-rc2`（製品コード
-`86a0bc8`）。次のセッションは `AGENTS.md`、`REQUIREMENTS.md` §11・§13
+clean baseline `86a0bc8` + sparse linear direct mapping を最小構成として確定し、
+評価専用 trace/切替 knob と棄却済み実験実装を製品経路から除去した。最終製品コードは
+`3383750`、prebuilt module を含む branch HEAD は `instant-clone-kernel` /
+`final-minimal`。最新の x86_64/arm64 回帰は `vfs-probe` `50899653365`、
+Core `rust-engine` `50897967595`、module 再生成は `module-release` `50897972602`、
+bundled Action 自己試験は `rustfs-action` `50899619405` が成功。README.md に最新の
+FS 性能、実 CI 性能、メモリ・ディスク効率、既知の制約を集約した。
+歴史的 baseline は `v0.1.0-rc2`（製品コード `86a0bc8`）。次のセッションは `AGENTS.md`、`REQUIREMENTS.md` §11・§13
 （round 10–13.8）、`research/hotpaths.md`（Round 1–4）、
 `research/fs-body.md` §22、`results/hotpath/` から始める。
 

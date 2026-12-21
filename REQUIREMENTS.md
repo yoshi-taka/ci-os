@@ -890,3 +890,25 @@ sparse linear direct mapping だけを抽出したブランチ。`vfs-probe`
   不採用。chunked32/sparse index/fused/sharded backing/Core mutex 分割は
   引き続き棄却。以上で extent・並列 write・局所性の研究は完了とし、
   効果のない機構を追加しない。
+
+### 13.9 最小構成の確定（2026-12-22）
+
+- 製品経路の最小構成を確定した: OS 非依存 Core Engine（kfs-engine）、
+  OS 固有 C Adapter（vfs_probe）、single backing、dense packing、
+  sparse linear direct mapping、inline extent、bump allocation と一括回収、
+  direct mmap、高速 Allocate/Clear。Node 40 B / Child 16 B /
+  FileData 40 B / Extent 24 B を維持する。
+- 評価専用の `rustfs_extent_trace` / `EXTENT_TRACE` / `EXTENT_DIRECT`
+  切替を製品 module と Makefile から除去し、direct mapping を通常経路にした。
+  fused Core API（`lookup_open` / `lookup_or_create` / `open_stat` /
+  `set_size_if_larger` / `Stat.aux`）、chunked32/sparse index/fused 等の
+  実験 example、Round 1/2 の未採用 Core 変更を最終 branch に残さない。
+- 最終製品コード `3383750` に対し、`vfs-probe` `50897961400`
+  （x86_64/arm64）と `rust-engine` `50897967595` が成功。`module-release`
+  `50897972602` で x86_64/arm64 の prebuilt module と attestation、
+  3 kernel/arch の `.bundle` を再生成し、`.github/rustfs-action/modules/` に
+  反映した。`rustfs-action` `50899619405` は bundled module のオフライン
+  attestation 検証を含め成功。最終 branch HEAD の `vfs-probe` `50899653365` も
+  両 arch 成功。
+- `README.md` に最新 FS 性能表、実 CI/Agent 性能、extent・メモリ・ディスク
+  効率、単一 backing・sparse・mmap・低メモリの既知の制約を記載した。
