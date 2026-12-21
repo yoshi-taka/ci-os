@@ -141,9 +141,13 @@ impl Child {
         }
     }
 
-    pub fn new_arena(r: NameRange, ino: u32, kind: Kind) -> Self {
+    pub fn new_arena(r: NameRange, ino: u32, kind: Kind, fingerprint: u32) -> Self {
         let mut name = [0u8; INLINE_NAME_MAX];
         name[..4].copy_from_slice(&r.off.to_le_bytes());
+        // Bytes 4..8 were unused for long names (the arena range uses the
+        // first four). Keep a 32-bit name-hash fingerprint there so collision
+        // probes reject a mismatching long name without touching NameArena.
+        name[4..8].copy_from_slice(&fingerprint.to_le_bytes());
         Child {
             ino,
             meta: (r.len as u16 & 0xff) | child_kind_tag(kind) | META_LONG,
@@ -722,7 +726,7 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
         }
         let ino_h = Self::handle(ino)?;
         let child = match name_range {
-            Some(r) => Child::new_arena(r, ino_h, kind),
+            Some(r) => Child::new_arena(r, ino_h, kind, (new_hash >> 32) as u32),
             None => Child::new_inline(new_name, ino_h, kind),
         };
         self.child_insert(new_dir, child, new_hash);
@@ -834,7 +838,7 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
     }
 
     #[inline]
-    fn name_matches(&self, c: &Child, name: &[u8]) -> bool {
+    fn name_matches(&self, c: &Child, name: &[u8], hash: u64) -> bool {
         let meta = c.meta;
         let len = (meta & 0xff) as usize;
         if len != name.len() {
@@ -843,6 +847,10 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
         if meta & META_LONG == 0 {
             c.name[..len] == *name
         } else {
+            let fp = u32::from_le_bytes([c.name[4], c.name[5], c.name[6], c.name[7]]);
+            if fp != 0 && fp != (hash >> 32) as u32 {
+                return false;
+            }
             let off = u32::from_le_bytes([c.name[0], c.name[1], c.name[2], c.name[3]]);
             let r = NameRange {
                 off,
@@ -892,7 +900,7 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
                             self.counters.probes_max.set(run);
                         }
                     }
-                    if self.name_matches(&c, name) {
+                    if self.name_matches(&c, name, hash) {
                         return Some((i, c));
                     }
                 }
@@ -939,7 +947,7 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
                     return Err(e);
                 }
             };
-            Child::new_arena(nr, h, kind)
+            Child::new_arena(nr, h, kind, (hash >> 32) as u32)
         };
         self.child_insert(dir, child, hash);
         if kind == Kind::Dir {
@@ -966,7 +974,7 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
         };
         let ino_h = Self::handle(ino)?;
         let child = match range {
-            Some(r) => Child::new_arena(r, ino_h, kind),
+            Some(r) => Child::new_arena(r, ino_h, kind, (hash >> 32) as u32),
             None => Child::new_inline(name, ino_h, kind),
         };
         self.child_insert(dir, child, hash);
