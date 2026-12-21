@@ -928,8 +928,8 @@ suite_par() {
 	local reps=${PAR_REPS:-2}
 	local iters=${PAR_ITERS:-100}
 	local size=${PAR_SIZE:-65536}
-	local threads_list=${PAR_THREADS:-"1 2 4 8 16"}
-	printf 'fs,rep,mode,threads,ops,bytes,mean_ns,mb_per_s,errors,locks,extents,backing_calls,copy_events,copy_bytes,bounce_bytes,temp_alloc_bytes,lock_contended,lock_wait_ns\n' > "$OUT/par/results.csv"
+	local threads_list=${PAR_THREADS:-"1 2 4 8 16 32"}
+	printf 'fs,rep,mode,threads,ops,bytes,mean_ns,mb_per_s,errors,locks,extents,backing_calls,copy_events,copy_bytes,bounce_bytes,temp_alloc_bytes,lock_contended,lock_wait_ns,p50_ns,p95_ns,p99_ns\n' > "$OUT/par/results.csv"
 	local rep fs T fs_order mode tmp extra
 	for rep in $(seq 1 "$reps"); do
 		fs_order=$(shuffle_words $((SEED + 400 + rep)) $FS_LIST)
@@ -944,8 +944,9 @@ suite_par() {
 			for T in $threads_list; do
 				for mode in same_file_read same_file_write same_file_write_off \
 					same_dir_inode_read same_dir_inode_write \
-					diff_inode_read diff_inode_write \
-					same_dir_create diff_dir_create \
+					diff_inode_read diff_inode_write diff_inode_append \
+					diff_inode_write_rand \
+					same_dir_create diff_dir_create diff_dir_mixed \
 					same_dir_rename diff_dir_rename \
 					same_dir_unlink diff_dir_unlink; do
 					log "par $fs r$rep t$T $mode"
@@ -972,7 +973,7 @@ suite_par() {
 	# same_inode is the single backing-file model; diff_inode is independent
 	# backing inodes. This isolates the host inode lock from the Core lock.
 	if [ -x "$PWRITE" ]; then
-		printf 'rep,mode,threads,ops,size,mean_ns,mb_per_s,errors\n' > "$OUT/par/host-inode.csv"
+		printf 'rep,mode,threads,ops,size,mean_ns,mb_per_s,errors,p50_ns,p95_ns,p99_ns\n' > "$OUT/par/host-inode.csv"
 		local htmp="$WORK/host-par.$$.csv" hrow
 		for rep in $(seq 1 "$reps"); do
 			rm -rf "$WORK/host-par"
