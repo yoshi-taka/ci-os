@@ -10,12 +10,16 @@ on:
       life_cycles:
         description: "allocate/clear repetitions"
         default: "100"
+      arm64_diag:
+        description: "run arm64 module-init isolation variants instead of the normal probe"
+        default: "0"
 
 permissions:
   contents: read
 
 jobs:
   vfs-probe:
+    if: github.event.inputs.arm64_diag != '1'
     name: vfs-probe-${{ matrix.arch }}
     strategy:
       fail-fast: false
@@ -68,3 +72,62 @@ jobs:
           path: vfs-probe-${{ matrix.arch }}/
           retention-days: 30
           if-no-files-found: warn
+  arm64-diag:
+    if: github.event.inputs.arm64_diag == '1'
+    name: arm64-diag-${{ matrix.variant }}
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [empty, rust_call, register, small_bss, no_neon]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-none
+      - name: build and bounded insmod
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential python3
+          sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
+          python3 - "${{ matrix.variant }}" <<'PATCH'
+          import sys
+          variant = sys.argv[1]
+          p = "experiments/rust-freestanding/vfs_probe/vfs_probe_main.c"
+          s = open(p).read()
+          if variant in ("empty", "rust_call", "register"):
+              start = s.index("static int __init rustfs_probe_init(void)")
+              end = s.index("static void __exit rustfs_probe_exit", start)
+              if variant == "empty":
+                  body = 'static int __init rustfs_probe_init(void) { pr_info("rustfs: diag empty init\\n"); return 0; }\n\n'
+              elif variant == "rust_call":
+                  body = 'static int __init rustfs_probe_init(void) { pr_info("rustfs: diag rust_call %llu %llu\\n", rustfs_ctx_size(), rustfs_ctx_max()); return 0; }\n\n'
+              else:
+                  body = 'static int __init rustfs_probe_init(void) { pr_info("rustfs: diag register\\n"); return register_filesystem(&rustfs_fs_type); }\n\n'
+              s = s[:start] + body + s[end:]
+          elif variant == "small_bss":
+              s = s.replace("#define RUSTFS_MAX_CTX 64", "#define RUSTFS_MAX_CTX 8")
+              rp = "experiments/rust-freestanding/vfs_probe/vfs_probe_rust.rs"
+              r = open(rp).read().replace("const MAX_CTX: usize = 64;", "const MAX_CTX: usize = 8;")
+              open(rp, "w").write(r)
+          elif variant == "no_neon":
+              mp = "experiments/rust-freestanding/vfs_probe/Makefile"
+              m = open(mp).read().replace("RUST_SIMD := -C target-feature=-neon", "RUST_SIMD :=")
+              open(mp, "w").write(m)
+          open(p, "w").write(s)
+          PATCH
+          make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
+          sudo sh -c '
+            dmesg -c > /dev/null 2>&1 || true
+            echo "diag: loading"
+            timeout -k 3 15 insmod experiments/rust-freestanding/vfs_probe/rustfs_probe.ko &
+            p=$!
+            for i in $(seq 1 30); do
+              kill -0 "$p" 2>/dev/null || break
+              sleep 0.5
+            done
+            echo "diag: insmod wait done"
+            dmesg | tail -20
+            if [ -d /sys/module/rustfs_probe ]; then echo DIAG_OK; else echo DIAG_FAIL; fi
+          '
