@@ -78,7 +78,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [write_no_umount, write_rm_no_umount]
+        variant: [no_backing, no_commit]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 4
     steps:
@@ -94,10 +94,21 @@ jobs:
           python3 - "${{ matrix.variant }}" <<'PATCH'
           import sys
           v = sys.argv[1]
-          if v.startswith("noatomic"):
-              p = "experiments/rust-freestanding/vfs_probe/vfs_probe_main.c"
-              s = open(p).read().replace("\t.atomic_open = rustfs_atomic_open,\n", "")
-              open(p, "w").write(s)
+          p = "experiments/rust-freestanding/vfs_probe/vfs_probe_main.c"
+          s = open(p).read()
+          if v == "no_backing":
+              old = "kfs_stat_backing_call();\n\tn = vfs_iter_write(f, &sub, &pos, 0);"
+              new = "kfs_stat_backing_call();\n\tn = (ssize_t)total;"
+              if old not in s:
+                  raise SystemExit("no_backing anchor missing")
+              s = s.replace(old, new, 1)
+          elif v == "no_commit":
+              old = "cr = rustfs_write_commit(ctx, h, inode->i_ino,\n\t\t\t\t\t\t\t (u64)pos, doffs[i],\n\t\t\t\t\t\t\t (u64)n);"
+              new = "cr = 0;"
+              if old not in s:
+                  raise SystemExit("no_commit anchor missing")
+              s = s.replace(old, new, 1)
+          open(p, "w").write(s)
           PATCH
           make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
           sudo env VARIANT="${{ matrix.variant }}" sh -c '
@@ -109,16 +120,9 @@ jobs:
             truncate -s 128M /tmp/rf.img
             mount -t rustfs /tmp/rf.img /tmp/rf-m
             case "$VARIANT" in
-              write_no_umount)
+              no_backing|no_commit)
                 touch /tmp/rf-m/f
                 echo hello > /tmp/rf-m/f
-                echo DIAG_OK
-                exit 0
-                ;;
-              write_rm_no_umount)
-                touch /tmp/rf-m/f
-                echo hello > /tmp/rf-m/f
-                rm /tmp/rf-m/f
                 echo DIAG_OK
                 exit 0
                 ;;
