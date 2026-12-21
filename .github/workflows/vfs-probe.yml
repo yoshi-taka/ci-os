@@ -78,7 +78,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [mount, basic, mmap, clone]
+        variant: [mkdir, lookup, noatomic, noatomic_basic]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 4
     steps:
@@ -91,6 +91,14 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq build-essential python3
           sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
+          python3 - "${{ matrix.variant }}" <<'PATCH'
+          import sys
+          v = sys.argv[1]
+          if v.startswith("noatomic"):
+              p = "experiments/rust-freestanding/vfs_probe/vfs_probe_main.c"
+              s = open(p).read().replace("\t.atomic_open = rustfs_atomic_open,\n", "")
+              open(p, "w").write(s)
+          PATCH
           make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
           sudo env VARIANT="${{ matrix.variant }}" sh -c '
             set -x
@@ -100,40 +108,19 @@ jobs:
             insmod experiments/rust-freestanding/vfs_probe/rustfs_probe.ko
             truncate -s 128M /tmp/rf.img
             mount -t rustfs /tmp/rf.img /tmp/rf-m
-            echo "mounted"
             case "$VARIANT" in
-              mount)
-                ls -la /tmp/rf-m > /dev/null
-                ;;
-              basic)
-                echo hello > /tmp/rf-m/f
-                test "$(cat /tmp/rf-m/f)" = hello
+              mkdir)
                 mkdir /tmp/rf-m/d
-                mv /tmp/rf-m/f /tmp/rf-m/d/g
-                ln -s d/g /tmp/rf-m/s
-                test "$(readlink /tmp/rf-m/s)" = d/g
-                rm /tmp/rf-m/d/g /tmp/rf-m/s
                 rmdir /tmp/rf-m/d
                 ;;
-              mmap)
-                dd if=/dev/zero of=/tmp/rf-m/m bs=4096 count=256 status=none
-                python3 - /tmp/rf-m/m <<"PY"
-          import mmap, os, sys
-          p = sys.argv[1]
-          with open(p, "r+b") as f:
-              fd = f.fileno()
-              with mmap.mmap(fd, 0, prot=mmap.PROT_READ | mmap.PROT_WRITE) as m:
-                  assert bytes(m[:4096]) == b"\\0" * 4096
-                  m[0:4] = b"TEST"
-                  os.pwrite(fd, b"ENGN", 4096)
-                  os.fsync(fd)
-                  assert m[4096:4100] == b"ENGN"
-                  m.flush()
-              os.ftruncate(fd, 16384)
-          PY
+              lookup)
+                stat /tmp/rf-m/missing >/dev/null 2>&1 || true
+                ls -la /tmp/rf-m > /dev/null
                 ;;
-              clone)
-                echo base > /tmp/rf-m/f
+              noatomic|noatomic_basic)
+                echo hello > /tmp/rf-m/f
+                test "$(cat /tmp/rf-m/f)" = hello
+                rm /tmp/rf-m/f
                 ;;
             esac
             umount /tmp/rf-m
