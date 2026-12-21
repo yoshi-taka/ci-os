@@ -1,0 +1,154 @@
+name: action-intro-perf
+
+# Performance evaluation of prebuilt workspace introduction through the
+# workspace action. Behavioral verification is separate (rustfs-action.yml);
+# this workflow records download/verify/insmod/mount timings and maintains the
+# <1 s median introduction target on x86_64 and arm64 GitHub-hosted runners.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    name: intro ${{ matrix.arch }}-${{ matrix.shard }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: x86_64, shard: 1 }
+          - { runner: ubuntu-24.04, arch: x86_64, shard: 2 }
+          - { runner: ubuntu-24.04, arch: x86_64, shard: 3 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, shard: 1 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, shard: 2 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, shard: 3 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - name: mount prebuilt workspace through the action
+        id: ws
+        uses: yoshi-taka/ci-os@instant-clone-kernel
+        with:
+          mount-point: ${{ runner.temp }}/ws
+
+      - name: record timing and verify the measured path was a real mount
+        env:
+          ARCH: ${{ matrix.arch }}
+          SHARD: ${{ matrix.shard }}
+          MOUNTED: ${{ steps.ws.outputs.mounted }}
+          FALLBACK: ${{ steps.ws.outputs.fallback }}
+          MODULE_SOURCE: ${{ steps.ws.outputs.module-source }}
+          TIMINGS: ${{ steps.ws.outputs.timings }}
+          MOUNT_POINT: ${{ runner.temp }}/ws
+        run: |
+          set -eu
+          test "$MOUNTED" = true
+          test "$FALLBACK" = false
+          test "$MODULE_SOURCE" = prebuilt
+          test "$(findmnt -n -o FSTYPE -M "$MOUNT_POINT")" = rustfs
+          mkdir -p intro
+          python3 - <<'PY'
+          import csv, os, platform
+          arch = os.environ["ARCH"]
+          shard = os.environ["SHARD"]
+          timings = {}
+          for part in os.environ["TIMINGS"].split(";"):
+              if "=" in part:
+                  k, v = part.split("=", 1)
+                  timings[k] = v
+          row = {
+              "arch": arch,
+              "kernel": platform.release(),
+              "shard": shard,
+              "mounted": os.environ["MOUNTED"],
+              "fallback": os.environ["FALLBACK"],
+              "module_source": os.environ["MODULE_SOURCE"],
+              "download_ms": timings.get("download_ms", ""),
+              "verify_ms": timings.get("verify_ms", ""),
+              "insmod_ms": timings.get("insmod_ms", ""),
+              "mount_ms": timings.get("mount_ms", ""),
+              "total_ms": timings.get("total_ms", ""),
+          }
+          path = f"intro/{arch}-{shard}.csv"
+          with open(path, "w", newline="") as f:
+              w = csv.DictWriter(f, fieldnames=list(row))
+              w.writeheader()
+              w.writerow(row)
+          print(open(path).read().strip())
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: intro-${{ matrix.arch }}-${{ matrix.shard }}
+          path: intro/*.csv
+          retention-days: 14
+
+  summarize:
+    name: summarize introduction timings
+    needs: measure
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: intro-*
+          merge-multiple: true
+          path: intro
+
+      - name: summarize and enforce the <1 s median target
+        run: |
+          python3 - <<'PY'
+          import csv, glob, statistics, sys
+          rows = []
+          for p in sorted(glob.glob("intro/*.csv")):
+              with open(p, newline="") as f:
+                  rows.extend(csv.DictReader(f))
+          if not rows:
+              sys.exit("no introduction measurements")
+          cols = list(rows[0])
+          with open("intro-all.csv", "w", newline="") as f:
+              w = csv.DictWriter(f, fieldnames=cols)
+              w.writeheader()
+              w.writerows(rows)
+          by = {}
+          for r in rows:
+              if r["mounted"] != "true" or r["fallback"] != "false" or r["module_source"] != "prebuilt":
+                  sys.exit(f"invalid measurement row: {r}")
+              by.setdefault(r["arch"], []).append(r)
+          summary = []
+          for arch, group in sorted(by.items()):
+              vals = sorted(float(r["total_ms"]) for r in group)
+              med = statistics.median(vals)
+              summary.append({
+                  "arch": arch,
+                  "samples": len(vals),
+                  "min_total_ms": round(vals[0], 1),
+                  "median_total_ms": round(med, 1),
+                  "max_total_ms": round(vals[-1], 1),
+                  "target_ms": 1000,
+                  "meets_target": "true" if med < 1000 else "false",
+              })
+          with open("intro-summary.csv", "w", newline="") as f:
+              w = csv.DictWriter(f, fieldnames=list(summary[0]))
+              w.writeheader()
+              w.writerows(summary)
+          for s in summary:
+              print(
+                  f"{s['arch']}: n={s['samples']} "
+                  f"min={s['min_total_ms']} median={s['median_total_ms']} "
+                  f"max={s['max_total_ms']} ms target={s['target_ms']} ms"
+              )
+          failed = [s for s in summary if s["meets_target"] != "true"]
+          if failed:
+              sys.exit(f"introduction median >= 1 s: {failed}")
+          PY
+          cat intro-summary.csv
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: action-intro-perf
+          path: |
+            intro-all.csv
+            intro-summary.csv
+          retention-days: 14
