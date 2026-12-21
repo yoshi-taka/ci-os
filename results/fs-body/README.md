@@ -1,18 +1,21 @@
-# FS body evaluation results (2026-12-21, round 8; baseline = round 7 `d6ecc94`)
+# FS body evaluation results (2026-12-21, round 9; x86 baseline = round 7 `d6ecc94`)
 
 Scope: normal writer mounts and checkpoint clones; product data path stays
 single backing file + clone private backing + direct mmap. The round-7 reduced
-implementation (`d6ecc94`) is the new baseline; previous round files are in
+implementation (`d6ecc94`) is the x86 baseline; previous round files are in
 `baseline-d6ecc94/` (earlier baselines in `baseline-584559b/`,
 `baseline-ee64a38/`, `baseline-56b2bfe/`, `baseline-f24fded/`,
-`baseline-fa3ea36/`, `baseline/`). See `research/fs-body.md` §20 and
+`baseline-fa3ea36/`, `baseline/`). See `research/fs-body.md` §20–§21 and
 `REQUIREMENTS.md` §12.
 
-Round-8 product changes are only: VFS `atomic_open` + Core
+Round-8 product changes were only: VFS `atomic_open` + Core
 `rustfs_ns_lookup_or_create_file` (lookup-or-create in one lock), skipping
 `unmap_mapping_range` when the RustFS inode folio mapping is empty, and lazy
-creation of the deferred-release kthread. No cache, GC, shard, or new
-filesystem mechanism was added.
+creation of the deferred-release kthread. Round 9 adds only the arm64 C/Rust
+ABI fix: reserve x18 (`-Z fixed-x18`) because kernel C may use it for the
+shadow call stack; this resolves the arm64 write(2) hang and also makes the
+arm64 full body evaluation and vfs-probe regression run possible. No cache,
+GC, shard, or new filesystem mechanism was added.
 
 ## Runs
 
@@ -30,12 +33,17 @@ filesystem mechanism was added.
   `atomic_open` O_EXCL/no-trunc/O_TRUNC tests, default direct mmap neighbor /
   truncate / unlink / concurrent / COW tests, lazy deferred-release
   lifecycle cycles). Instruction audit is in `insn-audit.txt`.
-- arm64 workloads `50743850455` (Neoverse-N2, ext4/tmpfs only): 12/12 success;
-  see arm64 files. arm64 RustFS real workloads are blocked by a pre-existing
-  arm64 kernel hang in the write syscall (see §20.4); insmod, mount,
-  mkdir/rmdir, lookup, create-only/touch, truncate and open+O_TRUNC work there.
-  The arm64 diagnostics are recorded in `research/fs-body.md` §20.4; arm64
-  vfs-probe remains parked, x86_64 passes.
+- arm64 body `50755319812` (Neoverse-N2, 4 vCPU, seed 1, 2 reps, commit
+  `eff4c89`): micro, read, memory (128M/256M/512M/1G/4G, 2 reps), disk,
+  workloads (2 reps), and lifecycle on ext4/tmpfs/RustFS. All suites completed
+  and the artifact `errors.log` was empty; `fs-body-arm64-*.csv` are the
+  summaries. The arm64 RustFS write hang was fixed by reserving x18 in the
+  Rust object (`research/fs-body.md` §21.1); the old ext4/tmpfs-only arm64
+  workload run `50743850455` is superseded by this 3-filesystem run.
+- x86_64/arm64 vfs-probe `50756322705` on `c07c694`: both jobs success,
+  including the full VFS/mmap/COW/clone/lifecycle matrix, the arm64 x18
+  instruction guard, and the new normal-writer ENOSPC integrity + bulk
+  reclaim test. Earlier arm64 matrix verification `50754978324` also passed.
 
 ## Files
 
@@ -65,9 +73,33 @@ filesystem mechanism was added.
   tmpfs 13.97). CPU user/s: pnpm 0.08/0.20 (ext4 0.07/0.18), npm 1.14/0.34
   (ext4 1.12/0.40), cargo 33.50/4.89 (ext4 33.68/4.74). Cargo peak 1.262 GB
   vs ext4 1.188, tmpfs 0.902.
-- `workloads-arm64.csv`, `workloads-steps-arm64.csv`: arm64 Neoverse-N2
-  2-rep ext4/tmpfs (12/12 success): npm 1.56/1.26 s, pnpm 0.48/0.11 s, cargo
-  20.20/18.52 s. RustFS arm64 blocked by write-syscall kernel hang (§20.4).
+- `micro-ops-arm64.csv`, `micro-sizes-arm64.csv`, `micro-conc-arm64.csv`,
+  `read-arm64.csv`, `memory-runs-arm64.csv`, `memory-ops-arm64.csv`,
+  `memory-breakdown-arm64.csv`, `disk-arm64.csv`, `lifecycle-arm64.csv`:
+  arm64 Neoverse-N2 body `50755319812` (commit `eff4c89`, 2 reps, seed 1,
+  ext4/tmpfs/RustFS). 4 KiB ns/op: RustFS create 5,858 / rename 2,858 /
+  unlink 2,067 / readdir 10,899 / read 1,435 / write 1,448 / stat 1,023;
+  ext4 10,962 / 10,323 / 7,045 / 33,814 / 1,565 / 1,646 / 1,054; tmpfs
+  4,929 / 3,079 / 3,104 / 47,729 / 1,226 / 1,068 / 1,044. Large cold read
+  34.5/1.8/69.4 ms and large warm 1.07/1.74/0.64 ms (ext4/tmpfs/RustFS).
+  Memory (2 reps): RustFS 128/256/512M/1G/4G all 2/2, 3.01/2.48/0.96/0.68/
+  0.52 s, 4G peak 268.5 MB (ext4 0.90 s / 298.8 MB; tmpfs 0.33 s / 253.3 MB,
+  128M OOM 2/2); CPU user/sys RustFS 0.12 s / 1.35–1.79 s (ext4 0.12 /
+  2.37–3.40, tmpfs 0.11 / 0.95–0.98). Disk: RustFS small64 alloc 1.001x /
+  write 1.046x, small4k/large64m alloc 1.000x / write 1.003x/1.002x; ext4
+  small64 alloc 64.4x / write 76.5x; tmpfs backing-free. Lifecycle total
+  129.5 ms RustFS (image 2.0/mount 4.0/populate 43.5/export 6.0/destroy 71.5)
+  vs ext4 170.0, tmpfs 65.0. `cycles_per_op` is 0 on arm64 because the bench
+  uses x86 TSC only; CPU time is recorded in the memory/workload tables.
+- `workloads-arm64.csv`, `workloads-steps-arm64.csv`: arm64 body
+  `50755319812` 2 reps, 18/18 success. RustFS npm 1.29 s (ext4 1.60, tmpfs
+  1.27), pnpm 0.16 s (0.50/0.11), cargo 25.17 s (20.38/18.97); user/sys npm
+  1.33/0.52 s (1.29/0.56, 1.32/0.48), pnpm 0.07/0.23 s (0.05/0.22, 0.06/0.15),
+  cargo 37.02/14.81 s (36.89/7.51, 37.08/7.42). Cargo peak 1.707 GB RustFS
+  vs 1.480 ext4 / 1.227 tmpfs; clean 13.22 vs 10.50/10.41 s, incremental
+  4.02 vs 1.50/1.65 s, test 7.70 vs 6.72/6.68 s. arm64 RustFS is faster for
+  metadata ops/pnpm, comparable for npm, and higher sys time/peak for cargo;
+  no new mechanism was added to chase this residual.
 - `mmap.csv`: final 2 reps. rustfs cold 164.6 ns/page (old 1,498.7, ext4
   101.9, tmpfs 165.0), warm 156.4 (117.6 / 76.7 / 133.1), write_msync 8,132
   (6,371 / 26,494 / 11.8), write_touch 894 (779 / 303 / 639).
@@ -115,14 +147,27 @@ python3 experiments/bench/fs_body_summary.py <artifact-root> results/fs-body
 
 Notes:
 
-- Runners differ across suites/runs (final Xeon 6975P-C; counters EPYC 9V74;
-  arm64 workloads Neoverse-N2). Compare within-run ratios; no cross-runner
+- Runners differ across suites/runs (final x86 Xeon 6975P-C; counters EPYC
+  9V74; arm64 body Neoverse-N2). Compare within-run ratios; no cross-runner
   absolute comparisons. x86 has no HW PMU; arm64 PMU covers only
   L1D/cycles/instructions in earlier rounds. Loop block is not a physical
-  device.
+  device. x86 Rust/C build flags are unchanged by the arm64 x18 fix, so the
+  x86 final run remains valid.
 - Core global lock is not the parallel-write bottleneck on independent files;
   single backing inode serialization (host ext4 inode lock) is. Multi-shard
   backing (old multi4) was not re-added.
-- arm64 RustFS write syscall hangs the arm64 runner (pre-existing blocker;
-  insmod/mount/mkdir/lookup/create-only/truncate/open+O_TRUNC work). arm64 real
-  workloads therefore cover ext4/tmpfs; x86_64 covers all four filesystems.
+- arm64 RustFS write(2) is no longer blocked: the cause was Rust's default
+  aarch64-unknown-none use of x18 conflicting with kernel C's shadow call
+  stack pointer (CONFIG_SHADOW_CALL_STACK); `-Z fixed-x18` in the vfs-probe
+  Makefile fixes it (details and ABI/stack/atomic comparison in
+  `research/fs-body.md` §21).
+- Disk upper limit is the host filesystem's free space/quota (or VM disk),
+  not a RustFS-internal quota: the single backing file extends with cumulative
+  writes and `truncate -s` in the harness is not a hard cap. On host ENOSPC,
+  committed files remain intact, failed writes/append return ENOSPC or a
+  partial byte count and never report a zero-length success, and workspace
+  destroy/recreate (unmount + remove backing/private files) reclaims all
+  backing space; this is covered by vfs-probe `50756322705` on both
+  architectures. Long-lived agents may reset only workspaces whose
+  irreplaceable data is saved externally and can be regenerated from preserved
+  sources/lockfiles/caches, with post-reset verification; details in §21.4.

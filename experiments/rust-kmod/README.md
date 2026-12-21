@@ -41,13 +41,22 @@ are what the probe checks.
 
 References: Rust for Linux, ZeroFS.
 
-## Known arm64 runner issue
+## arm64 write-hang fix (x18 / shadow call stack)
 
-`extent-bench` and `vfs-probe` arm64 jobs are parked. Round-8 diagnostics on
-the arm64 Azure runner narrowed vfs-probe to the regular-file write path:
-`insmod`, `mount`, `mkdir`/`rmdir`, lookup, create-only (`touch`),
-`truncate`, and open+`O_TRUNC` succeed, while a write(2) syscall wedges the
-runner. The kernel log cannot be captured once the CPU is stuck. Disabling
-`-Z plt=yes` on arm64 and making the deferred-release kthread lazy did not
-resolve it; x86_64 passes the full path and the Rust code compiles for
-`aarch64-unknown-none`. The freestanding probe loads and unloads on arm64.
+The freestanding vfs-probe now passes on arm64 as well as x86_64. Round-8
+arm64 write(2) wedged the runner after `insmod`/`mount`/create/truncate worked.
+kprobe/ftrace and disassembly showed the cause: kernel C keeps the shadow call
+stack pointer in x18 (`CONFIG_SHADOW_CALL_STACK`; `str x30,[x18],#8` /
+`ldr x30,[x18,#-8]!`), while Rust's default `aarch64-unknown-none` target uses
+x18 as a general scratch register. The first Rust→C return after Rust touched
+x18 corrupted the SCS and faulted in the C prologue/epilogue, leaving the CPU
+in a nested exception loop with interrupts masked.
+
+`experiments/rust-freestanding/vfs_probe/Makefile` now reserves x18 on arm64
+with `-Z fixed-x18` (plus `-C unsafe-allow-abi-mismatch=fixed-x18` for the
+prebuilt core sysroot; the module's non-panic path only calls kernel `mem*`
+and C entry points, and the core panic stub is an abort path). The compiled
+arm64 Rust object has zero x18/w18 references; x86_64 flags are unchanged.
+`-Z plt=yes` remains disabled on arm64 and the deferred-release kthread remains
+lazy on both architectures. Details and the ABI/stack/atomic comparison are in
+`research/fs-body.md` §21.

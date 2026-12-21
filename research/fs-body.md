@@ -2445,8 +2445,10 @@ rename/churn を 1〜2 桁改善し断片化を抑えた O(1) のスロット再
 CI job の単回寿命や workspace を job/phase ごとに破棄する運用では backing も
 一緒に消えるため個別回収は不要と判断した。長時間 Agent では既存の workspace
 destroy/recreate（一括回収）でリセットする方針とし、個別回収機構や GC は
-追加しない。8 GiB backing では 4 KiB churn 約 400 cycle、npm ci 約 96 cycle が
-目安になる（backing 容量と累積書込量で決まる）。
+追加しない。ハーネスの `truncate -s 8G` は容量上限ではなく、実際の上限は
+ホスト FS の空き容量/クォータ/VM ディスクである（§21.4）。累積書込がその
+上限に達するまでの cycle 数は backing 容量と累積書込量で決まり、4 KiB churn
+約 20.48 MB/cycle、npm ci 約 83.3 MB/cycle を目安にする。
 
 ### 20.3 最新版の総合評価（最終 run `50731095168`、Xeon 6975P-C、4 vCPU）
 
@@ -2522,6 +2524,11 @@ arm64（Neoverse-N2）の ext4/tmpfs 実 workload を取得した（2 rep、全 
 cargo 20.20 / 18.52 s。arm64 の RustFS 実 workload は上記 write hang のため
 未達（blocker 記録）。
 
+追記: この arm64 write hang は §21 で Rust の x18 使用とカーネル C の
+shadow call stack (SCS) の ABI 不一致と特定し、`-Z fixed-x18` で解消した。
+arm64 の RustFS を含む実 workload と通常操作・メモリ・ディスク評価は
+§21.3、ディスク上限・ENOSPC 検証は §21.4 を参照。
+
 ### 20.5 判断・残る制約
 
 - **並列 write**: Core global lock は independent overwrite でほぼ競合せず
@@ -2533,13 +2540,210 @@ cargo 20.20 / 18.52 s。arm64 の RustFS 実 workload は上記 write hang の�
   統合し、空 mapping の unmap を省略し、deferred-release kthread を遅延化。
   新規 FS 機構・cache・GC・shard は追加していない。
 - **領域管理**: bump + mount 破棄の一括回収を維持。長時間 Agent の累積
-  書込（churn 20.5 MB/cycle、npm 83.3 MB/cycle）は backing サイズで頭打ちに
-  なるため、個別回収ではなく workspace destroy/recreate でリセットする。
-- **制約**: arm64 RustFS の write hang は既存 blocker で未解決（insmod〜
-  create/truncate までは動作確認）。物理 block device 未評価（loop のみ）、
-  x86 HW PMU なし、arm64 PMU は前ラウンドの L1D/cycles/instructions のみ。
-  最終 run は `b5a405a`、遅延 kthread は `82c6f23` 以降の x86 vfs-probe で
-  検証済みだが、その変更後の lifecycle 再計測は未実施（差は module init の
-  kthread 1 本）。要求ID対応: R1 は 20.1/20.2、R2 は 20.1/20.3、R3 は
-  atomic_open と 20.1、R4 は 20.1–20.3、R5 は 20.3/20.4、M4〜M7 は
-  x86 vfs-probe 50734378581・最終同一 runner・workload 実測で確認。
+  書込（churn 20.5 MB/cycle、npm 83.3 MB/cycle）はホスト FS の容量/クォータ
+  まで伸びるため（固定の内部上限なし、§21.4）、個別回収ではなく workspace
+  destroy/recreate でリセットする。
+- **制約**: arm64 RustFS の write hang は §21 で解消。物理 block device
+  未評価（loop のみ）、x86 HW PMU なし、arm64 PMU は前ラウンドの
+  L1D/cycles/instructions のみ、arm64 の micro cycles は bench の x86 TSC
+  依存で 0（CPU 時間は workloads/memory の user/sys を参照）。最終 x86 run は
+  `b5a405a`、遅延 kthread は `82c6f23` 以降の x86 vfs-probe で検証済みだが、
+  その変更後の lifecycle 再計測は未実施（差は module init の kthread 1 本）。
+  要求ID対応: R1 は 20.1/20.2、R2 は 20.1/20.3、R3 は atomic_open と 20.1、
+  R4 は 20.1–20.3、R5 は 20.3/20.4、M4〜M7 は x86 vfs-probe 50734378581・
+  最終同一 runner・workload 実測で確認。arm64 の追補は §21。
+
+## 21. arm64 write hang 修正（x18/SCS ABI）と x86_64/arm64 評価、ENOSPC・上限検証（2026-12-21）
+
+### 21.1 原因特定・修正: Rust の x18 使用とカーネル shadow call stack の不一致
+
+arm64 で regular file への write(2) が返らず runner の CPU が応答しなくなる
+問題を、対象関数を絞った kprobe/ftrace と逆アセンブリで特定した。x86_64 の
+write 経路は正常で、arm64 だけの ABI 問題だった。
+
+- 症状: `rustfs_write_iter` 入口 → `kfs_lock` → `write_prepare` 内の
+  `kfs_stat_extent` 入口までは trace に出るが、その後の `write_commit` /
+  backing write / `kfs_unlock` には到達しない。プロセスは `R (running)`、
+  `wchan=0`、別 CPU からの sysrq-l NMI/IPI にも応答せず、ファイルサイズは 0 の
+  まま。insmod/mount/mkdir/lookup/create-only/touch/truncate/open+O_TRUNC は
+  成功するため、write 経路固有だった。
+- 逆アセンブリ: arm64 カーネル C は `CONFIG_SHADOW_CALL_STACK` 用に
+  `paciasp; str x30, [x18], #8; ... ldr x30, [x18, #-8]!; autiasp` を全 C
+  関数の prologue/epilogue に置き、**x18 を SCS ポインタとして常時保持**する
+  （`rustfs_write_iter`、`rustfs_write_iter_direct`、`kfs_lock` など）。
+  一方 `aarch64-unknown-none` 向け Rust オブジェクトは x18 を予約せず、
+  caller-saved の汎用レジスタとして使っていた。たとえば
+  `rustfs_write_prepare` は `mov w18, w25` で `max` を保持し、`lookup_ctx` /
+  `Segments::next` も x18 をスクラッチに使う。ベース arm64 Rust オブジェクト
+  には x18/w18 が 224 箇所あった（`rustfs_write_prepare` の frame は
+  `sub sp, sp, #0xf0`、C 側 `rustfs_write_iter_direct` は 16 B 整列の
+  frame）。Rust → C の呼び出しや C への復帰時に x18 が壊れ、次の C
+  prologue/epilogue の SCS アクセスが fault、EL1 exception が再帰して
+  割り込みを隠したまま CPU が固まる。マーカー挿入試験で結果が
+  非単調だったのは、C 呼び出しの追加が Rust のレジスタ割り当てを変え、
+  たまたま x18 を使わないコード列になったためと説明できる。
+- 修正: `experiments/rust-freestanding/vfs_probe/Makefile` の arm64 だけに
+  `RUST_X18 := -Z fixed-x18 -C unsafe-allow-abi-mismatch=fixed-x18` を追加
+  （x86 は空）。`-Z fixed-x18` は既存の x86 `-Z plt=yes` と同じく
+  `RUSTC_BOOTSTRAP=1` の範囲で使い、x18 を完全に予約する。
+  `unsafe-allow-abi-mismatch` は sysroot の prebuilt core が fixed-x18 なしで
+  ビルドされているため必要な例外で、モジュールの非 panic 経路が呼ぶ外部は
+  カーネル `mem*` と C エントリだけ、core の panic stub は `BUG()` で停止する。
+  修正後の arm64 Rust オブジェクトは x18/w18 参照 **0**。
+- 検証: 制御 run で `file_size=6`・プロセス正常終了を確認。arm64/ x86_64
+  vfs-probe マトリクス `50754978324` が両方 success、ENOSPC テスト追加後の
+  `50756322705`（`c07c694`）も両方 success。vfs-probe workflow は arm64 の
+  Rust オブジェクトに x18/w18 が現れたら落ちる静的ガードを持つ。新しい
+  キャッシュ・GC・shard・データ経路の機構は追加していない。
+
+### 21.2 x86_64 / arm64 の逆アセンブリ・ABI・スタック・atomic・整列の比較
+
+| 項目 | x86_64 | arm64 | 確認結果 |
+|---|---|---|---|
+| C ABI / FFI 引数 | SysV ABI。`ctx,h,pos,len,doffs,lens` を 6 レジスタ、`is_new,max,count` を stack 渡し。Rust `write_prepare` は `sub $0xa8`（6 push 後、ローカル 168 B）で `0xe0/0xe8/0xf0(%rsp)` から 3 引数を読む | AAPCS64。`ctx,h,pos,len,doffs,lens,is_new,max` を x0–x7、9 番目 `count` を `[sp]` 渡し。Rust は `sub sp,#0xf0` 後 `[sp,#0xf0]` から読む。C 側も `str x0,[sp]` で渡す | 引数順・型（u32/u64/ポインタ）は一致。C プロトタイプと Rust 定義に不一致なし。arm64 の 9 番目 stack 引数も正しく一致 |
+| レジスタ制約 / 特別 ABI | SCS なし。`-Z plt=yes`、SSE/AVX 無効化 | カーネル C は x18 を SCS ポインタに使用（`str x30,[x18],#8` / `ldr x30,[x18,#-8]!`）。Rust の既定 x18 使用が唯一の不一致だった → `-Z fixed-x18` で予約 | 修正後は C/Rust とも x18 を触らない。`-Z plt=yes` は arm64 で無効のまま |
+| スタック使用量 | Rust `write_prepare` ローカル 168 B + callee-save 48 B。C `rustfs_write_iter` 128 B（disasm `sub sp,#0x80`） | Rust `write_prepare` frame 240 B（`sub sp,#0xf0`）、`lookup_ctx`/`next` 各 32 B。C `write_iter` 128 B。C `write_iter_direct` は 1,232 B（3 配列 64 要素）で kernel の frame 警告対象だが 16 KiB stack に対して余裕 | 両者ともスタックオーバーフローなし。arm64 の 9 引数は Rust が callee-save を stack に保存してから読む |
+| atomic / barrier | Rust hot path に lock/xadd/cmpxchg/rdtsc なし。C の per-ctx mutex / atomic64 が排他 | Rust hot path に ldadd/ldxr/stxr/cas/dmb なし。C の kernel mutex / atomic64 / 16 B 整列ロックが排他 | atomic 実装差による write hang ではない。`cycles_per_op=0` は bench が x86 TSC のみのため（arm64 は CPU 時間を workloads/memory で計測） |
+| alignment / FP・SIMD | 8 B 整列の u64 配列・ポインタ渡し、`-msse,-avx` 相当の Rust feature 無効化 | SP 16 B 整列（frame 0xf0 / C 0x540 とも 16 の倍数）、8 B 整列の u64 配列。FP/SIMD/HFA 引数なし、`-C target-feature=-neon` | 境界の整列・浮動小数点 ABI 問題なし。Rust の配列・ポインタは C と同一レイアウトで書き込む |
+| fault 時の挙動 | 正常に ENOSPC / 部分 write を返す | 修正前は x18 破壊による C prologue の SCS fault が例外再帰し、割り込み不能で CPU hang | x18 予約後、arm64 も通常の write / ENOSPC 返却へ復帰 |
+
+### 21.3 arm64 総合評価（run `50755319812`、Neoverse-N2、4 vCPU、2 reps、3 FS）
+
+artifact `fs-body-arm64`（checkout `eff4c89`、製品修正は `2674698` と同じ
+Makefile）。micro/read/memory（5 limits、2 reps）/disk/workloads/lifecycle が
+すべて完了し、artifact の `errors.log` は空。x86_64 の既存 final
+`50731095168`（Xeon 6975P-C）は x86 の Makefile を変更していないためそのまま
+比較に使う。runner が異なるため絶対値の arch 間比較はせず、各 runner 内の
+ext4/tmpfs 比を見る。
+
+**通常操作（4 KiB、ns/op、2 reps 中央値）**
+
+| op | ext4 | tmpfs | RustFS | RustFS / ext4 | RustFS / tmpfs |
+|---|---:|---:|---:|---:|---:|
+| create | 10,962 | 4,929 | 5,858 | 0.53× | 1.19× |
+| rename | 10,323 | 3,079 | 2,858 | 0.28× | 0.93× |
+| unlink | 7,045 | 3,104 | 2,067 | 0.29× | 0.67× |
+| readdir | 33,814 | 47,729 | 10,899 | 0.32× | 0.23× |
+| read | 1,565 | 1,226 | 1,435 | 0.92× | 1.17× |
+| write | 1,646 | 1,068 | 1,448 | 0.88× | 1.36× |
+| stat | 1,054 | 1,044 | 1,023 | 0.97× | 0.98× |
+
+arm64 の RustFS は x86 と同じく metadata 系（create/rename/unlink/readdir）が
+ext4 より大幅に速く、通常 read/write は ext4 並みで tmpfs より少し遅い。
+64 B〜16 MiB のサイズ別・T1–T16 並列の全値は `micro-sizes-arm64.csv` /
+`micro-conc-arm64.csv`。read の large cold は ext4 34.5 ms / tmpfs 1.81 ms /
+RustFS 69.4 ms、large warm は 1.07 / 1.74 / 0.64 ms、small warm preopen は
+1.26 / 1.27 / 0.94 µs（`read-arm64.csv`）。
+
+**メモリ予算（cgroup、2 reps、200 MB working set）**
+
+| limit | ext4 | tmpfs | RustFS |
+|---|---:|---:|---:|
+| 128M | 11.12 s (2/2), peak 131.1 MB | OOM 0/2 | 3.01 s (2/2), peak 131.1 MB |
+| 256M | 13.68 s, peak 262.1 MB | 0.33 s, peak 253.7 MB | 2.48 s, peak 262.1 MB |
+| 512M | 6.20 s, peak 503.5 MB | 0.33 s, peak 252.6 MB | 0.96 s, peak 268.2 MB |
+| 1G | 1.61 s, peak 439.8 MB | 0.33 s, peak 253.3 MB | 0.68 s, peak 269.0 MB |
+| 4G | 0.90 s, peak 298.8 MB | 0.33 s, peak 253.3 MB | 0.52 s, peak 268.5 MB |
+
+RustFS は 128/256M でも完走し、512M 以上では 0.52–0.96 s と tmpfs に次ぐ。
+4G peak は ext4 より 10% 低く tmpfs より 6% 高い（ファイル 200.0 + kernel
+64.3 + slab 63.9 MB、`memory-breakdown-arm64.csv`）。同じ 200 MB 処理の
+CPU user/sys は RustFS 0.12/1.35–1.79 s、ext4 0.11–0.15/2.37–3.40 s、tmpfs
+0.11–0.12/0.95–0.98 s で、RustFS は ext4 より sys が少ない。
+
+**ディスク消費・書き込み増幅（2 reps）**
+
+RustFS は small64（50k×64 B）で allocation 1.001× / write 1.046×
+（3.35 MB 物理 write）、small4k（20k×4 KiB）で 1.000× / 1.003×、large64m
+（64 MiB）で 1.000× / 1.002×。ext4 は small64 で allocation 64.4× /
+write 76.5×（244.9 MB / logical 3.2 MB）、tmpfs は 64× の RAM 使用で
+バッキング書込みなし。RustFS の disk 上限・ENOSPC の実測は §21.4。
+
+**実 CI workload（2 reps、18/18 成功、median）**
+
+| workload | fs | elapsed s | user s | sys s | peak MB |
+|---|---|---:|---:|---:|---:|
+| npm ci | ext4 | 1.60 | 1.29 | 0.56 | 290.3 |
+| | tmpfs | 1.27 | 1.32 | 0.48 | 283.5 |
+| | RustFS | 1.29 | 1.33 | 0.52 | 278.3 |
+| pnpm install | ext4 | 0.50 | 0.05 | 0.22 | 195.3 |
+| | tmpfs | 0.11 | 0.06 | 0.15 | 189.2 |
+| | RustFS | 0.16 | 0.07 | 0.23 | 178.4 |
+| cargo clone/build/test | ext4 | 20.38 | 36.89 | 7.51 | 1,479.8 |
+| | tmpfs | 18.97 | 37.08 | 7.42 | 1,226.9 |
+| | RustFS | 25.17 | 37.02 | 14.81 | 1,706.6 |
+
+RustFS は pnpm が ext4 の 0.32×、npm が 0.81×で、cargo は ext4 より
+1.23×遅く sys が 2×、peak が +15% だった（clean build 13.22 vs 10.50/10.41 s、
+incremental 4.02 vs 1.50/1.65 s、test 7.70 vs 6.72/6.68 s、
+`workloads-steps-arm64.csv`）。x86 final では RustFS cargo 14.29 s が
+ext4 14.94 / tmpfs 13.97 s と同等だったので、arm64 の cargo 残差は
+今回解消しておらず、新しい機構を足さず制約として記録する。lifecycle
+（2 reps、ms、median）は RustFS total 129.5（image 2.0 / mount 4.0 /
+populate 43.5 / export 6.0 / destroy 71.5）vs ext4 170.0、tmpfs 65.0
+（`lifecycle-arm64.csv`。sync/umount の影響を含むため suite 内比較のみ）。
+
+x86_64 final（`50731095168`）の 4 KiB RustFS は create 3.73 µs / rename
+1.90 / unlink 1.64 / readdir 11.6 / read 0.88 / write 1.10、workloads pnpm
+0.14 s / npm 0.91 / cargo 14.29、memory 4G peak 268.3 MB、disk small64
+alloc 1.001×。arm64 でも同じ「metadata は ext4 より速く、大 workload は
+tmpfs/ext4 と同等〜やや遅い」傾向だが、arch を跨いだ絶対値は runner 差を
+含むため比較しない。
+
+### 21.4 ディスク使用量の上限・ENOSPC の正当性・長時間 Agent の再生成条件
+
+**上限の実体**: RustFS の単一 data backing file は dense bump allocation で
+書き込みに応じて EOF を伸ばすため、`truncate -s 8G` で作ったファイルサイズは
+ハード上限ではない。内部に容量クォータ/残量管理はなく、物理的な上限は
+backing file を置くホスト FS の空き容量・プロジェクトクォータ・VM ディスク
+である。metadata（名前・inode・extent map）はカーネル RAM にあり、unlink は
+data を解放しないので、同一 mount のディスク使用量は累積書込量に比例して
+ホスト上限まで増える（§20.2 の churn +20.48 MB/cycle、npm +83.3 MB/cycle）。
+上限到達前に、backing file サイズ/累積書込量を監視して workspace を
+destroy/recreate するか、ホスト側 quota で上限を設定する。
+
+**ENOSPC 検証（vfs-probe `50756322705`、x86_64 と arm64 の両方で成功）**:
+`run.sh` に通常 writer mount の ENOSPC 試験を追加した。ホスト tmpfs を 4 MiB
+に制限して single backing の物理上限を作り、64 KiB ずつ fill 書き込みを行う。
+検証した性質は次のとおり。
+
+1. fill は途中で部分書き込み（正のバイト数）を返すことがあるが、最終的に
+   `ENOSPC` を返し、エラーなしの 0 バイト書き込みは返さない。
+2. 受理した総バイト数と `fill` のサイズ、内容が完全に一致する。ENOSPC 前に
+   commit 済みの別ファイル `keep`（512 KiB）の SHA-256 は不変のまま。
+3. full 状態で `keep` への append は `ENOSPC` で失敗し、`keep` の内容・
+   サイズは変わらない。データの部分上書きや extent の誤 commit は起きない。
+4. backing file のサイズはホスト tmpfs の上限（`f_blocks * f_frsize`）を
+   超えない。partial write の再試行で data offset 側に未使用の隙間ができる
+   ことはあるが、ファイル内容の連続性は extent map が保ち、物理使用量は
+   ホスト上限で抑えられる。
+5. unmount して backing file を削除するとホスト tmpfs の使用量が回収され、
+   同じモジュールのまま新しい backing を mount して 1 MiB の書き込みが成功し、
+   旧ファイルは見えない（workspace destroy/recreate = 一括回収）。個別
+   unlink/GC は追加していない。
+
+**長時間 Agent がデータを失わずに再生成する条件**: RustFS の通常 mount は
+metadata が揮発で、データも backing file のみに存在する。ENOSPC 後は unlink
+しても容量が戻らないため、長時間 Agent の workspace をリセットする場合は
+「消して再生成」が成立するデータだけを置く。具体的には、(a) 一意な成果物・
+ユーザデータ・未 push の変更は reset 前に RustFS 外の永続ストレージ/git/
+artifact に保存済みである、(b) ソース・lockfile・入力と外部キャッシュ
+（npm/pnpm/cargo store 等）が保持され、reset 後に同じ手順で再生成できる、
+(c) ENOSPC で部分書き込みになったファイルは成功扱いせず、reset 後に削除して
+再生成する、(d) open fd / 未 msync の mmap / 未取り出しの出力がないことを
+確認してから unmount する、(e) 再生成後にサイズ・checksum・ビルド/テストで
+検証する、の 5 条件を満たす。CI の短命 job は入力を外部から取得し workspace
+全体を捨てるためこの条件を満たす。長時間 Agent でも、永続データを外に
+退避し、再生成可能な作業ツリーだけを workspace destroy/recreate でリセット
+すれば、累積書込でホスト上限に近づいた状態から容量を全量回収できる。
+逆に RustFS だけを唯一の永続保存先にする運用は、destroy で全データを失う
+ため禁止する（クラッシュ復旧・世代管理も要求しない既存方針のまま）。
+
+- **削除・不採用**: arm64 診断用の一時 workflow (`arm64-diag.yml`)、
+  `diag_*.py`/`diag_*.sh` は原因特定後に削除。x18 修正以外の新機構、GC、
+  shard、容量管理モジュールは追加していない。ENOSPC は「ホスト上限で
+  partial/ENOSPC を正しく返し、壊さず、destroy で全量回収」を検証した。
+- **残制約**: arm64 の cargo RustFS は sys/peak が高く ext4/tmpfs より遅い
+  （原因の深掘りは未実施）。arm64 micro の cycles は 0（bench の x86 TSC
+  依存）。物理 block device は未評価、x86 HW PMU なし。arm64 vfs-probe は
+  `50756322705` で ENOSPC 含め成功し、x86_64 も同 run で成功。

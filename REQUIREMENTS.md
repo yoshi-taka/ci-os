@@ -470,3 +470,29 @@ workloads `50743850455`。
 - **制約**: arm64 RustFS write hang は未解決（既存 blocker）; 物理 block device 未評価
   （loop のみ）; x86 HW PMU なし。final は `b5a405a`、遅延 kthread 変更
   `82c6f23` は x86 vfs-probe 成功だが lifecycle 再計測は未実施（init kthread 1 本の差）。
+  （arm64 blocker は次の追加ラウンド 9 で解消）
+
+### 追加ラウンド 9: arm64 write hang の x18/SCS ABI 修正・arm64 総合評価・ENOSPC/上限検証（製品修正 `2674698`、評価 `eff4c89`）
+
+arm64 の write(2) hang を kprobe/ftrace と逆アセンブリで特定した。カーネル C は
+`CONFIG_SHADOW_CALL_STACK` の SCS ポインタを x18 に常時保持するが、
+`aarch64-unknown-none` Rust は x18 を汎用スクラッチに使っていた。Rust→C 呼び出し
+/復帰で x18 が壊れて C の prologue/epilogue が fault し、EL1 例外再帰で CPU が
+割り込み不能のまま固まる。vfs-probe Makefile の arm64 に `-Z fixed-x18`
+（sysroot core との lint を `-C unsafe-allow-abi-mismatch=fixed-x18` で許可）を
+追加し、x18 参照を 224→0 にした。x86_64 の Makefile は不変で、新しい cache/GC/
+shard/データ経路機構は追加していない。詳細は `research/fs-body.md` §21。
+
+| 領域 | 実測・変更 | 状態 |
+|---|---|---|
+| arm64 write hang（R6/R7/M7） | kprobe で write_prepare の `kfs_stat_extent` 後に停止、プロセス R・NMI/IPI 無応答を確認。arm64 C disasm は `paciasp; str x30,[x18],#8` / `ldr x30,[x18,#-8]!; autiasp`、Rust disasm は `write_prepare` の `mov w18,w25` 等で x18 を使用。`-Z fixed-x18` で Rust オブジェクトの x18/w18 が 0 になり、arm64 write が成功。x86_64/arm64 vfs-probe `50754978324`・ENOSPC 追加後 `50756322705` が両方 success、arm64 x18 静的ガードを CI に追加 | **原因特定・解消** |
+| ABI/逆アセンブリ/スタック/atomic 比較（R4/R7） | x86 SysV（6 reg + 3 stack）と arm AAPCS64（8 reg + `count` を `[sp]`）で FFI 引数一致、arm の 9 番目 stack 引数も一致。x86 Rust `write_prepare` local 168 B + save 48 B、arm 240 B（C direct 1,232 B）で 16 KiB stack に余裕。Rust hot path に atomic/TSC/NEON なし、ポインタ/8 B 配列の整列と 16 B SP 整列に問題なし。唯一の不一致は x18/SCS だった | **比較・文書化完了** |
+| arm64 通常操作・read・メモリ・ディスク（R1/R2/R3/R4/M4–M7） | run `50755319812`（Neoverse-N2、4 vCPU、2 reps、ext4/tmpfs/RustFS、artifact errors 空）: 4 KiB RustFS create 5.86 µs（ext4 10.96、tmpfs 4.93）、rename 2.86（10.32/3.08）、unlink 2.07（7.05/3.10）、readdir 10.9（33.8/47.7）、read 1.44（1.56/1.23）、write 1.45（1.65/1.07）、stat 1.02（1.05/1.04）。large cold read 34.5/1.8/69.4 ms、warm 1.07/1.74/0.64 ms。memory 5 limits 2/2（tmpfs 128M OOM 2/2）: RustFS 128/256/512M/1G/4G 3.01/2.48/0.96/0.68/0.52 s、4G peak 268.5 MB（ext4 0.90 s/298.8 MB、tmpfs 0.33 s/253.3 MB）、CPU user/sys 0.12/1.35–1.79 s（ext4 0.11–0.15/2.37–3.40、tmpfs 0.11–0.12/0.95–0.98）。disk RustFS small64 alloc 1.001×/write 1.046×、small4k/large64m alloc 1.000×/write 1.003×/1.002×（ext4 small64 64.4×/76.5×）。lifecycle total 129.5 ms（ext4 170.0、tmpfs 65.0）。arm64 micro cycles は x86 TSC 依存で 0 | **達成（runner 内比較）** |
+| arm64 実 CI workload（R6/M4/M5） | `50755319812` 2 reps、18/18 成功: RustFS npm 1.29 s（ext4 1.60、tmpfs 1.27）、pnpm 0.16（0.50/0.11）、cargo 25.17（20.38/18.97）；user/sys は npm 1.33/0.52（1.29/0.56、1.32/0.48）、pnpm 0.07/0.23（0.05/0.22、0.06/0.15）、cargo 37.02/14.81（36.89/7.51、37.08/7.42）。cargo peak 1.707 GB（ext4 1.480、tmpfs 1.227）。RustFS は pnpm 0.32×/npm 0.81× ext4、cargo は 1.23×遅く sys 2×/peak +15%（x86 final の cargo は ext4 と同等だったため arm64 残差として記録） | **完走・残差記録** |
+| ディスク上限・ENOSPC・長期 Agent 再生成（R2/R5/M7） | 上限は内部 quota ではなくホスト FS 空き容量/クォータ/VM ディスク（harness の `truncate -s` は cap ではない）と明記。vfs-probe `50756322705` で x86/arm64 両方、4 MiB tmpfs ホストで通常 writer を満杯にし、partial/ENOSPC の受理バイト数と fill 内容一致、commit 済み keep の SHA 不変、full 時 append が ENOSPC で失敗して不変、backing size ≤ ホスト上限、unmount + backing 削除で回収し新 mount の 1 MiB 書込み成功を確認。bump + 一括回収を維持し GC/unlink 回収なし。長期 Agent は「一意データを外部保存、ソース/lockfile/外部キャッシュから再生成可能、partial は破棄、open fd/mmap なし、再生成後検証」を満たす場合のみ destroy/recreate で reset（`research/fs-body.md` §21.4） | **検証・条件明文化** |
+
+- **削除・不採用**: 診断用 `arm64-diag.yml` / `diag_*.{py,sh}` は削除。x18 修正以外の
+  新規機構・cache・GC・shard なし。ENOSPC 用の内部容量管理は追加しない。
+- **制約**: arm64 cargo の RustFS sys/peak 残差は未解消、arm64 micro に cycles なし
+  （x86 bench の rdtsc 依存）、物理 block device 未評価、x86 HW PMU なし。x86_64 の
+  既存 final `50731095168` は Makefile 不変のため有効、arm64 は同一 runner 内比較のみ。
