@@ -63,6 +63,9 @@ cleanup_fs() {
 	CUR_FS=""
 }
 
+trap 'cleanup_fs' EXIT
+trap 'cleanup_fs; exit 124' TERM INT
+
 mount_fs() { # fs label [ext4_min_inodes]
 	local fs=$1 label=$2 inodes=${3:-}
 	cleanup_fs
@@ -501,14 +504,24 @@ PY
 		mkdir -p "$rd"
 		log "memory $fs limit=$lim r$rep"
 		export WORK MNT KO BENCH MEMRUN FS_LIST
-		bash "$MEMRUN" "$lim" "$label" "$rd" -- \
+		local cell_tmo=${MEM_CELL_TIMEOUT:-60}
+		export MEM_CELL_TIMEOUT="$cell_tmo"
+		timeout -k 5 $((cell_tmo + 15)) bash "$MEMRUN" "$lim" "$label" "$rd" -- \
 			bash "$SELF" --memory-cell "$fs" "$rep" "$label" "$rd" \
 			"$npt" "$t" "$sz" "$dirs" "$ops" \
 			> "$rd/bench.csv" 2> "$rd/bench.err"
 		local rc=$?
+		if [ "$rc" = 124 ] || [ "$rc" = 137 ]; then
+			echo "$(date -u +%FT%TZ) memory timeout rc=$rc $fs limit=$lim r$rep" >> "$OUT/memory/timeouts.log"
+		elif [ "$rc" != 0 ]; then
+			echo "memory cell rc=$rc $fs limit=$lim r$rep" >> "$OUT/errors.log"
+		fi
+		cleanup_fs
 		append_bench_file "$OUT/memory/bench.csv" "$rd/bench.csv" \
 			"series,fs,limit,rep,label," "memory,$fs,$lim,$rep,$label" || true
-		if [ -f "$rd/$label.time" ]; then
+		if [ ! -s "$rd/$label.time" ]; then
+			echo "$fs,$lim,$rep,$label,$rc,,,,,,,," >> "$OUT/memory/runs.csv"
+		elif [ -f "$rd/$label.time" ]; then
 			python3 - "$rd/$label.time" "$fs" "$lim" "$rep" "$label" "$rc" >> "$OUT/memory/runs.csv" <<'PY'
 import sys
 p, fs, lim, rep, label, rc = sys.argv[1:]

@@ -574,7 +574,7 @@ echo 0 > "$LP/rustfs_defer_release"
 rmmod rustfs_probe || fail "checkpoint rmmod"
 rm -f "$CIMG" "$CKBACK"
 
-stamp "== mmap_direct: write/truncate/COW clone consistency =="
+stamp "== direct mmap (default): write/truncate/COW clone consistency =="
 DCK=/tmp/rustfs-direct-ckpt.img
 DBACK=/tmp/rustfs-direct-backing.img
 DCL=/tmp/rustfs-direct-clone2
@@ -772,6 +772,108 @@ insmod "$HERE/rustfs_probe.ko" || fail "be insmod"
 truncate -s 64M /tmp/rustfs-be.img
 mount -t rustfs /tmp/rustfs-be.img "$MNT" || fail "be mount"
 be_check single
+python3 - "$MNT" <<'PY' || fail "mmap direct isolation/concurrency"
+import mmap, os, sys, threading
+root = sys.argv[1]
+def write_file(path, data):
+    with open(path, "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+def read_file(path):
+    with open(path, "rb") as f:
+        return f.read()
+a_path = os.path.join(root, "iso-a.bin")
+b_path = os.path.join(root, "iso-b.bin")
+c_path = os.path.join(root, "iso-c.bin")
+A = bytes((i * 13 + 1) & 255 for i in range(65536))
+B = bytes((i * 29 + 7) & 255 for i in range(65536))
+C = bytes((i * 53 + 11) & 255 for i in range(65536))
+for pth, data in ((a_path, A), (b_path, B), (c_path, C)):
+    write_file(pth, data)
+fa = open(a_path, "r+b")
+fb = open(b_path, "r+b")
+fc = open(c_path, "r+b")
+ma = mmap.mmap(fa.fileno(), 0, prot=mmap.PROT_READ | mmap.PROT_WRITE)
+mb = mmap.mmap(fb.fileno(), 0, prot=mmap.PROT_READ | mmap.PROT_WRITE)
+mc = mmap.mmap(fc.fileno(), 0, prot=mmap.PROT_READ | mmap.PROT_WRITE)
+# Adjacent dense files: writes through one mapping must not touch neighbors.
+B_mod = B
+ma[4096:8192] = b"A" * 4096
+os.pwrite(fa.fileno(), b"ENGINE-A", 12288)
+os.fsync(fa.fileno())
+assert ma[12288:12296] == b"ENGINE-A"
+assert bytes(mb[:]) == B_mod and bytes(mc[:]) == C, "mmap neighbor changed"
+mb[0:4096] = b"B" * 4096
+B_mod = b"B" * 4096 + B[4096:]
+assert bytes(mb[:]) == B_mod
+assert bytes(ma[4096:8192]) == b"A" * 4096 and bytes(mc[:]) == C
+# Truncate one file while its mapping is open; neighbors stay intact.
+os.ftruncate(fa.fileno(), 32768)
+assert os.fstat(fa.fileno()).st_size == 32768
+assert bytes(mb[:]) == B_mod and bytes(mc[:]) == C
+os.ftruncate(fa.fileno(), 65536)
+# Unlink b while mapped; create a new file at the same name. Old mapping
+# keeps its own shared pages until unmap; new file has independent data.
+old_fd = fb.fileno()
+os.unlink(b_path)
+mb[4096:8192] = b"U" * 4096
+os.pwrite(old_fd, b"UNL", 20480)
+os.fsync(old_fd)
+B_mod = b"B" * 4096 + b"U" * 4096 + B[8192:20480] + b"UNL" + B[20483:]
+assert bytes(mb[:]) == B_mod
+B2 = bytes((i * 67 + 19) & 255 for i in range(32768))
+write_file(b_path, B2)
+assert read_file(b_path) == B2
+assert bytes(mb[:]) == B_mod, "old unlinked mapping aliased new file"
+# Concurrent engine writes to c while mmap reads and neighbor a is checked.
+page_pat = [bytes([i]) * 4096 for i in range(16)]
+c_fd = fc.fileno()
+for i in range(16):
+    os.pwrite(c_fd, page_pat[i], i * 4096)
+os.fsync(c_fd)
+stop = threading.Event()
+errs = []
+lock = threading.Lock()
+def worker(idx):
+    try:
+        n = 0
+        while not stop.is_set() and n < 250:
+            pg = idx + (n % 4) * 4
+            os.pwrite(c_fd, page_pat[pg], pg * 4096)
+            if n % 25 == 0:
+                os.fsync(c_fd)
+            n += 1
+    except Exception as exc:
+        with lock:
+            errs.append(exc)
+threads = [threading.Thread(target=worker, args=(i,)) for i in range(4)]
+for t in threads:
+    t.start()
+try:
+    for _ in range(150):
+        got = bytes(mc[:])
+        if len(got) != 65536:
+            raise AssertionError(len(got))
+        for i in range(16):
+            if got[i * 4096:(i + 1) * 4096] != page_pat[i]:
+                raise AssertionError(f"page {i} corrupted")
+        if bytes(ma[:4096]) != A[:4096]:
+            raise AssertionError("neighbor a changed during c writes")
+finally:
+    stop.set()
+    for t in threads:
+        t.join()
+if errs:
+    raise AssertionError(errs)
+assert read_file(c_path) == b"".join(page_pat)
+mb.close(); fb.close()
+ma.close(); fa.close()
+mc.close(); fc.close()
+os.unlink(a_path)
+os.unlink(b_path)
+os.unlink(c_path)
+PY
 umount "$MNT" || fail "be umount"
 rmmod rustfs_probe || fail "be rmmod"
 rm -f /tmp/rustfs-be.img /tmp/rustfs-be.img.b*
