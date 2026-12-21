@@ -174,24 +174,32 @@ impl<S: ExtentStore> ExtentMap<S> {
             }
         }
 
-        // At most one new extent plus at most one split of an extent that
-        // strictly contains the range. Reserve both before mutating.
-        let split = (0..self.extents.len())
-            .filter_map(|i| self.extents.get(i, ctx))
-            .any(|e| e.foff < foff && e.end() > end);
+        // Only extents in [start, stop) can overlap [foff, end): ends and
+        // starts are both monotone because extents never overlap. Limit the
+        // split check and trimming loop to that window instead of scanning
+        // every earlier extent on each overwrite/relink write.
+        let start = self.upper_bound_ctx(|e| e.end() <= foff, ctx);
+        let stop = self.upper_bound_ctx(|e| e.foff < end, ctx);
+        let split = start < stop
+            && self
+                .extents
+                .get(start, ctx)
+                .is_some_and(|e| e.foff < foff && e.end() > end);
         self.extents
             .try_reserve(1 + usize::from(split), ctx)
             .map_err(|_| Error::NoMem)?;
 
-        let mut i = 0;
+        let mut i = start;
         while i < self.extents.len() {
             let e = match self.extents.get(i, ctx) {
                 Some(e) => e,
                 None => break,
             };
+            if e.foff >= end {
+                break;
+            }
             let eend = e.end();
             match (e.foff.cmp(&foff), eend.cmp(&end)) {
-                _ if eend <= foff || e.foff >= end => i += 1,
                 (Ordering::Less, Ordering::Greater) => {
                     self.extents.set(
                         i,
@@ -251,13 +259,7 @@ impl<S: ExtentStore> ExtentMap<S> {
     /// Drop everything at or past `size`, trimming the extent that straddles
     /// it. Does not allocate.
     pub fn truncate_ctx(&mut self, size: u64, ctx: &S::Ctx) {
-        let mut keep = 0;
-        while keep < self.extents.len() {
-            match self.extents.get(keep, ctx) {
-                Some(e) if e.foff < size => keep += 1,
-                _ => break,
-            }
-        }
+        let keep = self.upper_bound_ctx(|e| e.foff < size, ctx);
         self.extents.truncate(keep, ctx);
         if keep > 0 {
             if let Some(e) = self.extents.get(keep - 1, ctx) {
@@ -460,39 +462,44 @@ impl<S: ExtentStore> Iterator for Segments<'_, S> {
 mod tests {
     use super::*;
     use alloc::vec::Vec;
+    use core::cell::Cell;
 
     #[derive(Default)]
-    struct VecStore(Vec<Extent>);
+    struct VecStore {
+        extents: Vec<Extent>,
+        gets: Cell<usize>,
+    }
 
     impl ExtentStore for VecStore {
         type Ctx = ();
 
         fn len(&self) -> usize {
-            self.0.len()
+            self.extents.len()
         }
 
         fn get(&self, i: usize, _ctx: &()) -> Option<Extent> {
-            self.0.as_slice().get(i).copied()
+            self.gets.set(self.gets.get() + 1);
+            self.extents.as_slice().get(i).copied()
         }
 
         fn set(&mut self, i: usize, e: Extent, _ctx: &()) {
-            self.0[i] = e;
+            self.extents[i] = e;
         }
 
         fn try_reserve(&mut self, extra: usize, _ctx: &()) -> Result<(), Error> {
-            self.0.try_reserve(extra).map_err(|_| Error::NoMem)
+            self.extents.try_reserve(extra).map_err(|_| Error::NoMem)
         }
 
         fn insert(&mut self, i: usize, e: Extent, _ctx: &()) {
-            self.0.insert(i, e);
+            self.extents.insert(i, e);
         }
 
         fn remove(&mut self, i: usize, _ctx: &()) {
-            self.0.remove(i);
+            self.extents.remove(i);
         }
 
         fn truncate(&mut self, n: usize, _ctx: &()) {
-            self.0.truncate(n);
+            self.extents.truncate(n);
         }
     }
 
@@ -513,5 +520,25 @@ mod tests {
         assert_eq!(first.len, 4096);
         let all = map.segments_ctx(0, 100 * 4096, &());
         assert_eq!(all.idx, 0);
+    }
+
+    #[test]
+    fn overwrite_touches_only_overlapping_extents() {
+        let mut map = ExtentMap::from_store(VecStore::default());
+        for i in 0..1000u64 {
+            map.insert(i * 4096, 1_000_000 + i * 8192, 4096).unwrap();
+        }
+        map.extents.gets.set(0);
+        let off = 500 * 4096 + 100;
+        map.insert(off, 9_000_000, 8192).unwrap();
+        // Debug builds' internal invariant check adds one full pass (1000
+        // gets); old code additionally scanned every extent twice.
+        assert!(
+            map.extents.gets.get() < 1300,
+            "unexpected extent scan: {}",
+            map.extents.gets.get()
+        );
+        assert!(map.invariants_hold_ctx(&()));
+        assert_eq!(map.lookup(off), Some((9_000_000, 8192)));
     }
 }
