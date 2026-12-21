@@ -94,7 +94,18 @@ if want("c55"):
     )
 open(cpath, "w").write(c)
 
-if mode == "all":
+rust_mode = mode == "all" or mode.startswith("r_")
+
+
+def rwant(tag):
+    if mode == "all" or mode == "r_all":
+        return True
+    if mode == "r_loop":
+        return tag in ("r_reuse", "r_next", "r_dense", "r_end")
+    return mode == tag
+
+
+if rust_mode:
     rpath = "experiments/rust-freestanding/vfs_probe/vfs_probe_rust.rs"
     r = open(rpath).read()
     r = replace_once(
@@ -106,63 +117,57 @@ if mode == "all":
     start = r.index("pub extern \"C\" fn rustfs_write_prepare(")
     end = r.index("#[no_mangle]\npub extern \"C\" fn rustfs_write_commit(", start)
     seg = r[start:end]
-    seg = replace_once(
-        seg,
-        "    let _g = Guard::new(ctx);\n"
-        "    unsafe { kfs_stat_extent() };\n"
-        "    unsafe { kfs_diag(2); }\n",
-        "    unsafe { kfs_diag(1); }\n"
-        "    let _g = Guard::new(ctx);\n"
-        "    unsafe { kfs_stat_extent() };\n"
-        "    unsafe { kfs_diag(2); }\n",
-        "rust already",
-    ) if False else seg
-    seg = replace_once(
-        seg,
-        "    let _g = Guard::new(ctx);\n    unsafe { kfs_stat_extent() };\n",
-        "    unsafe { kfs_diag(1); }\n"
-        "    let _g = Guard::new(ctx);\n    unsafe { kfs_stat_extent() };\n"
-        "    unsafe { kfs_diag(2); }\n",
-        "rust prologue",
-    )
-    seg = replace_once(
-        seg,
-        "    let Some(end) = pos.checked_add(len) else { return -75 };\n",
-        "    unsafe { kfs_diag(3); }\n"
-        "    let Some(end) = pos.checked_add(len) else { return -75 };\n"
-        "    unsafe { kfs_diag(4); }\n",
-        "rust end",
-    )
-    seg = replace_once(
-        seg,
-        "        let reuse = reusable_extent(ctx, h, off);\n",
-        "        unsafe { kfs_diag(5); }\n"
-        "        let reuse = reusable_extent(ctx, h, off);\n"
-        "        unsafe { kfs_diag(6); }\n",
-        "rust reuse",
-    )
-    seg = replace_once(
-        seg,
-        "        let boundary = next_reusable_start(ctx, h, off, end);\n",
-        "        unsafe { kfs_diag(7); }\n"
-        "        let boundary = next_reusable_start(ctx, h, off, end);\n"
-        "        unsafe { kfs_diag(8); }\n",
-        "rust next",
-    )
-    seg = replace_once(
-        seg,
-        "        let Some(d) = dense_alloc(ctx, gap) else {\n",
-        "        unsafe { kfs_diag(10); }\n"
-        "        let Some(d) = dense_alloc(ctx, gap) else {\n",
-        "rust dense",
-    )
-    seg = replace_once(
-        seg,
-        "    unsafe { *count = i };\n",
-        "    unsafe { kfs_diag(13); }\n"
-        "    unsafe { *count = i };\n",
-        "rust end2",
-    )
+    if rwant("r_pro"):
+        seg = replace_once(
+            seg,
+            "    let _g = Guard::new(ctx);\n    unsafe { kfs_stat_extent() };\n",
+            "    unsafe { kfs_diag(1); }\n"
+            "    let _g = Guard::new(ctx);\n    unsafe { kfs_stat_extent() };\n"
+            "    unsafe { kfs_diag(2); }\n",
+            "rust prologue",
+        )
+        seg = replace_once(
+            seg,
+            "    let Some(end) = pos.checked_add(len) else { return -75 };\n",
+            "    unsafe { kfs_diag(3); }\n"
+            "    let Some(end) = pos.checked_add(len) else { return -75 };\n"
+            "    unsafe { kfs_diag(4); }\n",
+            "rust end",
+        )
+    if rwant("r_reuse"):
+        seg = replace_once(
+            seg,
+            "        let reuse = reusable_extent(ctx, h, off);\n",
+            "        unsafe { kfs_diag(5); }\n"
+            "        let reuse = reusable_extent(ctx, h, off);\n"
+            "        unsafe { kfs_diag(6); }\n",
+            "rust reuse",
+        )
+    if rwant("r_next"):
+        seg = replace_once(
+            seg,
+            "        let boundary = next_reusable_start(ctx, h, off, end);\n",
+            "        unsafe { kfs_diag(7); }\n"
+            "        let boundary = next_reusable_start(ctx, h, off, end);\n"
+            "        unsafe { kfs_diag(8); }\n",
+            "rust next",
+        )
+    if rwant("r_dense"):
+        seg = replace_once(
+            seg,
+            "        let Some(d) = dense_alloc(ctx, gap) else {\n",
+            "        unsafe { kfs_diag(10); }\n"
+            "        let Some(d) = dense_alloc(ctx, gap) else {\n",
+            "rust dense",
+        )
+    if rwant("r_end"):
+        seg = replace_once(
+            seg,
+            "    unsafe { *count = i };\n",
+            "    unsafe { kfs_diag(13); }\n"
+            "    unsafe { *count = i };\n",
+            "rust end2",
+        )
     r = r[:start] + seg + r[end:]
     open(rpath, "w").write(r)
 print("patched", mode)
