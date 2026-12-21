@@ -479,7 +479,7 @@ Action 自体の固定費（取得・検証/load・mount・cleanup）は `instal
 - **FS 本体**: 小ファイル create/stat/lookup/rename/unlink/readdir、1k→1M の劣化、低メモリ、
   disk allocation、large I/O、npm/pnpm/cargo/git/Agent の多くで RustFS は ext4 より優位または同等で、
   特に小ファイル主体の CI / Agent workspace に向きます。不利なのは mmap read/write_touch、
-  x86 small warm path、高並列 write の一部、短い CI job の固定費です。
+  x86 small warm path、高並列 write の一部、Action の固定費（取得・検証/load/mount・cleanup）です。
 - **GitHub Actions**: 小規模CIの post-intro（checkout/install/build/test）は同一 runner A/B/C で
   Action ≤ ext4、install 劣化なし（`install-eval.md`）。Action の固定費（取得・検証/load/mount・cleanup）は
   別軸で評価し、job 全体の差は主にその固定費と runner 雑音です。前回の cross-runner 表は参考値であり、
