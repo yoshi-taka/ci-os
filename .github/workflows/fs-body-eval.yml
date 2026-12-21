@@ -49,7 +49,7 @@ on:
         description: "file counts for the scale suite"
         default: "1000 10000 100000 1000000"
       suites:
-        description: "space separated suites to run (arm64-body runs the arm64 ext4/tmpfs/RustFS body matrix)"
+        description: "space separated suites to run (arm64-body / arm64-cargodiag run arm64 body / cargo-decomposition jobs)"
         default: "micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend lifecycle longrun pnpm-ab"
 
 permissions:
@@ -823,6 +823,61 @@ jobs:
           name: fs-body-engine
           path: fs-body-engine/
           retention-days: 14
+          if-no-files-found: warn
+
+  arm64-cargodiag:
+    # Explicit arm64 cargo decomposition job (suites=arm64-cargodiag):
+    # per-step CPU/cgroup memory, RustFS data/mmap counters, and strace -c -w
+    # syscall attribution for clean build, incremental build, and test.
+    if: contains(github.event.inputs.suites || '', 'arm64-cargodiag')
+    name: fs-body-arm64-cargodiag
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    env:
+      WORK: /tmp/fs-body-work-cargodiag
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-none
+      - name: build arm64 module and tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential python3 time git ripgrep zstd util-linux strace
+          sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
+          make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
+          cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
+          cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_mmap experiments/bench/fs_body_mmap.c
+      - name: run arm64 cargo breakdown timing and strace cells
+        continue-on-error: true
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            TIMING_REPS="${{ inputs.reps || '2' }}" STRACE_REPS=1 \
+            timeout -k 10 3000 bash experiments/bench/cargo_diag.sh cargo-diag-arm64
+          sudo chown -R "$(id -u):$(id -g)" cargo-diag-arm64 || true
+      - name: run arm64 mmap suite
+        continue-on-error: true
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
+            "FS_LIST=ext4 tmpfs rustfs" SEED="${{ inputs.seed || '1' }}" MMAP_REPS=2 \
+            timeout 900 bash experiments/bench/fs_body_eval.sh mmap fs-body-mmap-arm64
+          sudo chown -R "$(id -u):$(id -g)" fs-body-mmap-arm64 || true
+      - name: kernel log and upload
+        if: always()
+        run: sudo sh -c 'mkdir -p cargo-diag-arm64 && dmesg > cargo-diag-arm64/dmesg-runner.txt' || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fs-body-cargo-diag-arm64
+          path: cargo-diag-arm64/
+          retention-days: 30
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fs-body-mmap-arm64
+          path: fs-body-mmap-arm64/
+          retention-days: 30
           if-no-files-found: warn
 
   arm64-body:
