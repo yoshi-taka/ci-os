@@ -805,9 +805,10 @@ impl<N: NodeStore, T: TableStore, S: ByteStorage> NamespaceOver<N, T, S> {
     }
 
     pub fn open(&mut self, ino: Ino) -> Result<()> {
-        let n = self.node_mut(ino)?;
-        n.opens += 1;
-        Ok(())
+        match self.open_stat(ino)? {
+            Some(_) => Ok(()),
+            None => Err(Error::NotFound),
+        }
     }
 
     pub fn close(&mut self, ino: Ino) -> Result<()> {

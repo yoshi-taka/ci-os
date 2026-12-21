@@ -1,0 +1,63 @@
+name: ws-eval
+
+# L1/L2 working-set curve for Core namespace lookup. Reports measured latency
+# and allocated metadata bytes; unavailable L2/LLC miss counts are not guessed.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  working-set:
+    name: working-set ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: x86_64 }
+          - { runner: ubuntu-24.04-arm, arch: arm64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: build and run working-set curve
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          RUSTFLAGS='--cfg kernel_build' cargo build --release \
+            --manifest-path experiments/rust-fs/Cargo.toml \
+            -p kfs-engine-kernel --example ns_ws
+          BIN=experiments/rust-fs/target/release/examples/ns_ws
+          mkdir -p ws-eval
+          python3 - "$BIN" "$ARCH" > ws-eval/ws-eval.csv <<'PY'
+          import csv, subprocess, sys
+          bin_path, arch = sys.argv[1], sys.argv[2]
+          cols = ["arch","mode","n","dirs","ops","name_len","ns_per_op","build_ns","mem_bytes"]
+          w = csv.DictWriter(sys.stdout, fieldnames=cols)
+          w.writeheader()
+          for n in (1000, 2000, 4000, 8000, 16000, 32000, 64000, 128000, 256000, 512000, 1000000):
+              dirs = max(1, min(128, n // 100))
+              for mode in ("random", "sequential", "local"):
+                  ops = 1_000_000
+                  out = subprocess.check_output(
+                      [bin_path, mode, str(n), str(dirs), str(ops), "10"], text=True
+                  ).strip()
+                  d = dict(p.split("=", 1) for p in out.split(",") if "=" in p)
+                  w.writerow({
+                      "arch": arch, "mode": mode, "n": d["n"], "dirs": d["dirs"],
+                      "ops": d["ops"], "name_len": d["name_len"],
+                      "ns_per_op": d["ns_per_op"], "build_ns": d["build_ns"],
+                      "mem_bytes": d["mem_bytes"],
+                  })
+          PY
+          cat ws-eval/ws-eval.csv
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ws-eval-${{ matrix.arch }}
+          path: ws-eval/
+          retention-days: 30
+          if-no-files-found: warn
