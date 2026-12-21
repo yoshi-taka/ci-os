@@ -43,10 +43,11 @@ References: Rust for Linux, ZeroFS.
 
 ## Known arm64 runner issue
 
-`extent-bench` and `vfs-probe` both hang in `insmod` on the arm64 Azure
-runner (RCU stall, task left in R state, NMI unresponsive), while the same
-modules pass on x86_64 and the Rust code compiles for
-`aarch64-unknown-none`. The kernel log cannot be captured because reading
-`/dev/kmsg` blocks while the stuck CPU holds the console lock. Both arm64
-jobs are parked until the cause is understood; the freestanding probe does
-load and unload successfully on arm64.
+`extent-bench` and `vfs-probe` arm64 jobs are parked. Round-8 diagnostics on
+the arm64 Azure runner narrowed vfs-probe to the regular-file write path:
+`insmod`, `mount`, `mkdir`/`rmdir`, lookup, create-only (`touch`),
+`truncate`, and open+`O_TRUNC` succeed, while a write(2) syscall wedges the
+runner. The kernel log cannot be captured once the CPU is stuck. Disabling
+`-Z plt=yes` on arm64 and making the deferred-release kthread lazy did not
+resolve it; x86_64 passes the full path and the Rust code compiles for
+`aarch64-unknown-none`. The freestanding probe loads and unloads on arm64.

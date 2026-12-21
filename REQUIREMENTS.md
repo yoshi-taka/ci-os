@@ -444,3 +444,29 @@ memory old `50710324405`/`50710063301`、mixed timeout `50709743081`。
   oom_kill=3・oom-killed 記録、rustfs 128M 成功）で検証。final の memory
   peak は harness 同梱分だけ数 MB 高めの可能性（保守的）。x86 は HW PMU
   なし、arm64 は前ラウンドの L1D/cycles/instructions のみ。
+
+### 追加ラウンド 8: 新 baseline（round 7 削減後）での並列 write 分離・bump 一括回収の実測・atomic_open・最新比較（`82c6f23` + 評価基盤）
+
+round 7 削減後（`d6ecc94`）を新しい baseline とし、製品変更は不要処理の削減
+のみに限定した: (1) VFS `atomic_open` と Core `rustfs_ns_lookup_or_create_file`
+の 1 lock 統合、 (2) 空 RustFS inode mapping での `unmap_mapping_range` 省略、
+(3) deferred-release kthread を最初の defer Clear 時に遅延生成。新 cache /
+GC / shard / 機構は追加していない。詳細は `research/fs-body.md` §20、結果は
+`results/fs-body/`（前ラウンドは `baseline-d6ecc94/`）。run: final
+`50731095168`、counters `50730606663`、x86 vfs-probe `50734378581`、arm64
+workloads `50743850455`。
+
+| 領域 | 実測・変更 | 状態 |
+|---|---|---|
+| 並列 write・共有状態の分離（R1/R2/M4） | `par.csv`/`host-inode.csv` 最終（Xeon 6975P-C）: ホスト ext4 T16 pwrite は same-inode **6.84 µs** vs diff-inode **2.47 µs**。RustFS diff_inode_write T16 は **6.94 µs**（T1 2.04）、locks 1/op・contended 3・Core lock 待ちは 1,600 ops 合計 **1.7 µs**。independent overwrite の共有 Core 状態は table/extent 読み取りのみで、律速は single backing inode のホスト inode lock。multi4 等の sharded backing は再導入せず single backing を維持。同一ファイル T16 は 19.9 µs（ext4 26.8、tmpfs 43.3） | **計測で分離完了**。Core global lock は非律速、shard 再導入なし |
+| VFS adapter `atomic_open`（R3/R1/M4） | 負 lookup+create を `rustfs_ns_lookup_or_create_file` で 1 lock に統合。Core は VFS 固有フラグを持たず `created` と metadata を返し、C が hashed negative/in-lookup を区別して `d_instantiate`/`d_splice_alias` と `O_EXCL`/open を処理。`path-ops.csv` の create は locks 2→**1**、`diff_dir_create` T16 は RustFS **3.63 µs**（ext4 9.32、tmpfs 3.58）。vfs-probe に O_EXCL 既存/非 trunc/O_TRUNC テスト追加 | **達成**（x86 vfs-probe 成功） |
+| 空 mapping unmap 省略・kthread 遅延（R1/R5） | direct mmap は backing page 直接 map のため RustFS inode folio が空なら write 後の unmap 不要。`mapping_empty()` 時は `unmap_mapping_range` を省略（fallback folio がある場合のみ従来処理）。deferred-release kthread は通常不要なので module init では作らず最初の defer Clear で生成 | **達成**（x86 vfs-probe `50734378581` で lifecycle 含め成功） |
+| 領域管理・長時間 Agent（R1/R5/M4） | データは bump + mount 破棄の一括回収を維持、個別回収/GC なし。metadata 固定クラス free-list は O(1) slot 再利用で churn に必要（round 6 の 1〜2 桁改善）として維持。`longrun-churn.csv`: RustFS backing は 5,000×4 KiB create/unlink で **+20.48 MB/cycle**（live 0）、ext4 内部 used は 0.16 MB に復帰、tmpfs 0。`longrun-npm.csv`: 同一 mount の npm ci 反復で RustFS **+83.3 MB/cycle**（live workspace 77.36 MB 一定）、ext4 used 89.25 MB 一定、tmpfs backing 0。問題条件は同一 mount での累積書込が backing 容量を超える場合。CI 単回寿命は破棄で回収、長時間 Agent は既存 workspace destroy/recreate（一括回収）でリセットし、個別回収は追加しない | **実測・方針確定**（8 GiB で churn 約400 cycle、npm 約96 cycle 目安） |
+| 最新版比較・CPU/メモリ/disk/生成破棄（R5/M4〜M7） | final `50731095168`（Xeon 6975P-C、old `f24fded` vs `b5a405a`、errors 0）: 4KiB RustFS create 3.73 µs（ext4 8.69、tmpfs 3.08）、rename 1.90（10.98/1.78）、unlink 1.64（4.83/2.15）、readdir 11.6（29.4/38.1）。scale 1M create 2.68 µs（ext4 27.8/3.19）、readdir 58.2 ns/e（143.7/335.4）。memory 3 rep: 128/256/512M 各 3/3（0.72/0.73/0.62 s）、4G 0.44 s・peak **268.3 MB**（ext4 295.7、tmpfs 253.6）。workloads 2 rep: pnpm **0.14 s**（old 0.20、ext4 0.18、tmpfs 0.10）、npm 0.91（0.96/0.88）、cargo 14.29（14.94/13.97）、CPU user は FS 差小、cargo peak 1.262 GB（ext4 1.188、tmpfs 0.902）。disk alloc small64 1.001×（ext4 64.4×）。lifecycle total **38.0 ms**（image1.0/mount1.5/populate24.0/export4.0/destroy6.0）vs ext4 86.5、tmpfs 37.5。Core 単体 x86: fixed16 lookup npm 131→110 ns、rename 8.9–17.1 µs→284 ns、churn 103 µs→123 ns、fixed16 memory +2〜4%、packed 不変（14.8–17.2 MB） | **達成**（同一 runner、詳細は §20.3） |
+| x86_64/arm64 実 workload（R5/M4） | workloads job を x86_64/arm64 マトリクス化。x86 は final で RustFS/old/ext4/tmpfs 24/24 成功。arm64 は `50743850455`（Neoverse-N2、ext4/tmpfs、2 rep）で 12/12 成功: npm 1.56/1.26 s、pnpm 0.48/0.11、cargo 20.20/18.52。arm64 RustFS は既存のカーネル write hang（insmod/mount/mkdir/lookup/create-only/truncate/open+O_TRUNC は成功、write syscall で hung）のため blocker 記録。`-Z plt=yes` arm64 無効化・kthread 遅延化・write 経路の診断では解消せず、arm64 vfs-probe は x86 のみ維持（x86 `50734378581` 成功） | **x86 全 FS 達成 / arm64 は ext4/tmpfs 達成・RustFS は既存 blocker** |
+
+- **削除・不採用**: multi4 等 sharded backing の再導入なし、新 cache/GC/機構なし。
+  並列 write は single backing inode のホスト inode lock が上限であることを明記。
+- **制約**: arm64 RustFS write hang は未解決（既存 blocker）; 物理 block device 未評価
+  （loop のみ）; x86 HW PMU なし。final は `b5a405a`、遅延 kthread 変更
+  `82c6f23` は x86 vfs-probe 成功だが lifecycle 再計測は未実施（init kthread 1 本の差）。

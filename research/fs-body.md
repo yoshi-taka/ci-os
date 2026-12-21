@@ -2354,3 +2354,192 @@ extent 解決以外は VFS/カーネルコピーが支配する。静的 instruc
   R4（128M 滞留単離・独立 timeout/cleanup/隔離）は 19.4、R5（ext4/tmpfs 比較・
   Core 単体と VFS 差分・速度/命令/メモリ/disk）は 19.5、M4〜M7 は継続テスト・
   vfs-probe・最終同一 runner 評価で確認した。
+
+## 20. 新 baseline（round 7 削減後）での並列 write 分離・bump/一括回収の実測・atomic_open・最新比較（2026-12-21 後半 6）
+
+round 7 末尾（`d6ecc94`）を新しい baseline とし、そこからの変更は
+「不要な仕事をしない」方向だけに限定した。製品データ経路の
+single backing file + clone private backing + direct mmap は変えていない。
+実装変更は (1) VFS `atomic_open` と Core の lookup-or-create 統合、
+(2) 空 mapping での `unmap_mapping_range` 省略、
+(3) deferred-release kthread を module init ではなく最初の defer Clear 時に
+作る遅延生成、の 3 点。新機能・キャッシュ・GC・multi-shard は追加していない。
+結果は `results/fs-body/`（前ラウンドは `baseline-d6ecc94/`）に保存。
+
+### 20.1 並列 write: Core global lock と backing inode 直列化の分離
+
+独立ファイルへの上書き書き込みで共有される Core 状態を確認した:
+既存 extent の overwrite は `write_prepare` で file handle table の読み取りと
+そのファイルの inline extent map の読み取りだけを行い、`write_commit`・
+namespace size 更新・dense allocator・共有 extent arena には触れない。
+書き込み経路で共有される可変資源は single backing file（ホスト ext4 の
+1 inode）である。Core 側は per-mount lock を持つが、計測では無視できる。
+
+`par` 最終結果（Xeon 6975P-C、2 rep、64 KiB、`par.csv` / `host-inode.csv`）:
+
+| 対象 | T1 | T4 | T16 | T16で観測した Core lock |
+|---|---:|---:|---:|---|
+| ホスト ext4 `same_inode` pwrite | 1,873 ns | 7,659 ns | **6,838 ns** | — |
+| ホスト ext4 `diff_inode` pwrite | 1,859 ns | 3,062 ns | **2,467 ns** | — |
+| RustFS `diff_inode_write` | 2,038 ns | 7,251 ns | **6,937 ns** | locks 1/op、contended 3、wait 計 **1.7 µs** |
+| ext4 `diff_inode_write` | 1,784 ns | 2,691 ns | 3,204 ns | — |
+| tmpfs `diff_inode_write` | 2,728 ns | 3,832 ns | 3,629 ns | — |
+
+T16 の RustFS はホストの **same-inode pwrite 6.84 µs とほぼ一致**し、Core lock の
+待ちは 1,600 ops 合計 1.7 µs（1 op あたり約 1 ns）だった。したがって
+独立ファイル write の並列性能は Core global lock ではなく、single backing
+inode に対するホスト FS の buffered write inode lock（ext4 の `inode_lock`）
+で決まる。multi4 等の sharded backing を再導入すればこの直列化は減るが、
+削除した multi-backend を別名で戻すことになり、single backing の最小構成にも
+反するため採用しなかった。共有状態を減らす代わりに、以下で不要な仕事を削除した。
+
+- **atomic_open（R3/VFS adapter）**: Core に VFS 固有フラグを持ち込まず、
+  `rustfs_ns_lookup_or_create_file` が 1 lock で「既存名の lookup+stat+aux+open」
+  または「新規 regular file の create+handle+meta」を行い、C 側は `created`
+  と metadata だけを見て `O_EXCL`/open を処理する。負 lookup + create の
+  lock 2→1、検索 2→1 になり、`path-ops.csv` の create は **locks=1** と
+  なった（round 7 は 2）。`atomic_open` は hashed negative dentry と
+  in-lookup dentry を区別して `d_instantiate` / `d_splice_alias` を使う。
+  並列 create（`diff_dir_create` T16）は RustFS **3.63 µs**、ext4 9.32 µs、
+  tmpfs 3.58 µs、locks 1/op（contended 532、wait 計 367 µs）。
+- **空 mapping の `unmap_mapping_range` 省略**: direct mmap は backing page を
+  直接 map しており、RustFS inode の folio cache は fallback 経路だけが持つ。
+  書き込み後に inode mapping が空なら unmap 対象の cached folio はないため、
+  `mapping_empty()` のとき unmap を呼ばない（fallback folio がある場合のみ
+  従来どおり invalidate/unmap）。毎 write の mapping interval-tree lock を
+  不要にした。
+- **deferred-release kthread の遅延生成**: 通常の CI/Agent mount は
+  `rustfs_defer_release=0` で同期 release のため、module init で kthread を
+  作らない。最初に deferred Clear を使う mount でだけ生成する。
+
+静的命令数（`insn-audit.txt`）は `rustfs_atomic_open` 191/43/23、
+`rustfs_ns_lookup_or_create_file` 280/68/36、`rustfs_write_iter` 115/35/17、
+`rustfs_read_iter` 65/16/5、`rustfs_write_prepare` 281/88/65、
+`rustfs_write_commit` 1022/268/133。理想経路との差分は create の別 lookup が
+消えた一方、unlink の 2 lock（unlink+evict）と write_new の 2 lock
+（snapshot+commit）は VFS lifecycle / lock 外 backing I/O のため残る。
+
+### 20.2 領域管理: bump + 一括回収と長時間 Agent の実測
+
+データ領域は従来どおり **bump allocation + mount 破棄時の一括回収** で、
+ファイル単位のデータ解放・GC・free-list は追加していない。metadata の
+固定クラス free-list（NameArena/SharedExtents/FileFree）は round 6 で
+rename/churn を 1〜2 桁改善し断片化を抑えた O(1) のスロット再利用であり、
+データ用 GC とは分離して維持する（churn の実 workload に必要）。今回、
+長寿命 Agent の条件を 2 種類の反復で測定した（最終 run、Xeon 6975P-C、2 rep、
+`longrun-churn.csv` / `longrun-npm.csv`）。
+
+1. **synthetic churn**: 1 mount 内で 5,000 files × 4 KiB の create→unlink を
+   5 cycle 反復。live logical は unlink 後 0 だが RustFS の backing は
+   **1 cycle ごとに 20.48 MB 増加**し、5 cycle で 20.5→102.4 MB。ext4 は
+   内部使用量が 20.64→0.16 MB に戻り（loop image 本体のホスト割当は別）、
+   tmpfs は 0。RustFS は累積書込量に比例して backing が伸びる。
+2. **real npm ci 反復**: 同じ mount の workspace で `npm ci` → `rm node_modules`
+   を 3 cycle 反復（live workspace 77.36 MB 一定）。RustFS の backing は
+   83.36→166.66→249.96 MB（**+83.3 MB/cycle**）、ext4 の内部使用量は
+   89.25 MB 一定（loop image のホスト割当は 161.8→283.7 MB）、tmpfs は
+   backing 0。cycle 時間は 853/861/856 ms で FS 間差はほぼなし。
+
+問題になる条件は「同じ mount を長時間保持したまま、ツリー全体の再作成・
+再インストールを繰り返して累積書込量が backing サイズを超える」場合である。
+CI job の単回寿命や workspace を job/phase ごとに破棄する運用では backing も
+一緒に消えるため個別回収は不要と判断した。長時間 Agent では既存の workspace
+destroy/recreate（一括回収）でリセットする方針とし、個別回収機構や GC は
+追加しない。8 GiB backing では 4 KiB churn 約 400 cycle、npm ci 約 96 cycle が
+目安になる（backing 容量と累積書込量で決まる）。
+
+### 20.3 最新版の総合評価（最終 run `50731095168`、Xeon 6975P-C、4 vCPU）
+
+製品コードは `b5a405a`（+ 遅延 kthread を `82c6f23` で x86 vfs-probe 検証）。
+`old` は `f24fded`。`errors.log` は空、全 suite 成功。memory は 3 rep、
+その他 2 rep（scale 1 rep）。絶対値は runner 内比較のみ有効。
+
+- **速度（4 KiB、ns/op）**: RustFS create 3,735 / rename 1,902 / unlink 1,643 /
+  readdir 11,601 / read 880 / write 1,105 / stat 806。ext4 は
+  8,690 / 10,976 / 4,830 / 29,393 / 1,099 / 1,172 / 910、tmpfs は
+  3,080 / 1,782 / 2,155 / 38,089 / 826 / 824 / 771。RustFS は ext4 比で
+  create 2.3×、rename 5.8×、unlink 2.9×、readdir 2.5× 速く、tmpfs 比では
+  rename 同等・unlink 1.3× 速い。`cycles_per_op` は RustFS create 9,984、
+  readdir 31,225、rename 5,040、write 2,891。
+- **scale 1M files**: RustFS create 2.68 µs（ext4 27.8、tmpfs 3.19）、
+  read 423 ns（2,610 / 561）、rename 2.48 µs（27.4 / 2.31）、unlink
+  2.00 µs（15.7 / 2.46）、readdir 58.2 ns/entry（143.7 / 335.4）。
+- **memory（cgroup budget、3 rep）**: RustFS 128/256/512M は各 3/3、
+  0.72/0.73/0.62 s、4G 0.44 s、4G peak **268.3 MB**（file 200.0 MB、
+  kernel 62.9 MB、slab 62.6 MB）。ext4 は 128/256/512M 5.35/10.17/5.74 s、
+  4G 0.86 s、4G peak 295.7 MB（file 220.6 + kernel 72.2）。tmpfs は 128M が
+  OOM 3/3、256/512/4G 0.30 s、4G peak 253.6 MB。512M で RustFS は
+  limit を超えず ext4 より peak -42%、4G でも ext4 比 -9%・tmpfs 比 +6%。
+- **実 workload（2 rep、median）**: pnpm RustFS **0.14 s**（old 0.20、
+  ext4 0.18、tmpfs 0.10）、npm 0.91（old 0.88、ext4 0.96、tmpfs 0.88）、
+  cargo 14.29（old 14.32、ext4 14.94、tmpfs 13.97）。CPU は user で
+  pnpm 0.08 s（ext4 0.07、tmpfs 0.06）、npm 1.14（1.12、1.11）、cargo 33.50
+  （33.68、33.28）で FS 差は小さい。cargo peak は RustFS 1.262 GB vs
+  ext4 1.188、tmpfs 0.902 GB。
+- **disk（2 rep）**: RustFS small64 alloc 1.001×、small4k/large64m 1.000×、
+  write 倍率は 1.048/1.002/1.002（old 1.052/1.003/1.002）。ext4 small64
+  alloc 64.4×、tmpfs は backing なし。
+- **mmap（2 rep、ns/page）**: RustFS cold 164.6（old 1,498.7、ext4 101.9、
+  tmpfs 165.0）、warm 156.4（old 117.6、ext4 76.7、tmpfs 133.1）、
+  write_msync 8,132（old 6,371、ext4 26,494、tmpfs 11.8）、write_touch 894
+  （old 779、ext4 303、tmpfs 639）。direct mmap 既定化は round 7 から継続。
+- **生成・初期化・破棄（lifecycle、2 rep、ms）**: RustFS は image 1.0、
+  mount 1.5、populate 24.0、export 4.0、destroy 6.0、total 38.0。ext4 は
+  6.5 / 4.5 / 36.5 / 6.0 / 31.0 / 86.5、tmpfs は 0 / 1.5 / 25.0 / 4.0 / 5.5 /
+  37.5。module load は 3 ms（1 回）。RustFS は mkfs 不要・mount/破棄が軽く、
+  populate は ext4 より約 2/3。tmpfs と total 同等。
+- **backend isolation（1 rep）**: single peak write 74.7 MB（ext4 143.0、
+  tmpfs 72.8）、8 MiB mmap write の disk write 11.69 MB（ext4 17.56、
+  tmpfs 4 KiB）。T16 diff_inode_write は single 6.94 µs（ext4 3.20、tmpfs
+  3.63）で、上記 backing inode 直列化の差。
+- **Core Engine 単体（VFS なし、x86 n=200k、old vs new）**: fixed16 lookup
+  npm 131→**110 ns**、pnpm 135→**115**、cargo 157→**132**、packed も
+  192→175 / 189→164 / 205→177。rename は fixed16 8.9–17.1 µs→**284–285 ns**、
+  churn 102.7–103.7 µs→**122–125 ns**（packed churn 157–164→130–131 ns）。
+  fixed16 memory は old 比 +1.9〜+3.6%（npm 18.37→18.73 MB、pnpm
+  18.42→18.79、cargo 20.88→21.64）で packed は不変（14.80/14.83/17.16 MB）。
+  VFS 経由の stat 806 ns / create 3.7 µs との差は syscall・path walk・
+  dentry/inode・C shim・per-mount lock を含む。
+
+### 20.4 x86_64 / arm64 の実 workload と残る arm64 blocker
+
+`fs-body-eval` の workloads job を **x86_64/arm64 マトリクス**にし、
+実際の npm ci / pnpm install / cargo build+test を各 FS で計測するようにした。
+x86_64 は最終 run の上表どおり 24/24 成功（RustFS/old/ext4/tmpfs）。
+
+arm64 では RustFS の **write(2) 経路がカーネルをハングさせる既存問題**が
+再現し、arm64 の RustFS 実 workload は完走できなかった。今回の切り分けで
+分かったこと: arm64 でも module の insmod、mount、mkdir/rmdir、lookup
+（negative 含む）、create-only（touch）、truncate、open+O_TRUNC は成功する。
+一方、既存/新規 regular file への write syscall で hung する。module の
+relocation（`-Z plt=yes` の arm64 無効化）と deferred-release kthread の
+遅延化は arm64 では問題を解消せず、Rust/Core の write 経路内で停止する
+（`write_prepare` の単純化を試した診断でも同様）。mount 後の mkdir/create が
+通るため single backing/namespace 自体ではなく、arm64 固有の write 経路側の
+カーネル hang として切り分け中で、x86_64 の結果には影響しない。同じ matrix で
+arm64（Neoverse-N2）の ext4/tmpfs 実 workload を取得した（2 rep、全 2/2 成功、
+`workloads-arm64.csv`）: npm ext4 1.56 s / tmpfs 1.26 s、pnpm 0.48 / 0.11 s、
+cargo 20.20 / 18.52 s。arm64 の RustFS 実 workload は上記 write hang のため
+未達（blocker 記録）。
+
+### 20.5 判断・残る制約
+
+- **並列 write**: Core global lock は independent overwrite でほぼ競合せず
+  （1,600 ops で待ち計 1.7 µs）、律速は single backing inode のホスト inode
+  lock だった。sharded backing（旧 multi4 等）は再導入せず、single backing を
+  維持する。同一ファイルへの並列 write は backing 側の同一 inode/range と
+  VFS write の直列化で T16 19.9 µs（ext4 26.8、tmpfs 43.3）となる。
+- **不要処理の削減**: atomic_open で create の lookup+create を 1 lock に
+  統合し、空 mapping の unmap を省略し、deferred-release kthread を遅延化。
+  新規 FS 機構・cache・GC・shard は追加していない。
+- **領域管理**: bump + mount 破棄の一括回収を維持。長時間 Agent の累積
+  書込（churn 20.5 MB/cycle、npm 83.3 MB/cycle）は backing サイズで頭打ちに
+  なるため、個別回収ではなく workspace destroy/recreate でリセットする。
+- **制約**: arm64 RustFS の write hang は既存 blocker で未解決（insmod〜
+  create/truncate までは動作確認）。物理 block device 未評価（loop のみ）、
+  x86 HW PMU なし、arm64 PMU は前ラウンドの L1D/cycles/instructions のみ。
+  最終 run は `b5a405a`、遅延 kthread は `82c6f23` 以降の x86 vfs-probe で
+  検証済みだが、その変更後の lifecycle 再計測は未実施（差は module init の
+  kthread 1 本）。要求ID対応: R1 は 20.1/20.2、R2 は 20.1/20.3、R3 は
+  atomic_open と 20.1、R4 は 20.1–20.3、R5 は 20.3/20.4、M4〜M7 は
+  x86 vfs-probe 50734378581・最終同一 runner・workload 実測で確認。

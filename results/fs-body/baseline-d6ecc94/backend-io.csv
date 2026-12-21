@@ -1,0 +1,4 @@
+cfg,workload,reps,logical_bytes,fs_alloc_bytes,disk_write_bytes,dev
+ext4,mmap_write,1,8388608,8417280.0,16392192.0,sda
+single,mmap_write,1,8388608,8388608.0,11075584.0,sda
+tmpfs,mmap_write,1,8388608,8388608.0,4096.0,sda

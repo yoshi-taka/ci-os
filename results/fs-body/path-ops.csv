@@ -1,8 +1,8 @@
 op,fs,reps,locks,extents,backing_calls,copy_events,copy_bytes,bounce_bytes,temp_alloc_bytes,chunk_allocs,chunk_frees,elapsed_ns
-create,rustfs,2,2,0,0,0,0,0,0,1,0,18084
-lookup,rustfs,2,1,0,0,0,0,0,0,0,0,4550
-read,rustfs,2,1,1,1,1,4096,0,0,0,0,9188
-rename,rustfs,2,1,0,0,0,0,0,0,0,0,9798
-unlink,rustfs,2,2,0,0,0,0,0,0,2,0,10349
-write,rustfs,2,1,1,1,1,4096,0,0,0,0,3952
-write_new,rustfs,2,2,2,1,1,4096,0,0,0,0,2792
+create,rustfs,2,1,0,0,0,0,0,0,1,0,14151
+lookup,rustfs,2,1,0,0,0,0,0,0,0,0,7571
+read,rustfs,2,1,1,1,1,4096,0,0,0,0,11713
+rename,rustfs,2,1,0,0,0,0,0,0,0,0,13645
+unlink,rustfs,2,2,0,0,0,0,0,0,2,0,11077
+write,rustfs,2,1,1,1,1,4096,0,0,0,0,10370
+write_new,rustfs,2,2,2,1,1,4096,0,0,0,0,7251

@@ -1,0 +1,17 @@
+workload,fs,step,runs,elapsed_ms_median,elapsed_ms_min,elapsed_ms_max
+cargo,ext4,oss-checkout,2,25.0,25.0,25.0
+cargo,ext4,oss-clean-build,2,10345.5,10323.0,10368.0
+cargo,ext4,oss-clone,2,73.0,73.0,73.0
+cargo,ext4,oss-incremental-build,2,1743.0,1550.0,1936.0
+cargo,ext4,oss-status,2,16.5,16.0,17.0
+cargo,ext4,oss-test,2,6586.5,6570.0,6603.0
+cargo,tmpfs,oss-checkout,2,26.0,26.0,26.0
+cargo,tmpfs,oss-clean-build,2,10247.0,10225.0,10269.0
+cargo,tmpfs,oss-clone,2,65.0,65.0,65.0
+cargo,tmpfs,oss-incremental-build,2,1472.0,1467.0,1477.0
+cargo,tmpfs,oss-status,2,16.0,16.0,16.0
+cargo,tmpfs,oss-test,2,6579.5,6541.0,6618.0
+npm,ext4,npm-ci,2,1205.0,1179.0,1231.0
+npm,tmpfs,npm-ci,2,1228.0,1228.0,1228.0
+pnpm,ext4,pnpm-install,2,118.0,111.0,125.0
+pnpm,tmpfs,pnpm-install,2,79.0,79.0,79.0

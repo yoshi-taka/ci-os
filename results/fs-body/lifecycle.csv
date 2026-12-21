@@ -1,0 +1,4 @@
+fs,reps,image_ms,mount_ms,populate_ms,export_ms,destroy_ms,total_ms
+ext4,2,6.5,4.5,36.5,6.0,31.0,86.5
+rustfs,2,1.0,1.5,24.0,4.0,6.0,38.0
+tmpfs,2,0.0,1.5,25.0,4.0,5.5,37.5
