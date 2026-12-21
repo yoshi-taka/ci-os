@@ -519,3 +519,46 @@ Core 境界ガードは `fe09a37`。新しい cache/GC/shard/世代管理/デー
 - **残制約**: 物理 block device 未評価（loop のみ）、x86 HW PMU なし、arm64
   micro `cycles_per_op=0`（bench の x86 TSC 依存）、arch 間は runner が異なるため
   絶対値比較しない。download は回線依存のため prebuilt 導入時間は 1 秒を超えうる。
+
+### 追加ラウンド 11: RC 固定・残性能候補の限定・GitHub Actions 動作確認と性能評価の分離（2026-12-21）
+
+**固定**: 現在の簡素な実装（`v0.1.0-rc2`、製品コード `86a0bc8` / 文書 `11d791f`）を
+release candidate として固定する。single backing file + clone private backing +
+direct mmap、Core Engine の OS/CPU 非依存、Linux/arch 固有処理の Adapter/Makefile
+閉じ込めを維持し、汎用 FS への発展は目指さない。新しい cache / GC / shard /
+世代管理その他の機構は、実 CI / Agent で効果が見込めると確認できるまで追加しない。
+
+**残る性能上の改善候補（この 3 項目に限定）**:
+
+1. L1/L2 局所性と命令数の削減
+2. extent 管理の最小化
+3. 高並列 write の不要な直列化の除去
+
+上記以外の性能改善や、実 CI / Agent で効果が見込めない機構は追加しない。
+各候補を試す場合も、実 workload（cargo/npm/pnpm・VFS body）の同一 runner 比較と
+Core 境界チェックを通過させる。
+
+**GitHub Actions の動作確認と性能評価の分離**:
+
+- 動作確認: `rustfs-action.yml`（self-test）と第三者
+  `yoshi-taka/ci-os-action-test/.github/workflows/use.yml` は、mount / fallback /
+  `module-source=prebuilt` / `findmnt` fstype `rustfs` / データ読み書きだけを検証し、
+  時間の閾値で合否を決めない。第三者 repo の再実行 `50800259921` は 15/15 success
+  （x86_64/arm64、rustc・headers なし prebuilt、fallback/unsupported を含む）。
+  以前の `<10000 ms` チェックは動作確認から削除した。
+- 導入性能評価: 新規 `.github/workflows/action-intro-perf.yml`（run
+  `50801125893`、x86_64/arm64 各 3 shard）が download / verify / insmod / mount /
+  local_intro / total を CSV artifact に記録する。`target_ms=1000` を維持し、
+  製品が制御する `local_intro_ms = verify + insmod + mount` の中央値は arm64
+  40.6 ms（35.8–41.2）、x86_64 68.9 ms（36.6–194.0）で <1 s を満たす。
+  end-to-end total（download 込み）の中央値は arm64 2,538.5 ms（download 中央値
+  2,487.6）、x86_64 2,524.5 ms（同 2,474.5）で、この run では GitHub release
+  redirect/download が 2.3–3.2 s かかり目標未達だった。workflow は total の
+  `meets_target` と download 依存の警告を記録し、外部回線で動作確認を落とさない。
+  参考: 同日の第三者 run `50773977510` は x86_64 total 447.2 ms / arm64 657.4 ms
+  で <1 s、初回 `50773769517` の arm64 は 1,135.1 ms（download 1,077.5 ms）だった。
+- FS 本体評価（`fs-body-eval.yml`）と Action workload 比較（`action-compare.yml`）は
+  引き続き性能評価側に分離し、動作確認 workflow と混在させない。
+
+- **状態**: 実装は固定済み。動作確認・性能評価の分離と残候補の限定を文書化し、
+  `action-intro-perf.yml` は登録・実行可能な状態。製品コードの追加変更はない。

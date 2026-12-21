@@ -2925,3 +2925,24 @@ grep -RInE 'target_os|target_arch|cfg\((unix|linux|windows)|core::arch|asm!' \
   物理 block device 未評価、x86 HW PMU なし、runner が異なる arch 間の絶対値
   比較は不可（各表は同一 runner 内比較）。最終 RC は
   `REQUIREMENTS.md` §11 と `GITHUB_ACTIONS.md` を参照。
+
+### 22.7 RC 固定後の残性能候補と評価の分離
+
+現行の簡素な実装（`v0.1.0-rc2`、製品コード `86a0bc8`）を release candidate と
+して固定し、single backing file + clone private backing + direct mmap、Core
+Engine の OS/CPU 非依存、OS 固有処理の Adapter 閉じ込めを維持する。汎用 FS 化は
+目指さない。残る性能改善候補は次の 3 項目だけに限定する。
+
+1. L1/L2 局所性と命令数の削減
+2. extent 管理の最小化
+3. 高並列 write の不要な直列化の除去
+
+これ以外の性能改善や、実 CI / Agent で効果が見込めない機構は追加しない。
+GitHub Actions の動作確認（`rustfs-action.yml`、第三者 `use.yml`）は mount /
+fallback / prebuilt / `findmnt` / データ I/O だけを検証し、時間で合否を決めない。
+導入性能は別 workflow `action-intro-perf.yml`（run `50801125893`、x86_64/arm64
+各 3 shard）で評価し、`target_ms=1000` を維持する。製品制御の
+`local_intro_ms`（verify+insmod+mount）中央値は arm64 40.6 ms / x86_64 68.9 ms で
+<1 s。end-to-end total は download を含むため回線依存で、同 run は download が
+2.3–3.2 s かかり total 中央値 2,538.5 / 2,524.5 ms だった（別 run
+`50773977510` は 657.4 / 447.2 ms）。詳細は `REQUIREMENTS.md` round 11。

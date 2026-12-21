@@ -1,21 +1,33 @@
-# HANDOFF: Phase 1（GitHub-hosted Linux x86_64 Actions）
+# HANDOFF: Phase 1（GitHub-hosted Linux x86_64 / arm64 Actions）
 
 最終更新: 2026-12-21
-状態: **Phase 1 完了 + FS 本体 round 10 完了**（latest release candidate
-`v0.1.0-rc2`）。次のセッションはこの文書と `REQUIREMENTS.md`（特に §11 と
-round 10）、`results/phase1/README.md`、`research/fs-body.md` §22 から始める。
+状態: **Phase 1 完了 + FS 本体 round 10 完了**。現行の簡素な実装を
+release candidate `v0.1.0-rc2` として固定。次のセッションはこの文書と
+`REQUIREMENTS.md`（§11、round 10–11）、`results/phase1/README.md`、
+`research/fs-body.md` §22 から始める。
 
 ## 立場
 
 - 製品は CI / Coding Agent 向けの短命 Workspace 用 Linux FS。
-- 最初の対象は GitHub-hosted Linux x86_64 の GitHub Actions。
-- Phase 1 の完成だけを目指す。新しい研究・設計変更は始めない。
+- 対象は GitHub-hosted Linux x86_64 / arm64 の GitHub Actions。
+- 現行の簡素な実装を固定する。single backing file + clone private backing +
+  direct mmap、Core Engine の OS/CPU 非依存、OS 固有処理の Adapter 閉じ込めを維持する。
+- 汎用 FS への発展は目指さない。
+- 残る性能改善候補は (1) L1/L2 局所性と命令数削減、(2) extent 管理の最小化、
+  (3) 高並列 write の不要な直列化除去 の 3 項目に限定する。実 CI/Agent で効果が
+  見込めない機構は追加しない。
 - 着手禁止: CAS、SIMD、Lazy Restore の追加開発、世代管理、独自キャッシュ、
   ロックフリー化、汎用 FS 化、Agent 向け追加機構、他クラウド対応。
-- 新しい研究課題を見つけても、Phase 1 を妨げない限り backlog に書くだけ。
+- GitHub Actions の動作確認と性能評価を分離する。導入時間 <1 秒目標は性能評価側で
+  維持し、動作確認は時間で合否を決めない。
 
 ## 直近の green
 
+- Round 11（RC固定・動作確認/性能評価分離）:
+  - 動作確認（第三者 `use.yml`）`50800259921`（15/15、timing 閾値なし）
+  - 導入性能評価 `action-intro-perf.yml` `50801125893`（x86_64/arm64 各3 shard、
+    local_intro median 68.9 / 40.6 ms、target <1000 ms を維持。release download は
+    その run で 2.3–3.2 s と network 依存のため total は 2,524.5 / 2,538.5 ms）
 - Round 10（arm64 cargo 残差解消・Core 境界・最終評価・RC2）:
   - 第三者 Action `use.yml` `50773977510`（`ci-os-action-test`、15/15、
     x86_64 447.2 ms / arm64 657.4 ms prebuilt、rustc/headers なし）
@@ -132,9 +144,12 @@ ext4/tmpfs と再評価した。詳細は `research/fs-body.md`、集約は
 # VFS integration
 gh workflow run vfs-probe.yml --ref instant-clone-kernel -f clones=64
 
-# Action self-test / third-party
+# Action self-test (behavior) / third-party (behavior)
 gh workflow run rustfs-action.yml --ref instant-clone-kernel
 gh workflow run use.yml --repo yoshi-taka/ci-os-action-test
+
+# Prebuilt introduction performance (<1 s target; separate from behavior)
+gh workflow run action-intro-perf.yml --ref instant-clone-kernel
 
 # Prebuilt module release
 gh workflow run module-release.yml --ref instant-clone-kernel
@@ -157,10 +172,15 @@ gh workflow run clone-matrix.yml --ref instant-clone-kernel \
 cd experiments/rust-fs && cargo test -p kfs-engine -p kfs-engine-kernel --release
 ```
 
-## Backlog（Phase 1 を妨げないもの）
+## Backlog（現行 RC は固定。追加するのは実 CI/Agent で効果が見込めるものだけ）
 
-- Lazy Restore: SAS 再解決、pnpm/Go の実 cache、配置、四方式比較。
-- dir-ingest の D state hang の原因究明。
-- build 主体 workload の page cache 削減。
-- FS 本体の最適化（`research/fs-body.md` §9–10 の候補）と、PMU のある環境での
-  L1/L2/LLC/TLB miss・instructions/op の測定。
+- 性能改善候補（この 3 項目に限定）:
+  - L1/L2 局所性と命令数の削減
+  - extent 管理の最小化
+  - 高並列 write の不要な直列化の除去
+- 上記以外の性能改善・新機構は追加しない。実 CI/Agent で効果が見込めない機構は
+  追加しない。
+- 現行 RC の対象外・凍結（着手禁止）: Lazy Restore の追加開発、dir-ingest の
+  D state 調査、build 主体 workload の page cache 削減、汎用 FS 化。
+- PMU のある環境での L1/L2/LLC/TLB miss・instructions/op の測定は、上記 3 候補の
+  判断材料としてのみ行う。

@@ -1,6 +1,7 @@
 # RustFS on GitHub Actions
 
 Status: experimental. Targets GitHub-hosted Linux runners (x86_64 and arm64).
+The current simple implementation is fixed as release candidate `v0.1.0-rc2`.
 The action mounts one RustFS workspace per job.
 
 ## Usage
@@ -66,6 +67,31 @@ a skipped mount so a fallback success is never reported as a prebuilt success.
 from the start of the action script to the mounted workspace. `download_ms`
 and `verify_ms` are present only on the release-fetch path, `build_ms` only on
 the source-build path, and `insmod_ms`/`mount_ms` on any mounted path.
+
+## Verification vs performance evaluation
+
+Behavioral verification and timing evaluation are separate:
+
+- Behavioral checks (`rustfs-action.yml` and the third-party
+  `yoshi-taka/ci-os-action-test` workflow) assert only that the workspace
+  mounted with the expected source (`prebuilt` / `build` / `fallback`), that
+  `findmnt` reports `rustfs` for real mounts, that fallback preserves existing
+  data, and that files can be written/read. They do not fail on timing.
+- `.github/workflows/action-intro-perf.yml` measures introduction time on
+  x86_64 and arm64 GitHub-hosted runners (3 shards per architecture). It
+  records `download_ms`, `verify_ms`, `insmod_ms`, `mount_ms`,
+  `local_intro_ms` (verify + insmod + mount) and `total_ms` as CSV artifacts.
+  The target remains `< 1000 ms`; the product-controlled local introduction is
+  gated at `< 1000 ms` median, while the network-inclusive total is reported
+  with `total_meets_target` and a warning when GitHub release download latency
+  alone exceeds the target (external network variance is not a behavior-test
+  failure). Run `50801125893` measured local medians of 40.6 ms arm64 and
+  68.9 ms x86_64; end-to-end total medians were 2,538.5 / 2,524.5 ms because
+  release downloads took 2.3-3.2 s on that runner network, while run
+  `50773977510` had measured 657.4 / 447.2 ms.
+- FS body performance (`fs-body-eval.yml`) and Action workload comparison
+  (`action-compare.yml`) are also performance evaluations, not behavior
+  gates.
 
 ## What the action does
 
@@ -165,7 +191,9 @@ is charged to the job. The shared image itself is outside the cgroup
   action's prebuilt path (pnpm cold install, cache restore, OSS build/test).
 - `experiments/bench/lifecycle_sweep.sh` + `lifecycle_refs.sh`: 0/10k/100k/1M
   lifecycle sweep and reference-lifetime tests.
-- `.github/workflows/rustfs-action.yml`: action self-test.
+- `.github/workflows/rustfs-action.yml`: action self-test (behavior).
+- `.github/workflows/action-intro-perf.yml`: prebuilt introduction timing
+  evaluation and <1 s target tracking.
 - `.github/workflows/module-release.yml`: multi-kernel attested module release.
 - `.github/workflows/lifecycle-sweep.yml`, `.github/workflows/action-compare.yml`:
   CI drivers for the lifecycle and comparison benchmarks.
