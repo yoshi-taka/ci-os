@@ -36,10 +36,10 @@ if [ -d "$tr" ]; then
 fi
 case "$variant" in
 python5)
-	python3 -c 'open("/tmp/rf-m/f", "w").write("hello")' > /tmp/w.out 2> /tmp/w.err &
+	python3 -c 'import os; os.setsid(); open("/tmp/rf-m/f", "w").write("hello")' </dev/null > /tmp/w.out 2> /tmp/w.err &
 	;;
 python6)
-	python3 -c 'open("/tmp/rf-m/f", "w").write("hello\n")' > /tmp/w.out 2> /tmp/w.err &
+	python3 -c 'import os; os.setsid(); open("/tmp/rf-m/f", "w").write("hello\n")' </dev/null > /tmp/w.out 2> /tmp/w.err &
 	;;
 echo6)
 	sh -c 'echo hello > /tmp/rf-m/f' > /tmp/w.out 2> /tmp/w.err &
