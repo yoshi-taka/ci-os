@@ -12,7 +12,7 @@ for (const pkg of ["lib-alpha", "lib-beta"]) {
   }
 }
 const manifest = [];
-for (let i = 0; i < 360; i++) {
+for (let i = 0; i < 2400; i++) {
   const a = files[i % files.length];
   const b = files[(i * 17 + 3) % files.length];
   const name = "chunk-" + String(i).padStart(4, "0") + ".js";

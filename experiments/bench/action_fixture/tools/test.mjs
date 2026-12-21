@@ -4,7 +4,7 @@ import crypto from "crypto";
 const root = process.cwd();
 const dist = path.join(root, "dist");
 const manifest = fs.readFileSync(path.join(dist, "manifest.txt"), "utf8").trim().split("\n");
-if (manifest.length !== 360) throw new Error("manifest length");
+if (manifest.length !== 2400) throw new Error("manifest length");
 let total = 0;
 let digest = crypto.createHash("sha256");
 for (const line of manifest) {
