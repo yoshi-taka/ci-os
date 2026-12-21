@@ -115,7 +115,7 @@ prepare_rustfs_one() {
 	drop_caches
 	rm -f "$ck" "$back"
 	truncate -s 8G "$back"
-	insmod "$RUSTFS_KO" rustfs_mem_blocks=0 rustfs_checkpoint="$ck" || return 1
+	insmod "$RUSTFS_KO" rustfs_checkpoint="$ck" || return 1
 	mkdir -p "$WORK/prep-mnt"
 	t0=$(now)
 	case $mode in
@@ -331,7 +331,7 @@ if [ "${1:-}" = "--one" ]; then
 	gen0=$(now)
 	case $method in
 	rustfs)
-		insmod "$RUSTFS_KO" rustfs_mem_blocks=0 rustfs_checkpoint="$CKPT" || exit 1
+		insmod "$RUSTFS_KO" rustfs_checkpoint="$CKPT" || exit 1
 		setup1=$(now)
 		gen0=$(now)
 		for i in $(seq 1 "$w"); do

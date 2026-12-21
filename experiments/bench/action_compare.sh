@@ -517,7 +517,7 @@ PY
 	fi
 	truncate -s "${IMG_MB}M" "$back" || return 1
 	rmmod rustfs_probe 2> /dev/null || true
-	insmod "$RUSTFS_KO" rustfs_mem_blocks=0 rustfs_checkpoint="$CACHE_CKPT" || return 1
+	insmod "$RUSTFS_KO" rustfs_checkpoint="$CACHE_CKPT" || return 1
 	if ! mount -t rustfs -o build="$CACHE_TAR" "$back" "$prep_mnt"; then
 		rmmod rustfs_probe 2> /dev/null || true
 		return 1

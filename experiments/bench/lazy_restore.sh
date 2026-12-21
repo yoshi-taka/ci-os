@@ -70,7 +70,7 @@ PY
 prepare_ckpt() {
 	[ -s "$CKPT" ] && return
 	truncate -s 8G "$BACK"
-	insmod "$RUSTFS_KO" rustfs_mem_blocks=0 rustfs_checkpoint="$CKPT" || exit 1
+	insmod "$RUSTFS_KO" rustfs_checkpoint="$CKPT" || exit 1
 	tar -cf "$WORK/src.tar" -C "$SRC" . || exit 1
 	mount -t rustfs -o build="$WORK/src.tar" "$BACK" "$MNT" || exit 1
 	umount "$MNT" || exit 1
@@ -148,7 +148,7 @@ case $MODE in
 full)
 	cp --sparse=always "$PAY" "$WORK/full.img"
 	SOURCE=$WORK/full.img
-	insmod "$RUSTFS_KO" rustfs_mem_blocks=0 rustfs_checkpoint="$CKPT" || exit 1
+	insmod "$RUSTFS_KO" rustfs_checkpoint="$CKPT" || exit 1
 	mount -t rustfs "$SOURCE" "$MNT" || exit 1
 	workload
 	rc=$?
@@ -179,7 +179,7 @@ lazy)
 		sleep 0.1
 	done
 	[ -e "$LAZY/backing" ] || { echo "lazyfs did not mount" >&2; exit 1; }
-	insmod "$RUSTFS_KO" rustfs_mem_blocks=0 rustfs_checkpoint="$CKPT" || exit 1
+	insmod "$RUSTFS_KO" rustfs_checkpoint="$CKPT" || exit 1
 	mkdir -p "$WORK/priv"
 	mount -t rustfs -o priv_dir="$WORK/priv" "$LAZY/backing" "$MNT" || exit 1
 	workload

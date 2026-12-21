@@ -231,7 +231,7 @@ load_module() {
 	if [ -d /sys/module/rustfs_probe ]; then
 		timeout 30 rmmod rustfs_probe || fail "rmmod before load"
 	fi
-	insmod "$KO" rustfs_mem_blocks=0 rustfs_checkpoint="$ckpt" || fail "insmod $ckpt"
+	insmod "$KO" rustfs_checkpoint="$ckpt" || fail "insmod $ckpt"
 	LP=/sys/module/rustfs_probe/parameters
 	read -r LIVE_CTX_BASE < "$LP/rustfs_live_ctx" 2>/dev/null || LIVE_CTX_BASE=0
 	read -r LIVE_CHUNKS_BASE < "$LP/rustfs_live_chunks" 2>/dev/null || LIVE_CHUNKS_BASE=0
@@ -276,7 +276,7 @@ with open(os.path.join(root, "shared.bin"), "wb") as f:
     f.write(b"shared-base\n")
 PY
 	timeout 300 tar -cf "$TAR" -C "$SRC" . || fail "tar source tree"
-	insmod "$KO" rustfs_mem_blocks=0 rustfs_checkpoint="$CKPT" || fail "insmod checkpoint creator"
+	insmod "$KO" rustfs_checkpoint="$CKPT" || fail "insmod checkpoint creator"
 	timeout 300 mount -t rustfs -o build="$TAR" "$BACK" "$M_CK" || fail "checkpoint build mount"
 	timeout 300 umount "$M_CK" || fail "checkpoint umount/save"
 	timeout 30 rmmod rustfs_probe || fail "rmmod checkpoint creator"

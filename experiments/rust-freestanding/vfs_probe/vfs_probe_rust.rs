@@ -1,9 +1,8 @@
 //! Minimal VFS filesystem data path in freestanding no_std Rust.
 //!
-//! Two data paths share the same per-file extent isolation:
-//! - direct: no Rust-side cache; the backing file's kernel page cache caches.
-//! - lru: `BlockStore` keeps a bounded set of resident blocks in memory and
-//!   spills the rest to the backing file.
+//! There is one data path: dense extents in the backing file, with the
+//! backing file's page cache (or mapped backing pages) serving reads and
+//! writes. There is no Rust-side block cache or LRU layer.
 //!
 //! The namespace (names, inodes, directory entries) is the pool-backed
 //! engine from `kfs-engine`; C only bridges VFS objects to it.
@@ -20,14 +19,8 @@
 
 extern crate self as kfs_engine;
 
-#[path = "../../rust-fs/crates/kfs-engine/src/backend.rs"]
-pub mod backend;
-#[path = "../../rust-fs/crates/kfs-engine/src/block.rs"]
-pub mod block;
 #[path = "../../rust-fs/crates/kfs-engine/src/extent.rs"]
 pub mod extent;
-#[path = "../../rust-fs/crates/kfs-engine/src/pool.rs"]
-pub mod pool;
 #[path = "../../rust-fs/crates/kfs-engine-kernel/src/chunked.rs"]
 pub mod chunked;
 #[path = "../../rust-fs/crates/kfs-engine/src/name_arena.rs"]
@@ -77,43 +70,17 @@ fn panic(_info: &PanicInfo) -> ! {
 extern "C" {
     fn kfs_chunk_alloc(bytes: usize) -> *mut u8;
     fn kfs_chunk_free(ptr: *mut u8, bytes: usize);
-    fn kfs_base_len(ctx: u32) -> u64;
     fn kfs_base_read(ctx: u32, off: u64, buf: *mut u8, len: usize) -> isize;
     fn kfs_base_write(ctx: u32, off: u64, buf: *const u8, len: usize) -> isize;
-    fn kfs_priv_len(ctx: u32) -> u64;
     fn kfs_priv_read(ctx: u32, off: u64, buf: *mut u8, len: usize) -> isize;
     fn kfs_priv_write(ctx: u32, off: u64, buf: *const u8, len: usize) -> isize;
-    fn kfs_data_align(ctx: u32) -> u64;
-    fn kfs_data_shards(ctx: u32) -> u32;
-    fn kfs_data_owner(ctx: u32) -> u64;
-    fn kfs_report(reloads: u64, evictions: u64, writeback: u64, written: u64, read: u64);
-    fn kfs_report_data(
-        write_calls: u64,
-        write_bytes: u64,
-        read_calls: u64,
-        read_bytes: u64,
-        data_alloc: u64,
-        extents: u64,
-    );
     fn kfs_lock(ctx: u32);
     fn kfs_unlock(ctx: u32);
-    fn kfs_trace(step: u32, a: u64, b: u64);
     fn kfs_stat_extent();
-    fn kfs_report_extents(
-        files: u64,
-        extents: u64,
-        spilled: u64,
-        arena_used: u64,
-        arena_live: u64,
-        hist: *const u64,
-        n: u32,
-        size_hist: *const u64,
-        sn: u32,
-    );
 }
 
 const CHUNK: usize = 4096;
-const DATA_CHUNKS: usize = 64;
+const PAGE_SIZE: usize = 4096;
 
 // Data offsets below BASE_LIMIT are base-image data (read-only for a clone);
 // clone allocations start at BASE_LIMIT and live in the private backing.
@@ -142,132 +109,17 @@ struct KernelSource;
 impl chunked::ChunkSource for KernelSource {
     fn chunk(&mut self, bytes: usize) -> Option<NonNull<u8>> {
         let p = unsafe { kfs_chunk_alloc(bytes) };
-        if p.is_null() {
-            unsafe { kfs_trace(6, bytes as u64, 0) };
-        }
         NonNull::new(p)
     }
 
     fn index_chunk(&mut self) -> Option<NonNull<u8>> {
         let p = unsafe { kfs_chunk_alloc(CHUNK) };
-        if p.is_null() {
-            unsafe { kfs_trace(7, CHUNK as u64, 0) };
-        }
         NonNull::new(p)
     }
 
     fn free(&mut self, ptr: NonNull<u8>, bytes: usize) {
         unsafe { kfs_chunk_free(ptr.as_ptr(), bytes) }
     }
-}
-
-impl<T: 'static> pool::ChunkSource<T> for KernelSource {
-    fn chunk(&mut self) -> Option<&'static mut [pool::Slot<T>]> {
-        let size = core::mem::size_of::<pool::Slot<T>>();
-        let align = core::mem::align_of::<pool::Slot<T>>();
-
-        if size == 0 {
-            return None;
-        }
-        let p = unsafe { kfs_chunk_alloc(CHUNK) };
-        if p.is_null() || (p as usize) % align != 0 {
-            return None;
-        }
-        // Safety: the kernel chunk is unique, writable and aligned; slots are
-        // written before they are read (see pool::Slot).
-        Some(unsafe { core::slice::from_raw_parts_mut(p.cast(), CHUNK / size) })
-    }
-
-    fn free(&mut self, ptr: NonNull<u8>, bytes: usize) {
-        unsafe { kfs_chunk_free(ptr.as_ptr(), bytes) }
-    }
-}
-
-/// The data backing of one mount: base file below BASE_LIMIT, private file
-/// above it. The base file is never written by a clone mount.
-struct FileBacking {
-    ctx: u32,
-    clone: bool,
-}
-
-impl block::Backing for FileBacking {
-    fn len(&mut self) -> Result<u64> {
-        Ok(unsafe {
-            if self.clone {
-                kfs_priv_len(self.ctx)
-            } else {
-                kfs_base_len(self.ctx)
-            }
-        })
-    }
-
-    fn write(&mut self, off: u64, buf: &[u8]) -> Result<()> {
-        if self.clone && off < BASE_LIMIT {
-            return Err(Error::Invalid);
-        }
-        let r = unsafe { write_at(self.ctx, off, buf.as_ptr(), buf.len()) };
-        if r == buf.len() as isize {
-            Ok(())
-        } else {
-            Err(Error::Invalid)
-        }
-    }
-
-    fn read(&mut self, off: u64, buf: &mut [u8]) -> Result<usize> {
-        let r = unsafe { read_at(self.ctx, off, buf.as_mut_ptr(), buf.len()) };
-        if r < 0 {
-            Err(Error::Invalid)
-        } else {
-            Ok(r as usize)
-        }
-    }
-}
-
-/// VFS adapter binding of the engine's storage contract to the C shim.
-/// The shim decides single-file / striped / per-CPU / memory / block I/O;
-/// nothing in the engine or this adapter depends on which one is active.
-struct KernelBackend;
-
-impl backend::DataBackend for KernelBackend {
-    fn read_at(ctx: u32, doff: u64, buf: *mut u8, len: usize) -> isize {
-        unsafe {
-            if doff >= BASE_LIMIT {
-                kfs_priv_read(ctx, doff - BASE_LIMIT, buf, len)
-            } else {
-                kfs_base_read(ctx, doff, buf, len)
-            }
-        }
-    }
-
-    fn write_at(ctx: u32, doff: u64, buf: *const u8, len: usize) -> isize {
-        unsafe {
-            if doff >= BASE_LIMIT {
-                kfs_priv_write(ctx, doff - BASE_LIMIT, buf, len)
-            } else {
-                kfs_base_write(ctx, doff, buf, len)
-            }
-        }
-    }
-
-    fn alloc_hint(ctx: u32) -> backend::AllocHint {
-        unsafe {
-            let o = kfs_data_owner(ctx);
-
-            backend::AllocHint {
-                align: kfs_data_align(ctx),
-                owner: if o == u64::MAX { None } else { Some(o as u32) },
-                shards: kfs_data_shards(ctx),
-            }
-        }
-    }
-}
-
-unsafe fn read_at(ctx: u32, doff: u64, buf: *mut u8, len: usize) -> isize {
-    <KernelBackend as backend::DataBackend>::read_at(ctx, doff, buf, len)
-}
-
-unsafe fn write_at(ctx: u32, doff: u64, buf: *const u8, len: usize) -> isize {
-    <KernelBackend as backend::DataBackend>::write_at(ctx, doff, buf, len)
 }
 
 type ExtentVec = chunked::ChunkedVec<KernelSource, extent::Extent, EXTENT_INLINE, EXTENT_INDEX>;
@@ -349,8 +201,6 @@ struct FileExtents {
     off: u32,
     /// 0 = inline; otherwise the arena range capacity (a power of two).
     cap: u32,
-    /// High-water mark of `len`, for the extent distribution.
-    peak: u16,
     inline: [extent::Extent; INLINE_EXTENTS],
 }
 
@@ -360,7 +210,6 @@ impl FileExtents {
             len: 0,
             off: 0,
             cap: 0,
-            peak: 0,
             inline: [extent::Extent {
                 foff: 0,
                 doff: 0,
@@ -375,10 +224,6 @@ impl FileExtents {
         } else {
             self.cap as usize
         }
-    }
-
-    fn peak(&self) -> u32 {
-        core::cmp::max(self.peak as u32, self.len)
     }
 
     fn get_in(&self, a: Option<&SharedExtents>, i: usize) -> Option<extent::Extent> {
@@ -440,16 +285,9 @@ impl extent::ExtentStore for FileExtents {
         let ncap = need.next_power_of_two().max(4);
         let order = ncap.trailing_zeros() as u8;
         let Some(a) = arena_of(*ctx) else {
-            unsafe { kfs_trace(4, need as u64, 0) };
             return Err(Error::NoMem);
         };
-        let noff = match a.alloc(order) {
-            Ok(off) => off,
-            Err(e) => {
-                unsafe { kfs_trace(5, order as u64, 0) };
-                return Err(e);
-            }
-        };
+        let noff = a.alloc(order)?;
         for i in 0..self.len as usize {
             if let Some(e) = self.get_in(Some(a), i) {
                 a.set(noff + i as u32, e);
@@ -474,9 +312,6 @@ impl extent::ExtentStore for FileExtents {
         }
         self.set_in(a.as_deref_mut(), i, e);
         self.len += 1;
-        if self.len > self.peak as u32 {
-            self.peak = self.len.min(u16::MAX as u32) as u16;
-        }
     }
 
     fn remove(&mut self, i: usize, ctx: &u32) {
@@ -510,43 +345,10 @@ impl FileData {
     }
 }
 
-type DataStore = block::BlockStore<FileBacking, chunked::ChunkedVec<KernelSource, u8, DATA_CHUNKS, 0>>;
 type FileVec = chunked::ChunkedVec<KernelSource, FileData, FILES_INLINE, FILES_INDEX>;
 type FileFree = chunked::ChunkedVec<KernelSource, u32, 4, 8>;
 
 // ---------------- per-mount contexts ----------------
-
-/// Per-mount counters. They used to be module globals; with one lock per
-/// mount they must live with the mount instead of racing across contexts.
-struct CtxStats {
-    data_alloc: u64,
-    write_calls: u64,
-    write_bytes: u64,
-    read_calls: u64,
-    read_bytes: u64,
-    ext_files: u64,
-    ext_total: u64,
-    ext_spilled: u64,
-    ext_hist: [u64; EXT_HIST_N],
-    size_hist: [u64; SIZE_HIST_N],
-}
-
-impl CtxStats {
-    const fn new() -> Self {
-        Self {
-            data_alloc: 0,
-            write_calls: 0,
-            write_bytes: 0,
-            read_calls: 0,
-            read_bytes: 0,
-            ext_files: 0,
-            ext_total: 0,
-            ext_spilled: 0,
-            ext_hist: [0; EXT_HIST_N],
-            size_hist: [0; SIZE_HIST_N],
-        }
-    }
-}
 
 /// One mount's engine state. The fields used to be module globals; they are
 /// grouped here so several mounts can run at once. Accessors below take a
@@ -556,13 +358,10 @@ impl CtxStats {
 struct Ctx {
     files: FileVec,
     file_free: FileFree,
-    store: Option<DataStore>,
     arena: SharedExtents,
     ns: Ns,
-    next_block: u64,
     data_next: u64,
     clone: bool,
-    stats: CtxStats,
 }
 
 static mut CTX: [MaybeUninit<Ctx>; MAX_CTX] = [const { MaybeUninit::uninit() }; MAX_CTX];
@@ -622,10 +421,6 @@ fn file_free_of(id: u32) -> Option<&'static mut FileFree> {
     unsafe { ctx_field!(id, file_free).map(|p| &mut *p) }
 }
 
-fn store_of(id: u32) -> Option<&'static mut DataStore> {
-    unsafe { ctx_field!(id, store).and_then(|p| (*p).as_mut()) }
-}
-
 fn arena_of(id: u32) -> Option<&'static mut SharedExtents> {
     unsafe { ctx_field!(id, arena).map(|p| &mut *p) }
 }
@@ -638,43 +433,19 @@ fn ns_of(id: u32) -> Option<&'static mut Ns> {
     unsafe { ctx_field!(id, ns).map(|p| &mut *p) }
 }
 
-fn next_block(id: u32) -> u64 {
-    unsafe {
-        match ctx_field!(id, next_block) {
-            Some(p) => {
-                let b = *p;
-                *p += 1;
-                b
-            }
-            None => 0,
-        }
-    }
-}
-
-/// Dense payload placement for the direct path: bytes are handed out
-/// sequentially, 8-byte aligned, instead of one 4 KiB block per file block.
-/// A clone always allocates a fresh private extent; it never reuses base data.
+/// Dense payload placement: bytes are handed out sequentially, 8-byte
+/// aligned for small extents and page aligned for extents >= 4 KiB so
+/// backing pages can be mapped directly. A clone always allocates a fresh
+/// private extent; it never reuses base data.
 fn dense_alloc(id: u32, len: u64) -> Option<u64> {
     let len = (len + 7) & !7;
     let clone = clone_of(id);
-    let hint = <KernelBackend as backend::DataBackend>::alloc_hint(id);
-    let align = core::cmp::max(hint.align, 8);
-    let shards = hint.shards.max(1) as u64;
+    let align = PAGE_SIZE as u64;
     unsafe {
         let p = ctx_field!(id, data_next)?;
         let mut off = *p;
-        if align > 8 {
-            if shards > 1 || len >= 4096 {
-                off = off.checked_add(align - 1)? & !(align - 1);
-            }
-            if shards > 1 {
-                if let Some(owner) = hint.owner {
-                    let rem = (off / align) % shards;
-                    let delta = ((owner as u64 + shards - rem) % shards) * align;
-
-                    off = off.checked_add(delta)?;
-                }
-            }
+        if len >= PAGE_SIZE as u64 {
+            off = off.checked_add(align - 1)? & !(align - 1);
         }
         let end = off.checked_add(len)?;
         if !clone && end >= BASE_LIMIT {
@@ -689,21 +460,19 @@ fn clone_of(id: u32) -> bool {
     unsafe { ctx_field!(id, clone).is_some_and(|p| *p) }
 }
 
-fn stats_of(id: u32) -> Option<&'static mut CtxStats> {
-    unsafe { ctx_field!(id, stats).map(|p| &mut *p) }
+unsafe fn read_at(ctx: u32, doff: u64, buf: *mut u8, len: usize) -> isize {
+    if doff >= BASE_LIMIT {
+        kfs_priv_read(ctx, doff - BASE_LIMIT, buf, len)
+    } else {
+        kfs_base_read(ctx, doff, buf, len)
+    }
 }
 
-// ---------------- statistics ----------------
-
-const EXT_HIST_N: usize = 16;
-const SIZE_HIST_N: usize = 8;
-
-/// Power-of-four size buckets starting at 4 KiB.
-fn size_bucket(size: u64) -> usize {
-    if size < 4096 {
-        0
+unsafe fn write_at(ctx: u32, doff: u64, buf: *const u8, len: usize) -> isize {
+    if doff >= BASE_LIMIT {
+        kfs_priv_write(ctx, doff - BASE_LIMIT, buf, len)
     } else {
-        (1 + ((size.ilog2() as usize - 12) / 4)).min(SIZE_HIST_N - 1)
+        kfs_base_write(ctx, doff, buf, len)
     }
 }
 
@@ -1082,12 +851,11 @@ pub extern "C" fn rustfs_ns_readdir(
 
 // ---------------- context lifecycle ----------------
 
-/// Create the engine state for context `id`. Clone contexts are direct-only:
-/// the LRU path does read-modify-write per block and would write base data.
+/// Create the engine state for context `id`.
 #[no_mangle]
-pub extern "C" fn rustfs_ctx_create(id: u32, mem_blocks: u64, clone: bool) -> bool {
+pub extern "C" fn rustfs_ctx_create(id: u32, clone: bool) -> bool {
     let _g = Guard::new(id);
-    if ctx_base(id).is_some() || (clone && mem_blocks != 0) {
+    if ctx_base(id).is_some() {
         return false;
     }
     let src = KernelSource;
@@ -1095,32 +863,16 @@ pub extern "C" fn rustfs_ctx_create(id: u32, mem_blocks: u64, clone: bool) -> bo
     let files = FileVec::new(src);
     let file_free = FileFree::new(src);
     let arena = SharedExtents::new(src);
-    let store = if mem_blocks == 0 {
-        None
-    } else {
-        let mem = chunked::ChunkedVec::<KernelSource, u8, DATA_CHUNKS, 0>::new(src);
-        match block::BlockStore::new(
-            FileBacking { ctx: id, clone },
-            mem,
-            mem_blocks as usize,
-        ) {
-            Ok(s) => Some(s),
-            Err(_) => return false,
-        }
-    };
     unsafe {
         let c = (core::ptr::addr_of_mut!(CTX) as *mut Ctx).add(id as usize);
         // Write fields in place: a full Ctx temporary would be a large
         // kernel-stack object, and each field is independent.
         core::ptr::addr_of_mut!((*c).files).write(files);
         core::ptr::addr_of_mut!((*c).file_free).write(file_free);
-        core::ptr::addr_of_mut!((*c).store).write(store);
         core::ptr::addr_of_mut!((*c).arena).write(arena);
         core::ptr::addr_of_mut!((*c).ns).write(ns);
-        core::ptr::addr_of_mut!((*c).next_block).write(1);
         core::ptr::addr_of_mut!((*c).data_next).write(0);
         core::ptr::addr_of_mut!((*c).clone).write(clone);
-        core::ptr::addr_of_mut!((*c).stats).write(CtxStats::new());
         CTX_USED[id as usize] = true;
     }
     true
@@ -1150,54 +902,13 @@ pub extern "C" fn rustfs_ctx_live() -> u32 {
     n
 }
 
-/// Drop one context and everything it owns: namespace stores, file extents,
-/// the extent arena, cached data blocks. Private chunks are returned to the
-/// kernel chunk registry; chunks still shared with the base image are skipped
-/// by `ChunkedVec`'s drop.
+/// Drop one context and everything it owns: namespace stores, file extents
+/// and the extent arena. Private chunks are returned to the kernel chunk
+/// registry; chunks still shared with the base image are skipped by
+/// `ChunkedVec`'s drop.
 #[no_mangle]
 pub extern "C" fn rustfs_ctx_destroy(id: u32) {
     let _g = Guard::new(id);
-    {
-        if let Some(st) = store_of(id) {
-            let _ = st.flush();
-            let s = st.stats();
-            unsafe {
-                kfs_report(
-                    s.reloads,
-                    s.evictions,
-                    s.writeback,
-                    s.bytes_written,
-                    s.bytes_read,
-                )
-            };
-        }
-    }
-    if let Some(s) = stats_of(id) {
-        let (bump, live) = arena_ref_of(id)
-            .map(|a| (a.bump as u64, a.live as u64))
-            .unwrap_or((0, 0));
-        unsafe {
-            kfs_report_extents(
-                s.ext_files,
-                s.ext_total,
-                s.ext_spilled,
-                bump,
-                live,
-                s.ext_hist.as_ptr(),
-                EXT_HIST_N as u32,
-                s.size_hist.as_ptr(),
-                SIZE_HIST_N as u32,
-            );
-            kfs_report_data(
-                s.write_calls,
-                s.write_bytes,
-                s.read_calls,
-                s.read_bytes,
-                s.data_alloc,
-                s.ext_total,
-            );
-        }
-    }
     let i = id as usize;
     if i < MAX_CTX {
         unsafe {
@@ -1238,8 +949,7 @@ pub extern "C" fn rustfs_file_hist(ctx: u32, counts: *mut u64, n: u32) -> i64 {
     total
 }
 
-/// Backing-file data range of one file for range-scoped fsync. Returns
-/// -EOPNOTSUPP for the legacy LRU store (its backing blocks are not extents).
+/// Backing-file data range of one file for range-scoped fsync.
 #[no_mangle]
 pub extern "C" fn rustfs_file_fsync_range(
     ctx: u32,
@@ -1250,9 +960,6 @@ pub extern "C" fn rustfs_file_fsync_range(
     let _g = Guard::new(ctx);
     if out_off.is_null() || out_len.is_null() {
         return -22;
-    }
-    if store_of(ctx).is_some() {
-        return -95;
     }
     let Some(files) = files_of(ctx) else { return -5 };
     let Some(fd) = files.get(h as usize) else { return -5 };
@@ -1352,13 +1059,13 @@ pub extern "C" fn rustfs_checkpoint(ctx: u32, dst: *mut u8, cap: usize) -> isize
     let out = unsafe { core::slice::from_raw_parts_mut(dst, cap) };
     let mut off = CK_PAYLOAD;
 
-    let (next_block, data_next) = unsafe {
-        match (ctx_field!(ctx, next_block), ctx_field!(ctx, data_next)) {
-            (Some(nb), Some(dn)) => (*nb, *dn),
-            _ => return -5,
+    let data_next = unsafe {
+        match ctx_field!(ctx, data_next) {
+            Some(dn) => *dn,
+            None => return -5,
         }
     };
-    put64(out, off, next_block);
+    put64(out, off, 0);
     put64(out, off + 8, data_next);
     let scalars = off;
     off += 16;
@@ -1464,7 +1171,6 @@ pub extern "C" fn rustfs_restore(ctx: u32, src: *const u8, len: usize) -> u32 {
         return 5;
     }
     let scal = meta(so, 16);
-    let next_block = get64(scal, 0);
     let data_next = get64(scal, 8);
 
     // Arena tail: the slot image span comes from its own metadata.
@@ -1514,10 +1220,6 @@ pub extern "C" fn rustfs_restore(ctx: u32, src: *const u8, len: usize) -> u32 {
     a.bump = bump;
     a.live = live;
     unsafe {
-        match ctx_field!(ctx, next_block) {
-            Some(p) => *p = next_block,
-            None => return 15,
-        }
         match ctx_field!(ctx, data_next) {
             // A clone's writes start at its own private offset.
             Some(p) => *p = if clone { 0 } else { data_next },
@@ -1570,7 +1272,6 @@ pub extern "C" fn rustfs_read(ctx: u32, h: u32, buf: *mut u8, n: usize, pos: u64
     let Some(fd) = files.get(h as usize) else {
         return -5;
     };
-    let cached = store_of(ctx).is_some();
     let mut done = 0;
 
     for seg in fd.map.segments_ctx(pos, n as u64, &ctx) {
@@ -1578,37 +1279,12 @@ pub extern "C" fn rustfs_read(ctx: u32, h: u32, buf: *mut u8, n: usize, pos: u64
         let l = seg.len as usize;
 
         match seg.doff {
-            Some(d) if !cached => {
+            Some(d) => {
                 let r = unsafe { read_at(ctx, d, buf.add(at), l) };
                 if r < 0 {
                     return if done > 0 { done as isize } else { -5 };
                 }
                 fill_zeros(buf, at + r as usize, l - r as usize);
-            }
-            Some(d) => {
-                let mut i = 0;
-
-                while i < l {
-                    let linear = d + i as u64;
-                    let id = linear / block::BLOCK as u64;
-                    let boff = (linear % block::BLOCK as u64) as usize;
-                    let take = core::cmp::min(block::BLOCK - boff, l - i);
-                    let Some(st) = store_of(ctx) else {
-                        return if done > 0 { done as isize } else { -5 };
-                    };
-                    let mut tmp = [0u8; block::BLOCK];
-                    if st.read_block(id, &mut tmp).is_err() {
-                        return if done > 0 { done as isize } else { -5 };
-                    }
-                    unsafe {
-                        core::ptr::copy_nonoverlapping(
-                            tmp.as_ptr().add(boff),
-                            buf.add(at + i),
-                            take,
-                        )
-                    };
-                    i += take;
-                }
             }
             None => unsafe { core::ptr::write_bytes(buf.add(at), 0, l) },
         }
@@ -1661,7 +1337,7 @@ fn next_reusable_start(ctx: u32, h: u32, off: u64, end: u64) -> u64 {
 
 /// Resolve the contiguous mapped run at a page-aligned file position for
 /// direct mmap. Returns backing data offset and available contiguous bytes.
-/// -EOPNOTSUPP for the LRU store, -ENOENT when not covered/aligned.
+/// -ENOENT when not covered/aligned.
 #[no_mangle]
 pub extern "C" fn rustfs_extent_run(
     ctx: u32,
@@ -1673,9 +1349,6 @@ pub extern "C" fn rustfs_extent_run(
     let _g = Guard::new(ctx);
     if out_off.is_null() || out_len.is_null() {
         return -22;
-    }
-    if store_of(ctx).is_some() {
-        return -95;
     }
     let Some(files) = files_of(ctx) else { return -5 };
     let Some(fd) = files.get(h as usize) else { return -5 };
@@ -1709,9 +1382,6 @@ pub extern "C" fn rustfs_read_segments(
     unsafe { kfs_stat_extent() };
     if doffs.is_null() || lens.is_null() || count.is_null() || max == 0 {
         return -22;
-    }
-    if store_of(ctx).is_some() {
-        return -95;
     }
     let Some(files) = files_of(ctx) else { return -5 };
     let Some(fd) = files.get(h as usize) else { return -5 };
@@ -1750,9 +1420,6 @@ pub extern "C" fn rustfs_write_prepare(
     unsafe { kfs_stat_extent() };
     if doffs.is_null() || lens.is_null() || is_new.is_null() || count.is_null() || max == 0 {
         return -22;
-    }
-    if store_of(ctx).is_some() {
-        return -95;
     }
     let Some(end) = pos.checked_add(len) else { return -75 };
     let mut off = pos;
@@ -1803,9 +1470,6 @@ pub extern "C" fn rustfs_write_commit(
 ) -> i64 {
     let _g = Guard::new(ctx);
     unsafe { kfs_stat_extent() };
-    if store_of(ctx).is_some() {
-        return -95;
-    }
     let Some(files) = files_of(ctx) else { return -5 };
     let Some(fd) = files.get_mut(h as usize) else { return -5 };
     match fd.map.insert_ctx(pos, doff, len, &ctx) {
@@ -1836,13 +1500,11 @@ fn dense_write(ctx: u32, h: u32, buf: *const u8, n: usize, pos: u64) -> isize {
     }
 
     let Some(d) = dense_alloc(ctx, want) else {
-        unsafe { kfs_trace(1, ctx as u64, want) };
         return -12;
     };
     // Write first: if the backing write fails the old mapping is untouched.
     let r = unsafe { write_at(ctx, d, buf, n) };
     if r != n as isize {
-        unsafe { kfs_trace(2, ctx as u64, r as u64) };
         return -5;
     }
     let Some(files) = files_of(ctx) else { return -5 };
@@ -1850,7 +1512,6 @@ fn dense_write(ctx: u32, h: u32, buf: *const u8, n: usize, pos: u64) -> isize {
         return -5;
     };
     if fd.map.insert_ctx(pos, d, want, &ctx).is_err() {
-        unsafe { kfs_trace(3, ctx as u64, want) };
         return -28;
     }
     n as isize
@@ -1868,85 +1529,14 @@ pub extern "C" fn rustfs_write(
     if buf.is_null() {
         return -22;
     }
-    if store_of(ctx).is_none() {
-        return dense_write(ctx, h, buf, n, pos);
-    }
-    let mut done = 0;
-
-    while done < n {
-        let cur = pos + done as u64;
-        let bstart = cur - cur % block::BLOCK as u64;
-        let boff = (cur % block::BLOCK as u64) as usize;
-        let take = core::cmp::min(block::BLOCK - boff, n - done);
-        let mapped = {
-            let Some(files) = files_of(ctx) else { return -5 };
-            let Some(fd) = files.get(h as usize) else { return -5 };
-            fd.map
-                .lookup_ctx(bstart, &ctx)
-                .filter(|(_, avail)| *avail >= block::BLOCK as u64)
-                .map(|(d, _)| d / block::BLOCK as u64)
-        };
-        let id = match mapped {
-            Some(id) => id,
-            None => {
-                let id = next_block(ctx);
-                let Some(files) = files_of(ctx) else { return -5 };
-                let Some(fd) = files.get_mut(h as usize) else { return -5 };
-                if fd
-                    .map
-                    .insert_ctx(bstart, id * block::BLOCK as u64, block::BLOCK as u64, &ctx)
-                    .is_err()
-                {
-                    return if done > 0 { done as isize } else { -12 };
-                }
-                id
-            }
-        };
-
-        let Some(st) = store_of(ctx) else {
-            return if done > 0 { done as isize } else { -5 };
-        };
-        let mut tmp = [0u8; block::BLOCK];
-
-        // A whole-block overwrite needs no read-modify-write.
-        if !(boff == 0 && take == block::BLOCK) && st.read_block(id, &mut tmp).is_err() {
-            return if done > 0 { done as isize } else { -5 };
-        }
-        unsafe {
-            core::ptr::copy_nonoverlapping(buf.add(done), tmp.as_mut_ptr().add(boff), take)
-        };
-        if st.write_block(id, &tmp).is_err() {
-            return if done > 0 { done as isize } else { -12 };
-        }
-        done += take;
-    }
-    done as isize
-}
-
-// ---------------- module-wide reporting ----------------
-
-#[no_mangle]
-pub extern "C" fn rustfs_stats() {
-    for id in 0..MAX_CTX as u32 {
-        if let Some(st) = store_of(id) {
-            let s = st.stats();
-            unsafe {
-                kfs_report(
-                    s.reloads,
-                    s.evictions,
-                    s.writeback,
-                    s.bytes_written,
-                    s.bytes_read,
-                )
-            };
-        }
-    }
+    dense_write(ctx, h, buf, n, pos)
 }
 
 #[no_mangle]
 pub extern "C" fn rustfs_exit() {
-    // Each context reports its own counters when it is destroyed.
     for id in 0..MAX_CTX as u32 {
-        rustfs_ctx_destroy(id);
+        if unsafe { CTX_USED[id as usize] } {
+            rustfs_ctx_destroy(id);
+        }
     }
 }

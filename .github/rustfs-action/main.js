@@ -77,7 +77,6 @@ function state(s) {
 
 const mountPoint = input("mount-point");
 const fallback = input("fallback", "true") === "true";
-const memBlocks = input("mem-blocks", "0");
 const reuseBacking = input("reuse-backing", "false") === "true";
 const checkpoint = input("checkpoint");
 const source =
@@ -525,7 +524,7 @@ async function main() {
   }
 
   const ti = process.hrtime.bigint();
-  const modArgs = ["insmod", ko, `rustfs_mem_blocks=${memBlocks}`];
+  const modArgs = ["insmod", ko, ];
   if (checkpoint) modArgs.push(`rustfs_checkpoint=${checkpoint}`);
   const insmodOk = run("sudo", modArgs);
   timing("insmod", ti);

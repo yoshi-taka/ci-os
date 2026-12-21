@@ -219,7 +219,7 @@ PY
 		timeout 1800 tar -cf "$TAR" -C "$SRC" . || fail "tar source tree"
 	fi
 
-	insmod "$KO" rustfs_mem_blocks=0 rustfs_checkpoint="$CKPT" || fail "insmod checkpoint creator"
+	insmod "$KO" rustfs_checkpoint="$CKPT" || fail "insmod checkpoint creator"
 	if [ "$N" -gt 0 ]; then
 		stamp "creating checkpoint via tar ingest (build=)"
 		timeout 1200 mount -t rustfs -o build="$TAR" "$BACK" "$CK_MNT" || fail "checkpoint build mount"
@@ -244,7 +244,7 @@ create_checkpoint
 
 # ---------------- load module for measurements ----------------
 stamp "loading module with rustfs_checkpoint=$CKPT"
-insmod "$KO" rustfs_mem_blocks=0 rustfs_checkpoint="$CKPT" || fail "insmod payload module"
+insmod "$KO" rustfs_checkpoint="$CKPT" || fail "insmod payload module"
 echo 1 > "$LP/rustfs_defer_release" || fail "set rustfs_defer_release=1"
 echo 0 > "$LP/rustfs_release_delay_ms" || fail "set rustfs_release_delay_ms=0"
 read -r LIVE_CTX_BASE < "$LP/rustfs_live_ctx" 2>/dev/null || LIVE_CTX_BASE=0

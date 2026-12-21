@@ -163,7 +163,7 @@ PY
 	rustfs-checkpoint)
 		CKPT=$WORK/rustfs.ckpt
 		BACK=$WORK/rustfs.backing
-		insmod "$RUSTFS_KO" rustfs_mem_blocks=0 rustfs_checkpoint="$CKPT" || exit 1
+		insmod "$RUSTFS_KO" rustfs_checkpoint="$CKPT" || exit 1
 		if [ ! -s "$CKPT" ]; then
 			p0=$(now)
 			rm -f "$BACK"

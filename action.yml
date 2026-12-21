@@ -10,10 +10,6 @@ inputs:
   checkpoint:
     description: Checkpoint image to restore (clone) instead of a fresh workspace
     required: false
-  mem-blocks:
-    description: Resident LRU blocks (0 = direct path, required for clones)
-    required: false
-    default: "0"
   reuse-backing:
     description: Explicitly allow appending to an existing non-empty backing file
     required: false

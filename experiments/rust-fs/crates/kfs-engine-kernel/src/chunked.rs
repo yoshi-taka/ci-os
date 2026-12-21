@@ -923,6 +923,7 @@ impl<S: ChunkSource + Clone, const INLINE: usize, const INDEX: usize>
     }
 }
 
+#[cfg(not(kernel_build))]
 impl<S: ChunkSource, const INLINE: usize, const INDEX: usize> crate::block::MemBlocks
     for ChunkedVec<S, u8, INLINE, INDEX>
 {

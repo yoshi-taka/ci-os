@@ -82,11 +82,11 @@ mount_fs() { # fs label [ext4_min_inodes]
 		mount -t tmpfs -o size="$TMPFS_SIZE" tmpfs "$MNT" || return 1
 		;;
 	rustfs|rustfs_old)
-		# Normal writer mount: rustfs_mem_blocks=0, no rustfs_checkpoint=.
+		# Normal writer mount:, no rustfs_checkpoint=.
 		local mod="$KO"
 		[ "$fs" = rustfs_old ] && mod="$KO_OLD"
 		[ -n "$mod" ] || return 1
-		insmod "$mod" rustfs_mem_blocks=0 || return 1
+		insmod "$mod" || return 1
 		CUR_IMG="$WORK/rustfs-$label.img"
 		if [ -z "${RUSTFS_MOUNT_SOURCE:-}" ]; then
 			truncate -s "${IMG_MB}M" "$CUR_IMG" || return 1
@@ -1177,7 +1177,7 @@ backend_mount() { # cfg label
 		truncate -s 1024M "$CUR_IMG" || return 1
 		loop=$(losetup --find --show "$CUR_IMG" 2>/dev/null) || return 1
 		CUR_LOOP="$loop"
-		insmod "$KO" rustfs_mem_blocks=0 || return 1
+		insmod "$KO" || return 1
 		RUSTFS_MOUNT_SOURCE="$loop"
 		RUSTFS_MOUNT_OPTS="backend=block"
 		mount -t rustfs -o "$RUSTFS_MOUNT_OPTS" "$loop" "$MNT" || return 1

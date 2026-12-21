@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Two data cache paths through the VFS: direct pass-through and bounded LRU.
+# Minimal VFS filesystem: one direct dense data path.
 # Must run as root (insmod/mount). Usage: sudo bash run.sh [outdir]
 set -uo pipefail
 
@@ -294,16 +294,8 @@ run_mode() {
 	rm -f "$RIMG"
 }
 
-for mode in ${MODES:-direct lru4 lru16}; do
-	case $mode in
-	direct) run_mode direct rustfs_mem_blocks=0 ;;
-	lru4) run_mode lru4 rustfs_mem_blocks=4 ;;
-	lru16) run_mode lru16 rustfs_mem_blocks=16 ;;
-	*) fail "unknown mode $mode" ;;
-	esac
-done
+run_mode direct
 # Capture now: later lifecycle churn can rotate the dmesg ring.
-EVICTIONS=$(dmesg | grep -o 'evictions=[0-9]*' | tail -1 | cut -d= -f2)
 
 # Checkpoint: mount 1 creates and saves. Later mounts are clones: they see the
 # saved state, may change it privately, and never write the base back.
@@ -312,7 +304,7 @@ CIMG=/tmp/rustfs-ckpt.img
 CKBACK=/tmp/rustfs-ckpt-backing.img
 rm -f "$CIMG" "$CKBACK"
 truncate -s 256M "$CKBACK"
-insmod "$HERE/rustfs_probe.ko" rustfs_mem_blocks=0 rustfs_checkpoint="$CIMG" || fail "checkpoint insmod"
+insmod "$HERE/rustfs_probe.ko" rustfs_checkpoint="$CIMG" || fail "checkpoint insmod"
 # Build the image directly from a directory through a tar stream: no VFS
 # inode/dentry is created per source entry.
 BSRC=/tmp/rustfs-build-src
@@ -589,8 +581,8 @@ DCL=/tmp/rustfs-direct-clone2
 rm -rf "$DCL"; mkdir -p "$DCL"
 rm -f "$DCK" "$DBACK" "$DBACK".priv.*
 truncate -s 128M "$DBACK"
-insmod "$HERE/rustfs_probe.ko" rustfs_mem_blocks=0 rustfs_checkpoint="$DCK" || fail "direct ckpt insmod"
-mount -t rustfs -o backend=single,mmap_direct=1 "$DBACK" "$MNT" || fail "direct base mount"
+insmod "$HERE/rustfs_probe.ko" rustfs_checkpoint="$DCK" || fail "direct ckpt insmod"
+mount -t rustfs "$DBACK" "$MNT" || fail "direct base mount"
 python3 - "$MNT/data" <<'PY' || fail "direct base io"
 import mmap, os, sys
 p = sys.argv[1]
@@ -615,8 +607,8 @@ assert got[32768:] == b"\0" * (65536 - 32768)
 PY
 umount "$MNT" || fail "direct base umount"
 DBACKSUM=$(sha256sum "$DBACK" | cut -d' ' -f1)
-mount -t rustfs -o backend=single,mmap_direct=1 "$DBACK" "$MNT" || fail "direct clone1 mount"
-mount -t rustfs -o backend=single,mmap_direct=1 "$DBACK" "$DCL" || fail "direct clone2 mount"
+mount -t rustfs "$DBACK" "$MNT" || fail "direct clone1 mount"
+mount -t rustfs "$DBACK" "$DCL" || fail "direct clone2 mount"
 python3 - "$MNT/data" "$DCL/data" <<'PY' || fail "direct clone cow"
 import mmap, os, sys
 p1, p2 = sys.argv[1:]
@@ -668,7 +660,7 @@ mkdir -p "$SMALL"
 mount -t tmpfs -o size=2m tmpfs "$SMALL" || fail "small tmpfs mount"
 SMBACK=$SMALL/backing.img
 SMCKPT=$SMALL/ckpt.img
-insmod "$HERE/rustfs_probe.ko" rustfs_mem_blocks=0 rustfs_checkpoint="$SMCKPT" || fail "small insmod"
+insmod "$HERE/rustfs_probe.ko" rustfs_checkpoint="$SMCKPT" || fail "small insmod"
 mount -t rustfs "$SMBACK" "$MNT" || fail "small mount1"
 python3 - "$MNT/keep" <<'PY' || fail "small keep write"
 import sys
@@ -775,33 +767,14 @@ os.unlink(os.path.join(root, "b.bin"))
 PY
 	rm -rf "$dir"
 }
-for spec in "backend=multi,shards=4" "backend=cpu,shards=4" "backend=mem" "backend=direct" "backend=single,mmap_direct=1" "backend=multi,shards=4,mmap_direct=1" "backend=mem,mem_storage=pagecache"; do
-	rm -f /tmp/rustfs-be.img /tmp/rustfs-be.img.b*
-	insmod "$HERE/rustfs_probe.ko" rustfs_mem_blocks=0 || fail "be insmod $spec"
-	truncate -s 64M /tmp/rustfs-be.img
-	mount -t rustfs -o "$spec" /tmp/rustfs-be.img "$MNT" || fail "be mount $spec"
-	be_check "$spec"
-	umount "$MNT" || fail "be umount $spec"
-	rmmod rustfs_probe || fail "be rmmod $spec"
-	rm -f /tmp/rustfs-be.img /tmp/rustfs-be.img.b*
-done
-if command -v losetup >/dev/null 2>&1 && losetup -f >/dev/null 2>&1; then
-	rm -f /tmp/rustfs-be-block.img
-	truncate -s 64M /tmp/rustfs-be-block.img
-	LOOP=$(losetup --find --show /tmp/rustfs-be-block.img) || LOOP=
-	if [ -n "${LOOP:-}" ]; then
-		insmod "$HERE/rustfs_probe.ko" rustfs_mem_blocks=0 || fail "be block insmod"
-		mount -t rustfs -o backend=block "$LOOP" "$MNT" || fail "be block mount"
-		be_check "block"
-		umount "$MNT" || fail "be block umount"
-		rmmod rustfs_probe || fail "be block rmmod"
-		losetup -d "$LOOP" || true
-	fi
-	rm -f /tmp/rustfs-be-block.img
-fi
-
-[ "${EVICTIONS:-0}" -gt 0 ] || fail "no cache evictions in LRU mode"
-cat "$CSV"
+rm -f /tmp/rustfs-be.img /tmp/rustfs-be.img.b*
+insmod "$HERE/rustfs_probe.ko" || fail "be insmod"
+truncate -s 64M /tmp/rustfs-be.img
+mount -t rustfs /tmp/rustfs-be.img "$MNT" || fail "be mount"
+be_check single
+umount "$MNT" || fail "be umount"
+rmmod rustfs_probe || fail "be rmmod"
+rm -f /tmp/rustfs-be.img /tmp/rustfs-be.img.b*
 
 dmesg | grep -E "rustfs" | tee "$OUT/dmesg.txt"
 grep -E 'WARNING:|BUG:|Oops|general protection|Unable to handle' "$OUT/dmesg.txt" \
