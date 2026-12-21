@@ -5,6 +5,11 @@
 > **[install-eval.md](install-eval.md)** を優先してください。install の再現性ある劣化はなく、
 > post-intro は Action ≤ ext4 でした。本ファイルの B 節は cross-runner job-level 参考値として残し、
 > 「小さい fixture のため」という旧解釈は撤回します。
+>
+> **Action step 起動固定費の追記**: x86_64 の「Action実行 step wall 1.5–3.4 s」の内訳は
+> **[action-overhead.md](action-overhead.md)** に分離しました。これは tmpdskfs の内部処理ではなく、
+> 最初の Action 出力までの Node/runner 起動と runner の一時停止（同じ job の `echo` step も
+> 460–693 ms）でした。Action 自身の内部処理は中央値 55–75 ms（範囲 36–83 ms）で、余分な tmpdskfs 固有処理はありません。
 
 対象は最小構成を確定した最新 RustFS（product code `3383750` / branch commit `10fa425`）です。
 新しい機能・最適化機構は追加せず、既存ベンチマークと公開 Action を使って評価しました。
@@ -407,6 +412,11 @@
   別途計測した導入固定費は Action 取得 543.6 ms arm64 / 1629.6 ms x86（fresh runner 5 回中央値、
   range 423–2023 ms）、action script verify/insmod/mount 合計 54.7 / 71.7 ms、Action post wrapper の
   cleanup 差 約 24–30 ms です。固定費は post-intro 性能と分離して扱います。
+  `action-overhead.md` の分離測定では、x86 の Action実行 step wall 1.5–3.4 s は Action 開始前の
+  Node/runner 起動と runner 一時停止で、Action 内部は 64.5–121.6 ms でした。warm の同一 runner
+  比較は通常 shell 14–17 ms、空 JS Action 31–32 ms、空 composite 18–19 ms、tmpdskfs Action
+  95–100 ms です。Action 取得 0.4–1.7 s、cold Node 起動（x86 約 170–200 ms）、2–3 秒級の
+  runner 停止は GitHub Actions の固定費・制約であり、tmpdskfs 固有の余分な処理はありません。
 - **mmap read / write_touch**: cold/warm read fault は ext4 より遅く、arm64 では tmpfs より遅い
   （arm64 cold 372 vs ext4 74 / tmpfs 224 ns/page、x86 157 vs 81 / 142）。
   writable mmap の write_msync は ext4 より速い（arm64 19.7µs vs 60.6µs、x86 10.6 vs 31.6µs）
@@ -496,5 +506,7 @@ Action 自体の固定費（取得・検証/load・mount・cleanup）は `instal
 - **再現方法**: `final-fs-eval.yml`（branch `final-eval` / main 登録）、`final-action-eval.yml`、
   `install-eval.yml`（`results/final-eval/install/`）。実行スクリプトは
   `experiments/bench/fs_body_eval.sh`、`action_eval_step.sh`、`action_eval_snapshot.sh`、
-  `install_compare.sh`、`install_trace_summary.py`、fixture は `action_fixture/` と `dep_fixture/`。
+  `install_compare.sh`、`install_trace_summary.py`、`action_overhead_summary.py`、fixture は
+  `action_fixture/`、`dep_fixture/`、`empty_js_action/`、`empty_composite_action/`。
+  workflow は `action-overhead-eval.yml` / `action-overhead-isolation.yml`。
   生 data と summary は `results/final-eval/` に固定しています。

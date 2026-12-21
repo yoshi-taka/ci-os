@@ -79,7 +79,9 @@ post-intro 処理なし）。単位 ms、中央値 [最小–最大]。
 
 - Action 取得と Action runner の Node 起動は platform/network 依存でばらつきます（特に x86_64 の
   Action実行 step wall は 1.5–3.4 s）。action script 自身の検証・load・mount は 55–72 ms で、
-  FS の dependency install 性能とは独立です。
+  FS の dependency install 性能とは独立です。この step wall の差は別評価
+  **[action-overhead.md](action-overhead.md)** で分離し、Action 内部ではなく Node/runner 起動と
+  runner の一時停止（同じ job の `echo` step も 460–693 ms）であることを確認しました。
 - **B 手動 mount と C Action mount の固定費（同一 runner 内、registry-offline の中央値）**:
 
 | 項目 | arm64 B manual | arm64 C action | x86_64 B manual | x86_64 C action |

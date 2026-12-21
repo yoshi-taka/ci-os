@@ -1,0 +1,94 @@
+action-acquire-arm64-r5	Set up job	﻿2026-12-21T22:08:40.4072130Z Current runner version: '2.338.2'
+action-acquire-arm64-r5	Set up job	2026-12-21T22:08:40.4105055Z ##[group]Runner Image Provisioner
+action-acquire-arm64-r5	Set up job	2026-12-21T22:08:40.4106170Z Hosted Compute Agent
+action-acquire-arm64-r5	Set up job	2026-12-21T22:08:40.4106794Z Version: 20261207.648
+action-acquire-arm64-r5	Set up job	2026-12-21T22:08:40.4107520Z Commit: 28fb6ac5947595b6550f32bd231881ac121b6eb5
+action-acquire-arm64-r5	Set up job	2026-12-21T22:08:40.4108353Z Build Date: 2026-12-07T12:11:09Z
+action-acquire-arm64-r5	Set up job	2026-12-21T22:08:40.4109223Z Worker ID: {4ed3964f-53d2-46b4-a462-1d62f37d98e6}
+action-acquire-arm64-r5	Set up job	2026-12-21T22:08:40.4110406Z Region: northcentralus
+action-acquire-arm64-r5	Set up job	2026-12-21T22:08:40.4111131Z Cloud: Azure
+action-acquire-arm64-r5	Set up job	2026-12-21T22:08:40.4111704Z ##[endgroup]
+action-acquire-arm64-r5	Set up job	2026-12-21T22:08:40.4114067Z ##[group]Operating System
+action-acquire-arm64-r5	Set up job	2026-12-21T22:08:40.4114780Z Ubuntu
+action-acquire-arm64-r5	Set up job	2026-12-21T22:08:40.4115319Z 24.04.5
+action-acquire-arm64-r5	Set up job	2026-12-21T22:08:40.4115933Z LTS
+action-acquire-arm64-r5	Set up job	2026-12-21T22:08:40.4116503Z ##[endgroup]
+action-acquire-arm64-r5	Set up job	2026-12-21T22:08:40.4117138Z ##[group]Runner Image
+action-acquire-arm64-r5	Set up job	2026-12-21T22:08:40.4117840Z Image: ubuntu-24.04-arm
+action-acquire-arm64-r5	Set up job	2026-12-21T22:08:40.4118454Z Version: 20261213.212.1
+action-acquire-arm64-r5	Set up job	2026-12-21T22:08:40.4119775Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24-arm64/20261213.212/images/ubuntu/Ubuntu2404-Arm64-Readme.md
+action-acquire-arm64-r5	Set up job	2026-12-21T22:08:40.4122158Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24-arm64%2F20261213.212
+action-acquire-arm64-r5	Set up job	2026-12-21T22:08:40.4123208Z ##[endgroup]
+action-acquire-arm64-r5	Set up job	2026-12-21T22:08:40.4124458Z ##[group]GITHUB_TOKEN Permissions
+action-acquire-arm64-r5	Set up job	2026-12-21T22:08:40.4128399Z Contents: read
+action-acquire-arm64-r5	Set up job	2026-12-21T22:08:40.4129151Z Metadata: read
+action-acquire-arm64-r5	Set up job	2026-12-21T22:08:40.4129862Z ##[endgroup]
+action-acquire-arm64-r5	Set up job	2026-12-21T22:08:40.4133624Z Secret source: Actions
+action-acquire-arm64-r5	Set up job	2026-12-21T22:08:40.4134707Z Cache mode: write
+action-acquire-arm64-r5	Set up job	2026-12-21T22:08:40.4136180Z Prepare workflow directory
+action-acquire-arm64-r5	Set up job	2026-12-21T22:08:40.4549766Z Prepare all required actions
+action-acquire-arm64-r5	Set up job	2026-12-21T22:08:40.4624513Z Getting action download info
+action-acquire-arm64-r5	Set up job	2026-12-21T22:08:40.8017884Z Download action repository 'yoshi-taka/ci-os@instant-clone-kernel' (SHA:0860dcf4e9a6ea1aa7035a2bef93f465ce60e4e2)
+action-acquire-arm64-r5	Set up job	2026-12-21T22:08:41.4126347Z Download action repository 'actions/upload-artifact@v4' (SHA:ea165f8d65b6e75b540449e92b4886f43607fa02)
+action-acquire-arm64-r5	Set up job	2026-12-21T22:08:41.6274751Z Complete job name: action-acquire-arm64-r5
+action-acquire-arm64-r5	mount through public Action (real uses:)	﻿2026-12-21T22:08:41.7373021Z ##[group]Run yoshi-taka/ci-os@instant-clone-kernel
+action-acquire-arm64-r5	mount through public Action (real uses:)	2026-12-21T22:08:41.7374968Z with:
+action-acquire-arm64-r5	mount through public Action (real uses:)	2026-12-21T22:08:41.7376020Z   mount-point: /home/runner/work/_temp/ws
+action-acquire-arm64-r5	mount through public Action (real uses:)	2026-12-21T22:08:41.7377132Z   fallback: false
+action-acquire-arm64-r5	mount through public Action (real uses:)	2026-12-21T22:08:41.7377959Z   reuse-backing: false
+action-acquire-arm64-r5	mount through public Action (real uses:)	2026-12-21T22:08:41.7379421Z ##[endgroup]
+action-acquire-arm64-r5	mount through public Action (real uses:)	2026-12-21T22:08:41.7940749Z rustfs-action: hash_ms=4.1
+action-acquire-arm64-r5	mount through public Action (real uses:)	2026-12-21T22:08:41.7952406Z rustfs-action: modinfo_ms=2.7
+action-acquire-arm64-r5	mount through public Action (real uses:)	2026-12-21T22:08:41.8020776Z rustfs-action: sigstore_verify_ms=5.4
+action-acquire-arm64-r5	mount through public Action (real uses:)	2026-12-21T22:08:41.8022045Z rustfs-action: verify_ms=23
+action-acquire-arm64-r5	mount through public Action (real uses:)	2026-12-21T22:08:41.8024095Z Using bundled module rustfs_probe-7.0.0-1020-azure-arm64-r1.ko (91b5753526ede13c1da6827e1fba39dbc24837a9d5247f5a9a89d196672a0917)
+action-acquire-arm64-r5	mount through public Action (real uses:)	2026-12-21T22:08:41.8114140Z rustfs-action: insmod_ms=9.1
+action-acquire-arm64-r5	mount through public Action (real uses:)	2026-12-21T22:08:41.8232511Z rustfs-action: mount_ms=10.1
+action-acquire-arm64-r5	mount through public Action (real uses:)	2026-12-21T22:08:41.8323626Z RustFS workspace mounted at /home/runner/work/_temp/ws (module-source=prebuilt, module-origin=bundled, verify_ms=23;insmod_ms=9.1;mount_ms=10.1;total_ms=57.3)
+action-acquire-arm64-r5	record action outputs	﻿2026-12-21T22:08:41.8553690Z ##[group]Run set -euo pipefail
+action-acquire-arm64-r5	record action outputs	2026-12-21T22:08:41.8555043Z ^[[36;1mset -euo pipefail^[[0m
+action-acquire-arm64-r5	record action outputs	2026-12-21T22:08:41.8555992Z ^[[36;1mmkdir -p "$RUNNER_TEMP/acquire"^[[0m
+action-acquire-arm64-r5	record action outputs	2026-12-21T22:08:41.8557090Z ^[[36;1m{^[[0m
+action-acquire-arm64-r5	record action outputs	2026-12-21T22:08:41.8557844Z ^[[36;1m  echo "arch=arm64"^[[0m
+action-acquire-arm64-r5	record action outputs	2026-12-21T22:08:41.8558858Z ^[[36;1m  echo "rep=5"^[[0m
+action-acquire-arm64-r5	record action outputs	2026-12-21T22:08:41.8559738Z ^[[36;1m  echo "mounted=true"^[[0m
+action-acquire-arm64-r5	record action outputs	2026-12-21T22:08:41.8560920Z ^[[36;1m  echo "fallback=false"^[[0m
+action-acquire-arm64-r5	record action outputs	2026-12-21T22:08:41.8562036Z ^[[36;1m  echo "module_source=prebuilt"^[[0m
+action-acquire-arm64-r5	record action outputs	2026-12-21T22:08:41.8563242Z ^[[36;1m  echo "module_origin=bundled"^[[0m
+action-acquire-arm64-r5	record action outputs	2026-12-21T22:08:41.8564694Z ^[[36;1m  echo "timings=verify_ms=23;insmod_ms=9.1;mount_ms=10.1;total_ms=57.2"^[[0m
+action-acquire-arm64-r5	record action outputs	2026-12-21T22:08:41.8566021Z ^[[36;1m  uname -r^[[0m
+action-acquire-arm64-r5	record action outputs	2026-12-21T22:08:41.8566925Z ^[[36;1m} > "$RUNNER_TEMP/acquire/action.txt"^[[0m
+action-acquire-arm64-r5	record action outputs	2026-12-21T22:08:41.8568036Z ^[[36;1mtest "true" = true^[[0m
+action-acquire-arm64-r5	record action outputs	2026-12-21T22:08:41.8568967Z ^[[36;1mtest "false" = false^[[0m
+action-acquire-arm64-r5	record action outputs	2026-12-21T22:08:41.8569943Z ^[[36;1mtest "prebuilt" = prebuilt^[[0m
+action-acquire-arm64-r5	record action outputs	2026-12-21T22:08:41.8571947Z ^[[36;1mecho test > "$RUNNER_TEMP/ws/probe"^[[0m
+action-acquire-arm64-r5	record action outputs	2026-12-21T22:08:41.8573102Z ^[[36;1mtest "$(cat "$RUNNER_TEMP/ws/probe")" = test^[[0m
+action-acquire-arm64-r5	record action outputs	2026-12-21T22:08:41.8612893Z shell: /usr/bin/bash -e {0}
+action-acquire-arm64-r5	record action outputs	2026-12-21T22:08:41.8614148Z ##[endgroup]
+action-acquire-arm64-r5	upload acquire result	﻿2026-12-21T22:08:41.8894372Z ##[group]Run actions/upload-artifact@v4
+action-acquire-arm64-r5	upload acquire result	2026-12-21T22:08:41.8895680Z with:
+action-acquire-arm64-r5	upload acquire result	2026-12-21T22:08:41.8896510Z   name: install-acquire-arm64-r5
+action-acquire-arm64-r5	upload acquire result	2026-12-21T22:08:41.8897630Z   path: /home/runner/work/_temp/acquire/
+action-acquire-arm64-r5	upload acquire result	2026-12-21T22:08:41.8898620Z   retention-days: 30
+action-acquire-arm64-r5	upload acquire result	2026-12-21T22:08:41.8900663Z   if-no-files-found: warn
+action-acquire-arm64-r5	upload acquire result	2026-12-21T22:08:41.8901618Z   compression-level: 6
+action-acquire-arm64-r5	upload acquire result	2026-12-21T22:08:41.8902780Z   overwrite: false
+action-acquire-arm64-r5	upload acquire result	2026-12-21T22:08:41.8903703Z   include-hidden-files: false
+action-acquire-arm64-r5	upload acquire result	2026-12-21T22:08:41.8904596Z ##[endgroup]
+action-acquire-arm64-r5	upload acquire result	2026-12-21T22:08:42.0374438Z (node:2175) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+action-acquire-arm64-r5	upload acquire result	2026-12-21T22:08:42.0376601Z (Use `node --trace-deprecation ...` to show where the warning was created)
+action-acquire-arm64-r5	upload acquire result	2026-12-21T22:08:42.0434442Z With the provided path, there will be 1 file uploaded
+action-acquire-arm64-r5	upload acquire result	2026-12-21T22:08:42.0470391Z Artifact name is valid!
+action-acquire-arm64-r5	upload acquire result	2026-12-21T22:08:42.0500992Z Root directory input is valid!
+action-acquire-arm64-r5	upload acquire result	2026-12-21T22:08:42.2831480Z Beginning upload of artifact content to blob storage
+action-acquire-arm64-r5	upload acquire result	2026-12-21T22:08:42.3006197Z (node:2175) [DEP0169] DeprecationWarning: `url.parse()` behavior is not standardized and prone to errors that have security implications. Use the WHATWG URL API instead. CVEs are not issued for `url.parse()` vulnerabilities.
+action-acquire-arm64-r5	upload acquire result	2026-12-21T22:08:42.4196119Z Uploaded bytes 267
+action-acquire-arm64-r5	upload acquire result	2026-12-21T22:08:42.4569293Z Finished uploading artifact content to blob storage!
+action-acquire-arm64-r5	upload acquire result	2026-12-21T22:08:42.4573504Z SHA256 digest of uploaded artifact zip is a4ea62f215102b5bf63981b59efc33dddef1390c8c82527f7318e577e26ebad2
+action-acquire-arm64-r5	upload acquire result	2026-12-21T22:08:42.4575364Z Finalizing artifact upload
+action-acquire-arm64-r5	upload acquire result	2026-12-21T22:08:42.8077984Z Artifact install-acquire-arm64-r5.zip successfully finalized. Artifact ID 17483504178
+action-acquire-arm64-r5	upload acquire result	2026-12-21T22:08:42.8080754Z Artifact install-acquire-arm64-r5 has been successfully uploaded! Final size is 267 bytes. Artifact ID is 17483504178
+action-acquire-arm64-r5	upload acquire result	2026-12-21T22:08:42.8084009Z Artifact download URL: https://github.com/yoshi-taka/ci-os/actions/runs/50910905573/artifacts/17483504178
+action-acquire-arm64-r5	Post mount through public Action (real uses:)	﻿2026-12-21T22:08:42.8311053Z Post job cleanup.
+action-acquire-arm64-r5	Complete job	﻿2026-12-21T22:08:42.9007719Z Cleaning up orphan processes
+action-acquire-arm64-r5	Complete job	2026-12-21T22:08:42.9566687Z ##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/upload-artifact@v4. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/

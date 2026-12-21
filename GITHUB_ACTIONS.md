@@ -170,6 +170,13 @@ anything.
 - Checkpoint creation uses tar ingest (`build=`); the experimental directory-ingest
   option has been removed.
 - Lazy Restore is a separate experiment and is not part of this action.
+- GitHub-hosted runner fixed costs are recorded separately in
+  `results/final-eval/action-overhead.md`: Action repository acquisition is about
+  0.4-1.7 s (median 0.68-0.83 s); the first cold Node24 action launch is about
+  0.17-0.20 s median on x86_64 / 0.03 s on arm64; and runner stalls can add
+  0.6-3.5 s to any step (shell, empty JS action, checkout or tmpdskfs). The
+  action's own internal verify+insmod+mount is only 36-83 ms (median 51-75 ms)
+  and contains no extra tmpdskfs-specific processing.
 
 ## Supported kernels
 
@@ -249,3 +256,7 @@ is charged to the job. The shared image itself is outside the cgroup
 - `.github/workflows/module-release.yml`: multi-kernel attested module release.
 - `.github/workflows/lifecycle-sweep.yml`, `.github/workflows/action-compare.yml`:
   CI drivers for the lifecycle and comparison benchmarks.
+- `.github/workflows/action-overhead-eval.yml`,
+  `.github/workflows/action-overhead-isolation.yml` +
+  `experiments/bench/action_overhead_summary.py`: same-runner shell / empty JS /
+  empty composite / tmpdskfs Action startup fixed-cost evaluation.

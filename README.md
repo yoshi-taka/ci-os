@@ -82,12 +82,26 @@ Core mutex 分割は製品経路に含めていません。
     前回の job-level 値 558→1154 ms / 955→1552 ms は cross-runner 雑音で再現せず、原因ではありません。
   - 導入後（checkout/install/build/test）の Action/ext4 比は x86_64 0.942–0.983、
     arm64 0.974–0.989（全 6 条件で Action ≤ ext4）。小規模CIでも ext4 同等以上です。
-  - 導入固定費は分離評価: Action 取得 543.6 ms arm64 / 1629.6 ms x86_64（fresh runner 5 回中央値、
-    range 423–2023 ms）、action script の verify/insmod/mount 合計 54.7 / 71.7 ms、
+  - 導入固定費は分離評価（install-eval acquire job）: Action 取得 543.6 ms arm64 / 1629.6 ms x86_64
+    （fresh runner 5 回中央値、range 423–2023 ms）、action script の verify/insmod/mount 合計 54.7 / 71.7 ms、
     manual との cleanup 差 約 24–30 ms。これらは post-intro 性能とは別軸です。
   - syscall 分解では offline→online の network syscall が 6–9→106–156 calls、wait が増える一方、
     file 生成数・bytes・symlink/hardlink・fsync・cache 状態・FS/mount 先は A/B/C で同一でした。
     新しいキャッシュ、世代管理、CAS、GC、追加データ構造は導入していません。
+- **Action step 起動固定費・Node 起動の分解** — `action-overhead` run `50914473144`（同一 runner
+  50 job）と `50914881115`（分離 30 job）。空 JS Action / 空 composite Action / 通常 shell /
+  tmpdskfs Action を同一 runner で比較し、Action 取得・runner 起動・Node 起動・verify/insmod/mount
+  を分離しました。詳細は **[results/final-eval/action-overhead.md](results/final-eval/action-overhead.md)**。
+  - 前回 x86_64 の「Action実行 step wall 1.5–3.4 s」（中央値 3.18 s）は tmpdskfs の処理ではなく、
+    最初の Action 出力までの Node/runner 起動と runner の一時停止でした。Action 自身の内部時間は
+    中央値 71.8 ms [64.5–121.6] で、同じ job の `echo` のみの step も 460–693 ms かかっていました。
+  - 同一 runner 比較では warm の step wall は通常 shell 14–17 ms、空 JS Action 31–32 ms、
+    空 composite 18–19 ms、tmpdskfs Action 95–100 ms（うち内部 verify+insmod+mount 52–58 ms）。
+    x86 cold の tmpdskfs は 287 ms（最初の Node 起動約 172 ms を含む）。2–3 秒級の外れ値は
+    shell / 空 JS / checkout / tmpdskfs のすべてに散発し、tmpdskfs 固有ではありません。
+  - tmpdskfs 固有の内部処理は verify（bundle 展開・hash・modinfo・Sigstore）約 16–36 ms、
+    insmod 約 6–10 ms、mount 約 6–9 ms で、すべて必要な処理です。余分な処理はなく、FS/Action 本体は
+    変更していません。Action 取得 0.4–1.7 s、runner/Node 起動、一時停止は GitHub Actions の制約として記録します。
 - **結論の要約**: FS 本体は小ファイル metadata / readdir / 1M-file scaling / 低メモリ /
   disk allocation で優位、mmap read では不利です。小規模CIの導入後性能も ext4 同等以上で、
   Action の固定費（Action 取得・検証/load/mount・cleanup）だけを別軸で扱います。
