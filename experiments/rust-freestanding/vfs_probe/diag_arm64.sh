@@ -17,13 +17,20 @@ if [ -d "$tr" ]; then
 		echo > "$tr/kprobe_events" 2>/dev/null || true
 		for spec in \
 			"p:iter rustfs_write_iter" \
-			"p:wp rustfs_write_prepare" \
-			"r:wpr rustfs_write_prepare" \
-			"p:wc rustfs_write_commit" \
-			"r:wcr rustfs_write_commit" \
+			"r:iterr rustfs_write_iter" \
 			"p:lock kfs_lock" \
+			"r:lockr kfs_lock" \
+			"p:unl kfs_unlock" \
+			"r:unlr kfs_unlock" \
+			"p:st kfs_stat_extent" \
 			"p:copy kfs_stat_copy" \
-			"p:back kfs_stat_backing_call"; do
+			"p:back kfs_stat_backing_call" \
+			"p:vfs vfs_iter_write" \
+			"p:adv iov_iter_advance" \
+			"p:gc generic_write_checks" \
+			"p:fm file_modified" \
+			"p:wp rustfs_write_prepare" \
+			"p:wc rustfs_write_commit"; do
 			echo "$spec" >> "$tr/kprobe_events" 2>> /tmp/kprobe.err || echo "kprobe fail: $spec" >> /tmp/kprobe.err
 		done
 		echo 1 > "$tr/events/kprobes/enable" 2>/dev/null || true
@@ -81,6 +88,10 @@ if [ -e "/proc/$p" ]; then
 	fi
 	echo SECTION_kprobe_profile
 	timeout -k 1 2 cat "$tr/kprobe_profile" 2>/dev/null || true
+	echo SECTION_error_log
+	timeout -k 1 2 cat "$tr/error_log" 2>/dev/null || true
+	echo SECTION_kallsyms
+	timeout -k 1 2 grep -E "rustfs_write|kfs_|rustfs_backing" /proc/kallsyms || true
 fi
 echo DIAG_DONE
 exit 0
