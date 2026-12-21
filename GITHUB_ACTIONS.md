@@ -24,7 +24,7 @@ jobs:
           ( cd "${{ runner.temp }}/ws" && make )
 ```
 
-Inputs: `mount-point` (required), `source`, `checkpoint`, `mem-blocks`
+Inputs: `mount-point` (required), `source`, `checkpoint`
 (default 0), `reuse-backing` (default false), `prebuilt-module`,
 `prebuilt-sha256`, `fallback` (default true).
 Outputs: `mounted`, `fallback`, `module-source` (`prebuilt`, `build`, or
@@ -98,11 +98,11 @@ anything.
 - One RustFS workspace per job (the post step tracks one mount).
 - `sudo` is required; GitHub-hosted runners provide it without a password.
 - Kernel headers and `rustc` are needed only when the source-build path runs.
-- Clone mounts are direct-path only (`mem-blocks: 0`).
+- All mounts use the one direct dense data path; there is no Rust-side LRU cache.
 - Not a complete POSIX filesystem; unsupported operations fail with their
   usual errno. There is no crash recovery or generation management.
-- The directory-ingest mount option is experimental and disabled by default
-  (it has shown intermittent D-state hangs); tar ingest is the stable path.
+- Checkpoint creation uses tar ingest (`build=`); the experimental directory-ingest
+  option has been removed.
 - Lazy Restore is a separate experiment and is not part of this action.
 
 ## Supported kernels

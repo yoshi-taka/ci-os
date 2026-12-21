@@ -874,8 +874,7 @@ static ssize_t rustfs_backing_write_kbuf(struct rustfs_mount *m, u64 doff,
 /*
  * Read a file range into a kernel buffer using the range snapshot API. The
  * engine lock is released before backing I/O; holes and short backing reads
- * are zero-filled without pre-zeroing mapped bytes. Returns -EOPNOTSUPP
- * (before touching the buffer) for the legacy LRU store.
+ * are zero-filled without pre-zeroing mapped bytes.
  */
 static ssize_t rustfs_read_kbuf_direct(struct rustfs_mount *m, u32 ctx,
 				       u32 h, u64 pos, void *buf, size_t len)
@@ -918,8 +917,7 @@ static ssize_t rustfs_read_kbuf_direct(struct rustfs_mount *m, u32 ctx,
 
 /*
  * Write a kernel buffer range through the direct extent path without holding
- * the engine lock across backing I/O. Returns -EOPNOTSUPP before mutation
- * for the legacy LRU store.
+ * the engine lock across backing I/O.
  */
 static ssize_t rustfs_write_kbuf_direct(struct rustfs_mount *m, u32 ctx,
 					u32 h, u64 ino, u64 pos, const void *buf,
@@ -969,8 +967,7 @@ static ssize_t rustfs_write_kbuf_direct(struct rustfs_mount *m, u32 ctx,
 /*
  * Direct range read: take a segment snapshot under the ctx lock, then copy
  * directly from the backing file page cache into the caller's iov without a
- * bounce buffer or lock held across I/O. Returns -EOPNOTSUPP before any data
- * is consumed when the mount uses the legacy LRU path.
+ * bounce buffer or lock held across I/O.
  */
 static ssize_t rustfs_read_iter_direct(struct inode *inode,
 				       struct iov_iter *to, loff_t *ppos,

@@ -1,85 +1,89 @@
-# FS body evaluation results (2026-12-21, round 6)
+# FS body evaluation results (2026-12-21, round 7)
 
-Scope: normal writer mounts (no checkpoint / clone). See
-`research/fs-body.md` (§1–§17 prior rounds, §18 this round) and
-`REQUIREMENTS.md` §12. Top-level CSV/txt files are this round's merged
-same-runner-per-suite results; the previous round's top-level files are
-archived in `baseline-ee64a38/` (earlier baselines in `baseline-56b2bfe/`,
-`baseline-f24fded/`, `baseline-fa3ea36/`, `baseline/`).
+Scope: normal writer mounts and checkpoint clones; product data path is
+single backing file + clone private backing, with direct mmap as the default.
+See `research/fs-body.md` §19 and `REQUIREMENTS.md` §12. Top-level CSV/txt
+files are this round's merged results; the previous round's files are
+archived in `baseline-584559b/` (earlier baselines in `baseline-ee64a38/`,
+`baseline-56b2bfe/`, `baseline-f24fded/`, `baseline-fa3ea36/`, `baseline/`).
+`backend-candidates/` and `pnpm-ab-*.csv` are retained snapshots from earlier
+rounds and were not rerun.
 
 ## Runs
 
-- final `50668702815` (AMD EPYC 7763, 4 vCPU): micro, read, scale, x86
-  Core Engine old/new (`n=200k`), and memory (54/60 runs completed before the
-  20-minute step timeout; every fs×limit has 3–5 reps). The memory timeout left
-  a mount behind and poisoned the later disk/workloads/mmap/backend steps, so
-  those steps are not used. Workflow `d8f5008` extended the final step
-  timeouts and added old-module build/inputs to standalone suite jobs.
-- dedicated disk `50673709251` and mmap `50673715144` (AMD EPYC 9V74, 2 reps,
-  complete).
-- dedicated workloads `50674286338` (AMD EPYC 9V74, 2 reps, 24/24 success).
-- dedicated backend `50673717989` (Xeon 6975P-C, 2 reps, all 7 cfgs complete,
-  0 errors).
-- real Core Engine arm64 PMU old/new `50668527453` (Neoverse-N2 Cobalt 100,
-  old `4875b2e` vs new `584559b`, `n=100k`, 4-event PMU). x86 old/new engine
-  is in final `50668702815` (1 run each, no HW PMU).
-- validation: vfs-probe `50668530370` success (includes `mmap_direct`
-  writable mmap engine-write visibility, truncate while mapped, COW clone
-  isolation, base backing sha256 unchanged, COW allocation failure);
-  `rust-engine` `50668528224` success (normal tests, Z3, TLA+, Miri, fuzz
-  smoke). Local full normal tests and Miri also passed.
-- memory retry jobs (`50673706138` 5 reps, `50677774356` 3 reps) were canceled
-  after the suite remained long-running; the completed 54 runs from the final
-  runner are used. `rustfs_old` 128M had one 15+ minute stalled attempt (the
-  other 3 completed in 1.2–1.4 s); new rustfs completed 128M 5/5.
+- final `50710060366` (Xeon Platinum 8573C, 4 vCPU, seed 81, old `f24fded`
+  vs current `83b1477`, commit `daf4ba0` default-direct path; memory_fs =
+  rustfs ext4 tmpfs, 5 reps/cell, backend cfgs = single ext4 tmpfs): micro,
+  read, scale, memory, disk, workloads, mmap, backend, x86 Core Engine
+  standalone old/new (`ns_engine`, `n=200k`). All steps completed; `errors.log`
+  is empty. One earlier artifact classification labeled tmpfs 128M OOM kills
+  as timeouts (see below), fixed after the run.
+- counters `50710321570` (Xeon 6975P-C, 2 reps): `counters.csv`, `path-ops.csv`
+  from `path_probe.py` (create/lookup/read/write/write_new/rename/unlink).
+- dedicated memory: new rustfs 128M 10 reps `50709740373` (Xeon 6975P-C,
+  10/10); old 128M 10 reps `50710324405` (EPYC 9V74, 10/10); old 256M/512M
+  5 reps `50710063301` (EPYC 9V74, 5/5 each). Earlier mixed case `50709743081`
+  had old 128M r5 timeout under concurrent jobs and subsequent cells failed
+  with `insmod: File exists`; the harness was then changed to per-cell
+  mountpoints/images, no unbounded wait on timeout, bounded stack dump, and
+  module-stuck skipping.
+- validation: vfs-probe `50709737480` success (default direct mmap neighbor
+  isolation, truncate/unlink mapping lifetime, concurrent write+mmap read,
+  writable mmap visibility, COW clone isolation/base sha256 unchanged,
+  allocation failure); normal/Miri/Z3/TLA+/fuzz tests continued green in the
+  preceding commits.
 
 ## Files
 
-- `micro-ops.csv`, `micro-sizes.csv`, `micro-conc.csv`, `read.csv`, `scale.csv`:
-  final EPYC 7763 normal operations, size/read/concurrency, and 1k–1M scale
-  for `rustfs_old`, `rustfs`, `ext4`, `tmpfs` (2 reps; scale 1 rep).
-- `memory-runs.csv`, `memory-ops.csv`, `memory-breakdown.csv`: 128M/256M/512M
-  cgroup budget results from completed final runs (3–5 reps/cell; tmpfs 128M
-  OOM 5/5; rustfs 128M 5/5 1.28 s). 512M peak: rustfs 262 MB, old 264,
-  ext4 428, tmpfs 247 MB.
-- `disk.csv`: dedicated EPYC 9V74 2-rep allocation/physical writes
-  (`fs_alloc`, `disk_write`, amplification); RustFS old/new identical
-  (small64 1.001× alloc, 3.67–3.69× writes; small4k 1.0×/1.104×; large 1.0×/
-  1.065–1.068×). ext4 small64 64.4×/86.4×.
+- `micro-ops.csv`, `micro-sizes.csv`, `micro-conc.csv`, `read.csv`,
+  `scale.csv`: final Xeon 8573C normal operations (2 reps; scale 1 rep).
+  4 KiB micro: rustfs create 5.29 us (ext4 12.11, tmpfs 4.56), rename 2.73 us
+  (ext4 14.58, tmpfs 2.77), unlink 2.15 us (ext4 6.82, tmpfs 3.22), readdir
+  16.8 us (ext4 42.0, tmpfs 48.4), read 1.08 us, write 1.48 us. Scale 1M:
+  create 3.76 us (old 4.04, ext4 40.34, tmpfs 4.73), readdir 89.4 ns/entry
+  (old 130.1, ext4 219.5, tmpfs 322.5).
+- `memory-runs.csv`, `memory-ops.csv`, `memory-breakdown.csv`: final Xeon
+  8573C 5 reps/cell. RustFS 128M 5/5 2.29 s, 256M 5/5 1.72 s, 512M 5/5
+  1.08 s; ext4 128/256/512M 11.29/11.41/6.56 s; tmpfs 128M OOM 5/5 (rc 137,
+  signal 9 in cells; artifact timeouts.log was written before the OOM/timeout
+  classification fix), 256/512M 0.40 s. 512M peak: rustfs 269 MB (file 200 +
+  kernel 64), ext4 504 MB, tmpfs 255 MB. RustFS 128M matches old/new 10-rep
+  isolated runs (new 10/10, old 10/10; EPYC/Xeon runners differ).
+- `disk.csv`: final Xeon 8573C 2 reps. rustfs small64 alloc 1.001x/write
+  1.191x, small4k 1.000x/1.002x, large64m 1.000x/1.002x; old ~same (small64
+  write 1.036x); ext4 small64 alloc 64.4x; tmpfs has no backing writes.
+  Write amplification varies with host writeback state; allocation ratio is
+  the stable result.
 - `workloads.csv`, `workloads-steps.csv`, `workloads-names.csv`,
-  `workloads-extents.csv`, `workloads-mmap.csv`: dedicated EPYC 9V74 2-rep
-  npm/pnpm/cargo cells (old/new/ext4/tmpfs, 24/24 success): npm 1.15/1.16/
-  1.12/1.13 s, pnpm 0.55/0.17/0.17/0.11 s, cargo 15.57/15.53/15.50/15.32 s;
-  cargo peak 1.293/1.282/1.176/0.910 GB.
-- `mmap.csv`: dedicated EPYC 9V74 2-rep default mmap cold/warm/write/msync
-  for the four filesystems (default folio path unchanged; msync absolute
-  value is writeback-state dependent).
-- `backend-io.csv`, `backend-par.csv`, `backend-mmap.csv`, `backend-memory.csv`,
-  `backend-ops.csv`, `backend-scale.csv`: dedicated Xeon 6975P-C 2-rep
-  comparison of `single`, `multi4`, `mmapdirect`, `memvfs`, `direct`, ext4,
-  tmpfs. `mmapdirect` now includes read-only 16-page fault-around and writable
-  backing-page direct mapping (partial/unaligned/multi-extent/hole fallback):
-  cold 183.5 ns/page vs single 1,588 (-88%), warm 169 vs 172, peak write
-  74.7 MB vs 137.6 (-46%), peak read 76.3 vs 140.8 MB (-46%);
-  `memvfs` is evaluation-only VFS-page-cache storage; `direct` remains rejected
-  (100k create 57 µs vs single 3.7 µs).
-- `engine-layouts.csv`: real Core Engine (no VFS, `ns_engine`) old `4875b2e`
-  vs new `584559b` for npm/pnpm/cargo and fixed16/packed. Runners:
-  `x86_64-old`/`x86_64` (final EPYC 7763, n=200k, 1 run) and
-  `arm64-old`/`arm64` (50668527453 Neoverse-N2, n=100k, 4-event PMU;
-  build-run subtraction per layout/workload). Fixed-class name arena makes
-  fixed16 rename/churn sub-µs, matches old packed on rewrite, keeps lookup
-  ahead of packed, and costs +1.9–3.6% fixed16 memory; packed memory is
-  unchanged (7.41–8.59 MB at 100k, 14.8–17.2 MB at 200k).
-- `arm64-layouts.csv`, `pmu-arm64-engine.csv`, `pmu-arm64-probe.txt`,
-  `pmu-arm64-unsupported.txt`: arm64 layout/PMU probe outputs from
-  `50668527453` (same runner class as this round's arm64 PMU job; L2/LLC/dTLB
-  still unsupported).
-- `backend-candidates/`, `pnpm-ab*.csv`, `workloads-single-multi4*.csv`:
-  retained earlier-round candidate snapshots (not rerun in this round).
-- `baseline-ee64a38/`: snapshot of the previous round's top-level results
-  (`50661333066`). `baseline-56b2bfe/`, `baseline-f24fded/`,
-  `baseline-fa3ea36/`, `baseline/`: earlier baselines.
+  `workloads-extents.csv`, `workloads-mmap.csv`: final Xeon 8573C 2 reps,
+  24/24 success. pnpm rustfs 0.18 s (old 0.48, ext4 0.60, tmpfs 0.14); npm
+  1.33 (old 1.32, ext4 1.77, tmpfs 1.31); cargo 18.76 (old 19.12, ext4 20.26,
+  tmpfs 18.43). Cargo peak 1.261 GB (old 1.284, ext4 1.231, tmpfs 0.915).
+- `mmap.csv`: final Xeon 8573C 2 reps default direct mmap (64 KiB files):
+  rustfs cold 252.6 ns/page (old 2095.7, ext4 122.8, tmpfs 246.5), warm 231.5
+  (old 277.4, ext4 126.5, tmpfs 219.8), write_msync 25.2 us/page (old 36.0,
+  ext4 68.4, tmpfs 0.023), write_touch 1.41 us/page (old 1.42, ext4 0.42,
+  tmpfs 1.02).
+- `backend-io.csv`, `backend-mmap.csv`, `backend-memory.csv`, `backend-ops.csv`,
+  `backend-par.csv`, `backend-scale.csv`: final Xeon 8573C single/ext4/tmpfs
+  (1 rep; single is default direct mmap). single 64 KiB mmap cold 246.2 vs
+  ext4 121.6 / tmpfs 256.8 ns/page; peak write 75.2 MB vs 145.0 / 73.4;
+  peak mmap-read 76.5 vs 144.8 / 75.7; 8 MiB mmap write disk write 11.08 MB
+  vs 16.39 MB / 4 KiB. T16 diff_inode_write single 11.5 us vs ext4 3.7 /
+  tmpfs 6.9 (single global lock trade-off).
+- `engine-layouts.csv`: final x86 Core Engine standalone (`ns_engine`, no VFS,
+  n=200k, old `4875b2e` vs current). fixed16 lookup npm 179.3 ns (old 208.8),
+  pnpm 176.4 (203.6), cargo 220.2 (285.5); rename 369-375 ns (old
+  11,400-20,377); churn 162-170 ns (old 127,804-128,928); fixed16 memory
+  npm 18.74 MB (old 20.94), pnpm 18.80 (20.99), cargo 21.64 (23.45); packed
+  memory unchanged (14.80/14.83/17.16 MB).
+- `path-ops.csv`, `counters.csv`: per-op counters at `50710321570`. Latest:
+  create locks 2/alloc 1; lookup locks 1; read write locks 1/extent 1/backing
+  1/copy 4096 B; write_new locks 2/extents 2/backing 1/copy 4096 B; rename
+  locks 1; unlink locks 2/frees 2. `counters.csv` is the 1 MiB workloads code
+  path (create 13 locks/extents 2/backing 1/copy 1 MiB; read/write locks 1).
+- `insn-audit.txt`: static `.ko` instruction/memory/stack operand audit from
+  vfs-probe `50709737480`.
 
 Regenerate summaries from a downloaded artifact root:
 
@@ -89,20 +93,18 @@ python3 experiments/bench/fs_body_summary.py <artifact-root> results/fs-body
 
 Notes:
 
-- Runners differ across suites (EPYC 7763, EPYC 9V74, Xeon 6975P-C,
-  Neoverse-N2), so compare within-suite ratios rather than absolute values
-  across suites. Cold read/msync still vary with host writeback state.
-- arm64 PMU is limited to cycles/instructions/L1D events; x86 has no hardware
-  PMU. `ns_engine` x86 is 1 run, arm64 PMU subtracts the matching build run.
-- `mmap_direct=1` remains a mount-option candidate, not the default; memvfs is
-  an evaluation prototype (data lost on inode eviction, checkpoint/build
-  rejected); `direct` remains rejected; multi4 remains a candidate while single
-  stays default.
-- Fixed16 `NameArena` fixed 8-byte classes eliminate free-list scans and bound
-  fragmentation to ≤7 B/name; the final hash has an fmix64 avalanche (a missing
-  avalanche previously clustered shared-prefix short names and caused a 52×
-  mkdir slowdown in the engine harness).
-- Low-memory observation: final memory 128M–512M completed 54/60 runs (3–5
-  reps/cell); `rustfs_old` 128M had one stalled attempt and step timeout; new
-  rustfs passed 128M 5/5 and all cells. The stall cause (cgroup reclaim vs old
-  module) is unresolved and left for the next round.
+- Runners differ across suites/runs (final Xeon 8573C; counters and new
+  memory Xeon 6975P-C; old memory EPYC 9V74). Compare within-run ratios, not
+  absolute values across runners. x86 has no HW PMU; arm64 PMU (prior round)
+  covers only L1D/cycles/instructions. Loop block is not a physical device.
+- The memory harness now uses a per-cell mountpoint/image, bounded timeout
+  return, bounded stack dump, timeout/OOM classification, and skips rustfs
+  cells if the module remains loaded after a timeout instead of poisoning
+  later cells with `File exists`. The old 128M timeout observed once under
+  concurrent jobs (`50709743081`) did not reproduce in isolated 10/10 runs and
+  remains open.
+- Create retains one lock for the VFS negative lookup (no `atomic_open`);
+  write_new retains two locks for lock-free backing I/O; unlink retains two
+  locks for VFS inode eviction. Dense data allocation is bump-only.
+- Partial/unaligned/multi-extent/hole and clone shared-writable mappings use
+  the folio fallback; partial last pages do not use direct mapping.

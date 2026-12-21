@@ -409,3 +409,35 @@ arm64 engine A/B `50668527453`、final `50668702815`、dedicated disk
   打ち切り。`rustfs_old` 128M の滞留原因（cgroup reclaim/旧モジュール）は
   次ラウンドで単離。arm64 PMU は L2/LLC/dTLB unsupported、x86 は PMU なし、
   物理 block device は未評価。
+
+### 追加ラウンド 7: 製品経路最小化・mmap direct 既定化・理想経路差分・低メモリ隔離・最終評価（`83b1477` + harness 隔離）
+
+実装: `d79a318`（LRU/全 experimental backend/`build_dir`/mount option 削除、
+direct mmap 既定化）、`d121a69`（clone private offset 修正）、`1207ae6`（隣接隔離・
+truncate/unlink 寿命・並行 mmap テスト、per-cell timeout/cleanup）、`6463435`
+（lock 統合・path counters）、`1e632a6`（release_inode/truncate 統合・insn
+audit・stack dump）、`daf4ba0`（GFP_NOFS chunk alloc・lock 外 backing I/O・
+`ns_lookup_iget`）、`83b1477`（stack dump 有界化・final memory_fs 入力）。
+追加で memory harness の cell 別 mountpoint/image、timeout/OOM 分類、
+module-stuck skip を実装。詳細は `research/fs-body.md` §19、結果は
+`results/fs-body/`（前ラウンドは `baseline-584559b/`）。run: final `50710060366`、
+counters `50710321570`、vfs-probe `50709737480`、memory new `50709740373`、
+memory old `50710324405`/`50710063301`、mixed timeout `50709743081`。
+
+| 領域 | 実測・変更 | 状態 |
+|---|---|---|
+| 機構棚卸し・削除（R1） | 製品データ経路を single backing file + clone private backing の 1 本に限定。LRU BlockStore、backend trait/全 candidate backend、`build_dir`、`priv_dir`、`cache=evict`、bounce/temp alloc 実装、`backend=`/`shards=`/`mem_storage=`/`mmap_direct=` option、`Ctx.store`/`next_block`/`CtxStats`/`peak`/`kfs_trace` を製品経路から削除。Core の VFS 固有状態は ctx id/tombstone staging/free-list のみ、ownership は engine、間接 block なし。VFS inode の mode/nlink/size/aux copy は OS 互換のみ | **達成（分類・削除・再監査を §19.1 に記録）** |
+| 理想経路と差分（R2） | counters `50710321570`: create locks2/alloc1、lookup locks1、read locks1/extents1/backing1/copy4096、write locks1/1/1/4096、write_new locks2/extents2/1/4096、rename locks1、unlink locks2/frees2。lookup 2→1、unlink 3→2 を統合。理想との差分は create の VFS lookup+create、write_new の lock 外 I/O 用 snapshot+commit、unlink の VFS eviction のみ。静的命令数/メモリ operand を `insn-audit.txt` に保存 | **達成（残差分の理由を明記）** |
+| mmap direct 既定化・検証（R3） | `mmap_direct` option を廃止し通常ファイルは常に direct vm_ops（page-aligned dense extent は backing page 直接 map、clone shared writable/partial/unaligned/multi-extent/hole は folio fallback）。vfs-probe `50709737480` で隣接隔離・truncate/unlink 寿命・並行 write+mmap read・COW 分離/base sha256 不変/alloc failure を確認。final mmap: cold 2,095.7→**252.6 ns/page**（old 比 -88%）、warm 277.4→231.5、write_msync 36.0→**25.2 µs/page**（-30%）、write_touch 1,415→1,411。backend single peak write 75.2 MB vs ext4 145.0、tmpfs 73.4 | **達成（既定化・性能/正当性確認）** |
+| 低メモリ・128M 滞留隔離（R4） | new `GFP_NOFS`+lock 外 I/O 後 128M 10/10（`50709740373`）および final 128/256/512M 各 5/5。old 128M 単独 10/10（`50710324405`）、256/512M 5/5。駆動中に old 128M の 60s timeout 1 回（`50709743081`、同時 run 負荷下）があり後続が `File exists` で汚染されたため、cell 独立 mountpoint/image、timeout 時 `wait` 廃止、stack dump 有界化、module-stuck 時は rustfs cell のみ skip（rc=125）して ext4/tmpfs 継続する構成へ修正。timeout と OOM kill を分離 | **達成（new は再現せず、old は単独 10/10 だが同時負荷 timeout 原因は未確定として記録）** |
+| ext4/tmpfs 比較・Core 単体差・最終評価（R5/M4〜M7） | final `50710060366`（Xeon 8573C、4 vCPU）: 4KiB create 5.29 µs（ext4 12.11、tmpfs 4.56）、rename 2.73（ext4 14.58、tmpfs 2.77）、readdir 16.8（ext4 42.0、tmpfs 48.4）。scale 1M create 3.76 µs（ext4 40.3、tmpfs 4.73）、readdir 89.4 ns/e（old 130.1、ext4 219.5、tmpfs 322.5）。memory 128M rustfs 2.29 s（ext4 11.29、tmpfs OOM 5/5）、512M peak 269 MB（ext4 504、tmpfs 255）。workloads pnpm 0.18（old 0.48、ext4 0.60、tmpfs 0.14）、npm 1.33、cargo 18.76。disk small64 alloc 1.001×（ext4 64.4×）、write 1.191×（writeback 依存）。Core 単体 `ns_engine` 200k: fixed16 lookup npm 179 ns（old 209）、rename 369 ns（old 11,400）、churn 164 ns（old 127,804）、memory 18.74 MB（old 20.94）。VFS 差は syscall/dentry/inode/shim/backing copy | **達成（同一 runner、but suite 間 runner 差・PMU 制約は明記）** |
+
+- **削除・不採用**: `atomic_open`（create 負 lookup lock 残行）は新 callback を
+  避け未実装。dense data allocator は bump のみでデータ領域再利用なし（未評価）。
+  single global lock のため T16 書き込みは ext4/tmpfs より遅い（single 11.5 µs
+  vs ext4 3.7/tmpfs 6.9）。物理 block device は未評価（loop のみ）。
+- **計測上の制約**: final は Xeon 8573C、counters は Xeon 6975P-C、old memory は
+  EPYC 9V74、new memory 10-rep は Xeon 6975P-C。suite 内比較のみ有効。
+  final artifact は修正前分類で tmpfs 128M の OOM kill を `timeouts.log` に
+  含むが、`cells/*.time` の signal 9 と peak なしで OOM と確認。x86 は HW PMU
+  なし、arm64 は前ラウンドの L1D/cycles/instructions のみ。

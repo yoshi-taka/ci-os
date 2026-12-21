@@ -2152,3 +2152,198 @@ name_arena_bytes は n=200k で npm 2,016,024 B、pnpm 2,077,392 B、cargo
   R3/R4/M5 は mmap_direct fault-around/writable/COW/truncate 検証、
   R4/R6/M4 は ext4/tmpfs/old/new の同一条件比較と 3〜5-rep 低メモリ評価、
   M4/M6/M7 は通常テスト・Miri・vfs-probe・実 workload・disk 効率の継続確認。
+
+## 19. 製品経路の最小化・mmap direct 既定化・理想経路との差分・低メモリ隔離・最終評価（2026-12-21 後半 5）
+
+対象は通常の writer mount（checkpoint なし）と、checkpoint を共有する clone
+mount。製品データ経路を **single backing file + clone 用 private backing** の
+1 本に限定し、Core の VFS 固有状態・inode 相当・allocator・lock・cache・
+extent 管理・間接参照を棚卸しした。本節の数値は特記なければ final run
+`50710060366`（x86_64 Xeon Platinum 8573C、4 vCPU、seed 81）と dedicated
+runs（counters `50710321570` Xeon 6975P-C、memory old `50710324405` EPYC 9V74、
+memory new `50709740373` Xeon 6975P-C、vfs-probe `50709737480`）による。
+
+### 19.1 機構の分類と削除・分離
+
+| 機構 | 分類 | 処置・根拠 |
+|---|---|---|
+| Namespace（Node/Child/NameArena/固定クラス packed/fixed16、hash、ChunkedVec）、FileData（inline1 + extent arena）、dense allocator、per-mount Ctx | **本質的** | CI/Agent の create/lookup/read/write/rename/unlink に必要。Node/FileData は engine が所有 |
+| Single backing file（通常）/ checkpoint 共有 + clone private COW backing（`BASE_LIMIT` 分割） | **本質的** | clone の isolation と通常 write の両方に必要。間接ブロックや block table なし |
+| VFS C shim（inode/dentry/file_operations/super_operations）、inode metadata copy、aux handle | **OS 互換のみ** | Linux VFS が要求する i_mode/i_nlink/i_size/timestamps/i_blocks と `i_private` aux のみを保持。inode の所有権・検索・extent は engine。VFS page cache は mmap fallback と backing 用 |
+| Direct mmap（page-aligned dense extent を backing page に直接 PTE map、read-only fault-around、writable `page_mkwrite`、clone writable は folio fallback） | **性能改善実証済み（既定）** | `mmap_direct` option を廃止し通常ファイルは常に direct vm_ops。cold 2,096→253 ns/page、warm 277→231、write_msync 36.0→25.2 µs/page。partial/unaligned/multi-extent/hole/clone shared writable は folio 経路を維持 |
+| Chunk allocator の `GFP_NOFS` と engine lock 外の backing I/O | **本質的（reclaim 安全）** | 128M 時の direct reclaim 相互待ちを除去。lock 内は snapshot/commit のみ |
+| Lock 統合（`ns_lookup_iget`、create_file の mode/aux/open、write_commit の size、release_inode の data release+close、truncate の size） | **性能改善実証済み** | lookup 2→1、unlink 3→2、create/write_new は 2（VFS lookup+create / snapshot+commit）。不要な lock 往復を削除 |
+| gated counters / `rustfs_file_hist`・mmap stats / path_probe / insn_audit / memrun 隔離 | **評価・計測用** | 通常経路は `rustfs_stats_enabled=0` で atomic を触らない。製品判断には使わない |
+| LRU `BlockStore`、backend trait/vtable、multi2/4/8/16、cpu 所有、mem/memvfs/block/direct backend、`cache=evict`、bounce buffer/temp alloc 実装 | **不要（削除）** | 製品経路から削除。shared crate 内の旧 backend/block/pool は製品ビルドから import しない。bounce/temp 列は評価 CSV に 0 で残るだけ |
+| `build_dir` directory ingest、`priv_dir`、mount option `backend=`/`shards=`/`mem_storage=`/`mmap_direct=` | **不要（削除）** | tar ingest と通常 private backing に一本化。script/action の旧 option も削除 |
+| `Ctx.store`/`next_block`/`CtxStats`/`FileExtents.peak`/`kfs_trace`/cache-stat report | **不要（削除）** | 状態・レポートを削除。必要最小の計測だけ gated 残置 |
+
+現行の Core が持つ VFS 固有状態は「マウント ctx id」「tombstone 相当の名前
+staging」「free-list/arena の再使用情報」に限られ、dentry/inode/page cache は
+C 側（カーネル）にある。inode 相当の重複は Linux VFS 契約のための
+mode/nlink/size/aux のみで、名前・extent・データ位置の二重管理はない。
+データの間接参照は `foff → extent → doff` の直接対応だけで、indirect block は
+持たない。dense data allocator は bump のみ（データ領域の再利用なし）で、
+metadata の NameArena は固定クラス free-list で再利用する。
+
+### 19.2 理想最短経路と現行差分（4 KiB、dense、warm）
+
+計測は `path_probe.py` の単一 syscall とモジュール counter（lock 取得、
+extent API、backing 呼び出し、copy event/bytes、chunk alloc/free）。
+`locks` は engine の per-mount lock 取得数、`copy` は backing page cache と
+user/page の間のコピー。値は counters run `50710321570`（2 rep）。
+
+| 操作 | 理想最短経路 | 現行（locks / extent API / backing / copy） | 差分と理由 |
+|---|---|---|---|
+| create（`open(O_CREAT\|O_EXCL)`+close） | namespace insert + data handle を 1 lock、alloc は容量増時のみ、backing/copy 0 | **2 / 0 / 0 / 0**、chunk alloc 1、frees 0 | VFS が負の lookup → create を別 call で行うため +1 lock。`atomic_open` を新設すれば 1 にできるが、VFS callback 追加を避け未実施。alloc は node chunk の初回拡張 |
+| lookup（cold dentry、既存名） | name 検索 + stat + aux + open を 1 lock、他 0 | **1 / 0 / 0 / 0** | 一致。`ns_lookup_iget` で統合済み |
+| read 4 KiB（warm） | 1 lock で extent 解決、backing page cache から user iov へ 1 copy | **1 / 1 / 1 / 1（4096 B）** | 一致。bounce/temp alloc 0。`read()` の user copy は不可避（zero-copy は mmap direct が担当） |
+| write overwrite 4 KiB | 1 lock で extent 解決、user から backing page cache へ 1 copy | **1 / 1 / 1 / 1（4096 B）** | 一致。 |
+| write_new 4 KiB（既存 extent なし） | snapshot/alloc 1 lock → lock 外 backing copy → commit 1 lock、extent API は prepare+commit | **2 / 2 / 1 / 1（4096 B）**、alloc 0（inline extent） | 2 lock は lock 外 I/O のため必須。prepare 内で再利用 extent 探索と次の再利用境界探索を別々に行うが、API 呼び出し回数は 1（+commit 1）。holding lock across I/O は reclaim 安全のため不採用 |
+| rename | 1 lock で old 削除 + new 挿入、他 0 | **1 / 0 / 0 / 0** | 一致 |
+| unlink | namespace 削除 + data release を 1 lock が理想 | **2 / 0 / 0 / 0**、chunk free 2 | VFS の unlink と inode eviction（release_inode）が別 lifecycle のため +1 lock。open 中 inode があるため fuse は不可。free 2 は data/namespace chunk の実際の解放 |
+
+静的コード寸法（`insn-audit.txt`、`.ko` の objdump、instructions / memory
+operand / stack operand）は lookup 104/23/12、create 122/45/18、read_iter
+65/16/5、write_iter 113/35/17、rename 83/16/4、unlink 35/7/0、
+read_segments 125/26/16、write_prepare 281/88/65、write_commit
+1022/268/133、release_inode 86/8/0。write_commit は extent insert と
+neighbor merge を含むため最大だが、hot path の多くは 35〜165 instructions
+に収まる。VFS 呼び出しは各 syscall 1 callback（create の open は lookup と
+create の 2 callback）、backing I/O は各操作 0〜1 回。
+
+### 19.3 mmap direct 既定化と正当性
+
+`mmap_direct=1` option と folio 既定分岐を削除し、通常ファイルの VMA は常に
+`rustfs_direct_vm_ops` を設定する。dense で page-aligned な extent だけが
+backing page を直接 map し、partial last page / unaligned / multi-extent /
+hole / clone shared writable は従来 folio 経路へ fallback する。read-only
+fault-around は uptodate な隣接 backing page のみを map し、cold page の
+追加 backing I/O を発生させない。
+
+vfs-probe `50709737480`（commit `daf4ba0`）は default direct mmap で
+隣接ファイルの隔離、truncate 中の mapping、unlink 後の mapping 寿命、
+並行 write + mmap read、writable mmap と engine write/fsync の可視性、
+COW clone の分離と base sha256 不変、COW allocation failure をすべて成功。
+`run.sh` の通常テストと `cargo test -p kfs-engine -p kfs-engine-kernel` も
+継続成功。mmap 数値は 19.5 に示す。
+
+### 19.4 低メモリ・128 MiB 滞留の単離と隔離
+
+- **new RustFS**: `GFP_NOFS` chunk alloc と lock 外 backing I/O 化（`daf4ba0`）後、
+  128M を 10/10 成功（`50709740373`、Xeon 6975P-C、0.70〜0.87 s）、final
+  でも 128/256/512M を各 5/5 成功。以前の 128M timeout は
+  `pgscan_direct` 増加を伴う lock 内 reclaim と整合し、修正後は再現しない。
+- **old module (`f24fded`)**: 128M を 10/10 成功（`50710324405`、EPYC 9V74、
+  1.73〜2.81 s）、256/512M も 5/5 成功（`50710063301`）。一方、複数 job を
+  同時実行していた `50709743081` では old 128M r5 が 1 回 60 s timeout し、
+  後続 cell が `insmod: ERROR: File exists` で失敗した。単独実行では再現せず、
+  原因は旧版固有か同時 I/O 負荷かを切り分けられないため未確定のまま明記する。
+- **隔離設計**: `memrun.sh` は cell ごとに独立 cgroup と timeout（既定 60 s）、
+  timeout 時に `cgroup.kill` 後 **待ち続けず** 124 で返し、stack dump は
+  task ごとに有界化。suite は cell ごとに独立 mountpoint/image を使い、
+  timeout/OOM を区別して記録し、module が残った場合は rustfs 系 cell だけを
+  明示的に skip（rc=125）して ext4/tmpfs を継続する。timeout 時に残った
+  module が後続 cell を `File exists` で汚染しない。final artifact はこの
+  修正前の分類で tmpfs 128M の OOM kill（signal 9）を `timeouts.log` に
+  記録したが、`cells/*.time` は signal 9・peak なしで OOM と判定できる。
+
+final memory（Xeon 8573C、5 rep、`memory-runs.csv` / `memory-ops.csv` /
+`memory-breakdown.csv`）:
+
+| fs | 128M | 256M | 512M | 512M peak |
+|---|---|---|---|---|
+| rustfs | **5/5 2.29 s** | **5/5 1.72 s** | **5/5 1.08 s** | **269 MB**（file 200 + kernel 64） |
+| ext4 | 5/5 11.29 s | 5/5 11.41 s | 5/5 6.56 s | 504 MB（file 421 + kernel 79） |
+| tmpfs | **OOM 5/5** | 5/5 0.40 s | 5/5 0.40 s | 255 MB（shmem 200 + kernel 49） |
+
+128M では rustfs が ext4 より 4.9× 速く完走、tmpfs は全滅。256/512M では
+tmpfs が速く、rustfs は 512M で ext4 より peak を 47% 削減しつつ 6.0× 速い。
+tmpfs 比では 512M peak +5%、時間は 2.7×。rustfs の tight 128/256M は
+memory limit ちょうどまで使い切るが完走する。
+
+### 19.5 最終同一 runner 評価（Xeon 8573C、old `f24fded` vs new、ext4/tmpfs）
+
+**micro（4 KiB、10k ops、2 rep median、ns/op）**
+
+| op | rustfs_old | rustfs | ext4 | tmpfs |
+|---|---:|---:|---:|---:|
+| create | 5,335 | 5,293 | 12,110 | 4,561 |
+| open | 1,369 | 1,390 | 1,554 | 1,453 |
+| stat | 988 | **986** | 1,129 | 1,073 |
+| read | 1,089 | 1,078 | 1,496 | 1,044 |
+| write | 1,515 | 1,482 | 1,730 | 1,173 |
+| rename | 2,786 | **2,734** | 14,581 | 2,767 |
+| unlink | 2,249 | **2,148** | 6,823 | 3,222 |
+| readdir | 18,992 | **16,786** | 42,021 | 48,439 |
+
+RustFS は ext4 比で create 2.3×、rename 5.3×、unlink 3.2×、readdir 2.5×
+速い。tmpfs との差は create 1.16×、rename 同等、unlink 1.50×、readdir 2.9×。
+old 比は readdir -12%、unlink -4.5%、rename -2%、他は ±2% 以内。
+
+**scale（1M files、256 dirs、1 rep）**: rustfs create 3,761 ns（old 4,037、
+ext4 40,343、tmpfs 4,728）、readdir 89.4 ns/entry（old 130.1、ext4 219.5、
+tmpfs 322.5）。大量ファイルでも RustFS は ext4 より create 10.7×、readdir
+2.5× 速い。
+
+**workloads（2 rep、median s）**: pnpm rustfs **0.18**（old 0.48、ext4 0.60、
+tmpfs 0.14）、npm 1.33（old 1.32、ext4 1.77、tmpfs 1.31）、cargo 18.76
+（old 19.12、ext4 20.26、tmpfs 18.43）。cargo peak 1.261 GB（old 1.284、
+ext4 1.231、tmpfs 0.915）。pnpm は range fsync 修正が old 比 -62% として
+再現。npm/cargo は old と同等〜微改善で、cargo は tmpfs 比 +25% メモリ。
+
+**mmap（2 rep、ns/page）**: cold rustfs **252.6**（old 2,095.7、ext4 122.8、
+tmpfs 246.5）、warm 231.5（old 277.4、ext4 126.5、tmpfs 219.8）、
+write_msync 25,220（old 35,955、ext4 68,393、tmpfs 22.9）、write_touch 1,411
+（old 1,415、ext4 424、tmpfs 1,017）。direct mmap 既定化で cold は old 比
+-88%（8.3×）、warm -17%、msync -30%。ext4 は still cold/warm が速く、
+tmpfs は msync が速い。
+
+**disk（2 rep、logical write に対する比）**: rustfs small64 alloc 1.001× /
+write 1.191×、small4k 1.000×/1.002×、large64m 1.000×/1.002×。old は
+1.001×/1.036×、1.000×/1.002×、1.000×/1.002×。ext4 は small64 alloc 64.4×、
+tmpfs は backing なし。small64 の write 倍率は writeback 状態の影響で、
+alloc 倍率は rustfs/old とも 1.00× で ext4 の inode 表 64× を回避。
+
+**backend（1 rep、single=既定 direct mmap vs ext4/tmpfs）**: 64 KiB mmap
+cold 246.2（ext4 121.6、tmpfs 256.8）、warm 240.0（119.5、219.8）、
+write_msync 23,446（71,929、25.6）、write_touch 1,410（430、1,041）ns/page。
+peak memory は write 75.2 MB（ext4 145.0、tmpfs 73.4）、mmap-read 76.5 MB
+（144.8、75.7）。8 MiB mmap write の disk write は 11.08 MB（ext4 16.39 MB、
+tmpfs 4 KiB）。par T16 diff_inode_write は single 11,470 ns（ext4 3,667、
+tmpfs 6,859）で、単一 global lock の並列書き込みコストが残る。
+
+**Core Engine 単体（VFS なし、`ns_engine` x86、n=200k、1 run、ns/op）**:
+fixed16 lookup npm 179.3（old 208.8、-14%）、pnpm 176.4（203.6）、cargo
+220.2（285.5）；rename 369〜375（old 11,400〜20,377）；churn 162〜170
+（old 127,804〜128,928）；packed lookup 279〜306（old 297〜350）。fixed16
+memory npm 18.74 MB（old 20.94）、pnpm 18.80（20.99）、cargo 21.64（23.45）；
+packed は 14.80/14.83/17.16 MB で old と同等。Core 単体の lookup 179 ns に
+対し VFS の warm stat 986 ns・path_probe lookup 4,550 ns は、syscall・path
+walk・dentry/inode・C shim・per-mount lock の分を含む。VFS 経由の read/write
+は backing page cache と user copy を含む 1,078/1,482 ns で、engine の
+extent 解決以外は VFS/カーネルコピーが支配する。静的 instructions は
+19.2 の通りで、arm64 PMU の旧比較（§18.2）では lookup instructions
+-18〜-25%、cycles -21〜-24% を確認済み。
+
+### 19.6 判断・残る限界
+
+- **削除の効果**: 製品経路は single backing + direct mmap の 1 本になり、
+  LRU/cache/backend 選択の状態・lock・コピー・mount option を失った。
+  create は still 2 lock（VFS lookup+create）、unlink は 2 lock（unlink+evict）、
+  write_new は 2 lock（snapshot+commit）で、いずれも VFS lifecycle か lock 外
+  I/O の正当性に由来する。それ以外の lookup/read/write/rename は 1 lock・
+  bounce 0 で理想経路と一致する。
+- **残る制約**: `atomic_open` 未実装のため create の負 lookup lock が残る。
+  dense allocator は bump のみでデータ領域を再利用しない（churn 時の backing
+  増加は未評価）。clone writable の共有 extent は folio fallback、partial/
+  unaligned/multi-extent/hole も folio 経路。single global lock のため T16
+  書き込みは ext4/tmpfs より遅い。物理 block device は未評価（loop のみ）。
+  old module の 128M 同時負荷 timeout は単独 10/10 では再現せず原因未確定。
+  x86 は HW PMU なし、arm64 は L1D/cycles/instructions のみ。
+- **要求対応**: R1（全機構の分類・不要機構削除・Core 状態再監査）は 19.1、
+  R2（六操作の理想経路と命令/メモリ/lock/alloc/copy/VFS/backing 差分）は
+  19.2、R3（mmap direct の正当性・性能・既定化・二重保持削減）は 19.3/19.5、
+  R4（128M 滞留単離・独立 timeout/cleanup/隔離）は 19.4、R5（ext4/tmpfs 比較・
+  Core 単体と VFS 差分・速度/命令/メモリ/disk）は 19.5、M4〜M7 は継続テスト・
+  vfs-probe・最終同一 runner 評価で確認した。

@@ -1322,7 +1322,6 @@ pub extern "C" fn rustfs_truncate_file(ctx: u32, h: u32, ino: u64, size: u64) {
 // The VFS bridge uses these to process a contiguous file range in one call:
 // the per-mount lock is taken only to snapshot allocations/mappings; the
 // actual backing I/O runs without the lock and without a 4 KiB bounce buffer.
-// LRU mode keeps the legacy 4 KiB path (returns -95 so C falls back).
 
 fn reusable_extent(ctx: u32, h: u32, off: u64) -> Option<(u64, u64)> {
     let files = files_of(ctx)?;

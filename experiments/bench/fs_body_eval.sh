@@ -504,26 +504,69 @@ random.Random(seed).shuffle(lines)
 print("\n".join(lines))
 PY
 	printf 'fs,limit,rep,label,rc,exit,elapsed_s,user_s,sys_s,maxrss_kb,peak_kb,oom_kill\n' > "$OUT/memory/runs.csv"
+	local rustfs_stuck=0
 	while IFS='|' read -r rep lim fs; do
 		[ -n "${fs:-}" ] || continue
 		label="mem-${fs}-${lim}-r${rep}"
 		local rd="$OUT/memory/cells/$label"
-		mkdir -p "$rd"
+		# Each cell gets its own mountpoint/image so a stuck mount cannot
+		# contaminate another cell's path even if cleanup cannot detach it.
+		local cell_mnt="$WORK/mnt-memory-$label"
+		mkdir -p "$rd" "$cell_mnt"
+		# A timed-out cell can leave a task stuck in the module and prevent
+		# rmmod. Do not let that poison the remaining cells with insmod EEXIST:
+		# skip only that filesystem's cells and keep ext4/tmpfs running.
+		if [ "$fs" = rustfs ] || [ "$fs" = rustfs_old ]; then
+			if [ "$rustfs_stuck" = 1 ]; then
+				echo "memory cell skipped module-stuck $fs limit=$lim r$rep" >> "$OUT/errors.log"
+				echo "$fs,$lim,$rep,$label,125,125,,,,,,," >> "$OUT/memory/runs.csv"
+				continue
+			fi
+			if [ -d /sys/module/rustfs_probe ]; then
+				cleanup_fs
+				if [ -d /sys/module/rustfs_probe ]; then
+					rustfs_stuck=1
+					echo "$(date -u +%FT%TZ) module-stuck after previous timeout; skipping rustfs cells" >> "$OUT/memory/timeouts.log"
+					echo "memory cell skipped module-stuck $fs limit=$lim r$rep" >> "$OUT/errors.log"
+					echo "$fs,$lim,$rep,$label,125,125,,,,,,," >> "$OUT/memory/runs.csv"
+					continue
+				fi
+			fi
+		fi
 		log "memory $fs limit=$lim r$rep"
 		export WORK MNT KO BENCH MEMRUN FS_LIST
 		local cell_tmo=${MEM_CELL_TIMEOUT:-60}
 		export MEM_CELL_TIMEOUT="$cell_tmo"
-		timeout -k 5 $((cell_tmo + 15)) bash "$MEMRUN" "$lim" "$label" "$rd" -- \
+		MNT="$cell_mnt" timeout -k 5 $((cell_tmo + 15)) bash "$MEMRUN" "$lim" "$label" "$rd" -- \
 			bash "$SELF" --memory-cell "$fs" "$rep" "$label" "$rd" \
 			"$npt" "$t" "$sz" "$dirs" "$ops" \
 			> "$rd/bench.csv" 2> "$rd/bench.err"
 		local rc=$?
-		if [ "$rc" = 124 ] || [ "$rc" = 137 ]; then
-			echo "$(date -u +%FT%TZ) memory timeout rc=$rc $fs limit=$lim r$rep" >> "$OUT/memory/timeouts.log"
-		elif [ "$rc" != 0 ]; then
-			echo "memory cell rc=$rc $fs limit=$lim r$rep" >> "$OUT/errors.log"
+		local is_timeout=0
+		if [ "$rc" = 124 ] || grep -q '^timeout_sec=' "$rd/$label.timeout" 2>/dev/null; then
+			is_timeout=1
+		elif [ "$rc" = 137 ] && ! grep -q 'Command terminated by signal 9' "$rd/$label.time" 2>/dev/null; then
+			is_timeout=1
 		fi
-		cleanup_fs
+		if [ "$is_timeout" = 1 ]; then
+			echo "$(date -u +%FT%TZ) memory timeout rc=$rc $fs limit=$lim r$rep" >> "$OUT/memory/timeouts.log"
+			dmesg | tail -40 > "$rd/$label.dmesg" 2>/dev/null || true
+		elif [ "$rc" != 0 ]; then
+			if grep -q 'Command terminated by signal 9' "$rd/$label.time" 2>/dev/null; then
+				echo "memory cell oom-killed rc=$rc $fs limit=$lim r$rep" >> "$OUT/errors.log"
+			else
+				echo "memory cell rc=$rc $fs limit=$lim r$rep" >> "$OUT/errors.log"
+			fi
+		fi
+		(
+			MNT="$cell_mnt"
+			case "$fs" in
+			rustfs|rustfs_old) CUR_IMG="$WORK/rustfs-memory-$label.img" ;;
+			ext4) CUR_IMG="$WORK/ext4-memory-$label.img" ;;
+			*) CUR_IMG="" ;;
+			esac
+			cleanup_fs
+		)
 		append_bench_file "$OUT/memory/bench.csv" "$rd/bench.csv" \
 			"series,fs,limit,rep,label," "memory,$fs,$lim,$rep,$label" || true
 		if [ ! -s "$rd/$label.time" ]; then

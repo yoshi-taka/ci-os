@@ -55,7 +55,15 @@ dump_stuck() {
 				for task in /proc/$pid/task/*; do
 					tid=${task##*/}
 					echo "  tid=$tid comm=$(cat "$task/comm" 2>/dev/null) wchan=$(cat "$task/wchan" 2>/dev/null)"
-					timeout 1 cat "$task/stack" 2>/dev/null || true
+					# Reading /proc/pid/task/tid/stack can block on a stuck task;
+					# bound the read and never let dump_stuck hold cleanup.
+					( timeout -k 0.2 0.5 cat "$task/stack" 2>/dev/null ) &
+					local rp=$! i
+					for i in 1 2 3 4 5; do
+						kill -0 "$rp" 2>/dev/null || break
+						sleep 0.1
+					done
+					kill -9 "$rp" 2>/dev/null || true
 				done
 			done
 		fi
@@ -117,10 +125,12 @@ while kill -0 "$CHILD" 2>/dev/null; do
 			echo 1 > "$CG/cgroup.kill" 2>/dev/null || true
 		else
 			for pid in $(cat "$CG/cgroup.procs" 2>/dev/null); do
-				[ "$pid" = "$$" ] || kill -9 "$pid" 2>/dev/null || true
+				[ "$pid" = "$" ] || kill -9 "$pid" 2>/dev/null || true
 			done
 		fi
-		wait "$CHILD" 2>/dev/null || true
+		# Never wait unboundedly for a task stuck in D state: record the
+		# timeout, release the cgroup, and let the cell's caller isolate it.
+		kill -9 "$CHILD" 2>/dev/null || true
 		cleanup_cg
 		echo "timeout_sec=$TMO" >> "$OUT/$LABEL.timeout"
 		exit 124

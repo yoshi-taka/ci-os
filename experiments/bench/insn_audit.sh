@@ -8,7 +8,7 @@ OBJDUMP=${OBJDUMP:-objdump}
 "$OBJDUMP" -d --no-show-raw-insn "$KO" | awk '
 BEGIN {
 	FS = "\t"
-	n = split("rustfs_lookup rustfs_create rustfs_read_iter rustfs_write_iter rustfs_rename rustfs_unlink rustfs_fsync rustfs_mmap rustfs_direct_fault rustfs_direct_fault_around rustfs_read_folio rustfs_writepages rustfs_ns_lookup rustfs_ns_iget rustfs_ns_create rustfs_ns_create_file rustfs_ns_unlink rustfs_ns_rename rustfs_ns_readdir rustfs_read_segments rustfs_write_prepare rustfs_write_commit rustfs_extent_run rustfs_release_inode", want, " ")
+	n = split("rustfs_lookup rustfs_create rustfs_read_iter rustfs_write_iter rustfs_rename rustfs_unlink rustfs_fsync rustfs_mmap rustfs_direct_fault rustfs_direct_fault_around rustfs_read_folio rustfs_writepages rustfs_ns_lookup rustfs_ns_lookup_iget rustfs_ns_iget rustfs_ns_create rustfs_ns_create_file rustfs_ns_unlink rustfs_ns_rename rustfs_ns_readdir rustfs_read_segments rustfs_write_prepare rustfs_write_commit rustfs_extent_run rustfs_release_inode", want, " ")
 	for (i = 1; i <= n; i++) wanted[want[i]] = 1
 	print "symbol,instructions,mem_ops,stack_ops"
 }
