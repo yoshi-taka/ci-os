@@ -70,10 +70,6 @@ fn panic(_info: &PanicInfo) -> ! {
 extern "C" {
     fn kfs_chunk_alloc(bytes: usize) -> *mut u8;
     fn kfs_chunk_free(ptr: *mut u8, bytes: usize);
-    fn kfs_base_read(ctx: u32, off: u64, buf: *mut u8, len: usize) -> isize;
-    fn kfs_base_write(ctx: u32, off: u64, buf: *const u8, len: usize) -> isize;
-    fn kfs_priv_read(ctx: u32, off: u64, buf: *mut u8, len: usize) -> isize;
-    fn kfs_priv_write(ctx: u32, off: u64, buf: *const u8, len: usize) -> isize;
     fn kfs_lock(ctx: u32);
     fn kfs_unlock(ctx: u32);
     fn kfs_stat_extent();
@@ -460,22 +456,6 @@ fn clone_of(id: u32) -> bool {
     unsafe { ctx_field!(id, clone).is_some_and(|p| *p) }
 }
 
-unsafe fn read_at(ctx: u32, doff: u64, buf: *mut u8, len: usize) -> isize {
-    if doff >= BASE_LIMIT {
-        kfs_priv_read(ctx, doff - BASE_LIMIT, buf, len)
-    } else {
-        kfs_base_read(ctx, doff, buf, len)
-    }
-}
-
-unsafe fn write_at(ctx: u32, doff: u64, buf: *const u8, len: usize) -> isize {
-    if doff >= BASE_LIMIT {
-        kfs_priv_write(ctx, doff - BASE_LIMIT, buf, len)
-    } else {
-        kfs_base_write(ctx, doff, buf, len)
-    }
-}
-
 // ---------------- namespace ----------------
 
 // Chunk budgets are compile-time caps: exceeding one is an explicit
@@ -575,6 +555,56 @@ pub extern "C" fn rustfs_ns_create(
         if let Err(e) = ns.set_mode(ino, (mode & 0o7777) as u16) {
             let _ = ns.unlink(parent, name);
             return errno(e);
+        }
+    }
+    ino as i64
+}
+
+/// Look up a name, fetch inode metadata and mark the node open in one lock.
+/// Returns 0 when the name does not exist, negative errno on error, or ino.
+#[no_mangle]
+pub extern "C" fn rustfs_ns_lookup_iget(
+    ctx: u32,
+    parent: u64,
+    name: *const u8,
+    len: usize,
+    kind: *mut u32,
+    nlink: *mut u32,
+    size: *mut u64,
+    mode: *mut u32,
+    aux: *mut u64,
+) -> i64 {
+    let _g = Guard::new(ctx);
+    let Some(ns) = ns_of(ctx) else { return -5 };
+    let name = unsafe { name_at(name, len) };
+    let ino = match ns.lookup(parent, name) {
+        Ok(Some(ino)) => ino,
+        Ok(None) => return 0,
+        Err(e) => return errno(e),
+    };
+    let Some(st) = ns.stat(ino) else { return -2 };
+    let auxv = match ns.aux(ino) {
+        Ok(v) => v,
+        Err(e) => return errno(e),
+    };
+    if let Err(e) = ns.open(ino) {
+        return errno(e);
+    }
+    unsafe {
+        if let Some(v) = kind.as_mut() {
+            *v = kind_code(st.kind);
+        }
+        if let Some(v) = nlink.as_mut() {
+            *v = st.nlink;
+        }
+        if let Some(v) = size.as_mut() {
+            *v = st.size;
+        }
+        if let Some(v) = mode.as_mut() {
+            *v = st.mode as u32;
+        }
+        if let Some(v) = aux.as_mut() {
+            *v = auxv;
         }
     }
     ino as i64
@@ -1274,48 +1304,6 @@ pub extern "C" fn rustfs_release_inode(
     }
 }
 
-fn fill_zeros(buf: *mut u8, from: usize, len: usize) {
-    let mut i = from;
-    while i < from + len {
-        unsafe { buf.add(i).write(0) };
-        i += 1;
-    }
-}
-
-#[no_mangle]
-pub extern "C" fn rustfs_read(ctx: u32, h: u32, buf: *mut u8, n: usize, pos: u64) -> isize {
-    let _g = Guard::new(ctx);
-    unsafe { kfs_stat_extent() };
-    if buf.is_null() {
-        return -22;
-    }
-    let Some(files) = files_of(ctx) else {
-        return -5;
-    };
-    let Some(fd) = files.get(h as usize) else {
-        return -5;
-    };
-    let mut done = 0;
-
-    for seg in fd.map.segments_ctx(pos, n as u64, &ctx) {
-        let at = (seg.foff - pos) as usize;
-        let l = seg.len as usize;
-
-        match seg.doff {
-            Some(d) => {
-                let r = unsafe { read_at(ctx, d, buf.add(at), l) };
-                if r < 0 {
-                    return if done > 0 { done as isize } else { -5 };
-                }
-                fill_zeros(buf, at + r as usize, l - r as usize);
-            }
-            None => unsafe { core::ptr::write_bytes(buf.add(at), 0, l) },
-        }
-        done += l;
-    }
-    done as isize
-}
-
 #[no_mangle]
 pub extern "C" fn rustfs_truncate_file(ctx: u32, h: u32, ino: u64, size: u64) {
     let _g = Guard::new(ctx);
@@ -1509,60 +1497,6 @@ pub extern "C" fn rustfs_write_commit(
         }
     }
     0
-}
-
-/// Direct-path write: a clone never reuses a base extent, so a partial
-/// overwrite splits the map and leaves the untouched base parts in place.
-fn dense_write(ctx: u32, h: u32, buf: *const u8, n: usize, pos: u64) -> isize {
-    unsafe { kfs_stat_extent() };
-    let want = n as u64;
-    let clone = clone_of(ctx);
-    let mut reuse = None;
-    {
-        let Some(files) = files_of(ctx) else { return -5 };
-        let Some(fd) = files.get(h as usize) else { return -5 };
-        if let Some((d, avail)) = fd.map.lookup_ctx(pos, &ctx) {
-            if avail >= want && (!clone || d >= BASE_LIMIT) {
-                reuse = Some(d);
-            }
-        }
-    }
-    if let Some(d) = reuse {
-        let r = unsafe { write_at(ctx, d, buf, n) };
-        return if r == n as isize { n as isize } else { -5 };
-    }
-
-    let Some(d) = dense_alloc(ctx, want) else {
-        return -12;
-    };
-    // Write first: if the backing write fails the old mapping is untouched.
-    let r = unsafe { write_at(ctx, d, buf, n) };
-    if r != n as isize {
-        return -5;
-    }
-    let Some(files) = files_of(ctx) else { return -5 };
-    let Some(fd) = files.get_mut(h as usize) else {
-        return -5;
-    };
-    if fd.map.insert_ctx(pos, d, want, &ctx).is_err() {
-        return -28;
-    }
-    n as isize
-}
-
-#[no_mangle]
-pub extern "C" fn rustfs_write(
-    ctx: u32,
-    h: u32,
-    buf: *const u8,
-    n: usize,
-    pos: u64,
-) -> isize {
-    let _g = Guard::new(ctx);
-    if buf.is_null() {
-        return -22;
-    }
-    dense_write(ctx, h, buf, n, pos)
 }
 
 #[no_mangle]

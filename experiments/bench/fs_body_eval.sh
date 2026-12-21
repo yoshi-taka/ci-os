@@ -89,7 +89,11 @@ mount_fs() { # fs label [ext4_min_inodes]
 		local mod="$KO"
 		[ "$fs" = rustfs_old ] && mod="$KO_OLD"
 		[ -n "$mod" ] || return 1
-		insmod "$mod" || return 1
+		if grep -aq 'rustfs_mem_blocks' "$mod"; then
+			insmod "$mod" rustfs_mem_blocks=0 || return 1
+		else
+			insmod "$mod" || return 1
+		fi
 		CUR_IMG="$WORK/rustfs-$label.img"
 		if [ -z "${RUSTFS_MOUNT_SOURCE:-}" ]; then
 			truncate -s "${IMG_MB}M" "$CUR_IMG" || return 1
