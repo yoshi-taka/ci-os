@@ -78,7 +78,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [no_backing, no_commit]
+        variant: [skip_both, no_direct]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 4
     steps:
@@ -96,18 +96,22 @@ jobs:
           v = sys.argv[1]
           p = "experiments/rust-freestanding/vfs_probe/vfs_probe_main.c"
           s = open(p).read()
-          if v == "no_backing":
-              old = "kfs_stat_backing_call();\n\tn = vfs_iter_write(f, &sub, &pos, 0);"
-              new = "kfs_stat_backing_call();\n\tn = (ssize_t)total;"
-              if old not in s:
-                  raise SystemExit("no_backing anchor missing")
-              s = s.replace(old, new, 1)
-          elif v == "no_commit":
-              old = "cr = rustfs_write_commit(ctx, h, inode->i_ino,\n\t\t\t\t\t\t\t (u64)pos, doffs[i],\n\t\t\t\t\t\t\t (u64)n);"
-              new = "cr = 0;"
-              if old not in s:
-                  raise SystemExit("no_commit anchor missing")
-              s = s.replace(old, new, 1)
+          if v == "skip_both":
+              a = "n = rustfs_backing_write(m, doffs[i], from, l);"
+              b = "n = (ssize_t)l;"
+              if a not in s:
+                  raise SystemExit("skip_both backing anchor")
+              s = s.replace(a, b, 1)
+              c = "if (is_new[i] && n > 0) {"
+              if c not in s:
+                  raise SystemExit("skip_both commit anchor")
+              s = s.replace(c, "if (0) {", 1)
+          elif v == "no_direct":
+              a = "rustfs_write_iter_direct(iocb, from, &pos, &left, &done, &derr);"
+              b = "done = (ssize_t)left; pos += (loff_t)left; left = 0;"
+              if a not in s:
+                  raise SystemExit("no_direct anchor")
+              s = s.replace(a, b, 1)
           open(p, "w").write(s)
           PATCH
           make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
@@ -120,7 +124,7 @@ jobs:
             truncate -s 128M /tmp/rf.img
             mount -t rustfs /tmp/rf.img /tmp/rf-m
             case "$VARIANT" in
-              no_backing|no_commit)
+              skip_both|no_direct)
                 touch /tmp/rf-m/f
                 echo hello > /tmp/rf-m/f
                 echo DIAG_OK
