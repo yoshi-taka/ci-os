@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [python5, python6, echo6, dd]
+        variant: [unpatched, c_only, r_only, all]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     steps:
@@ -30,6 +30,15 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq build-essential python3
           sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
-          python3 experiments/rust-freestanding/vfs_probe/diag_stage.py
+          v="${{ matrix.variant }}"
+          if [ "$v" != unpatched ]; then
+            python3 experiments/rust-freestanding/vfs_probe/diag_stage.py
+          fi
+          if [ "$v" = c_only ]; then
+            git checkout -- experiments/rust-freestanding/vfs_probe/vfs_probe_rust.rs
+          fi
+          if [ "$v" = r_only ]; then
+            git checkout -- experiments/rust-freestanding/vfs_probe/vfs_probe_main.c
+          fi
           make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
-          sudo bash experiments/rust-freestanding/vfs_probe/diag_arm64.sh "${{ matrix.variant }}"
+          sudo bash experiments/rust-freestanding/vfs_probe/diag_arm64.sh python6
