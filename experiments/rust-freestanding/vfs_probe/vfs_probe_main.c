@@ -1700,6 +1700,18 @@ static struct dentry *rustfs_lookup(struct inode *dir, struct dentry *dentry,
 static struct inode *rustfs_new_file_inode(struct super_block *sb, u64 ino,
 					   umode_t mode, u64 aux);
 
+/* atomic_open can receive either an in-lookup/unhashed dentry (d_splice_alias
+ * valid) or a hashed negative dentry from a prior failed lookup
+ * (d_instantiate valid). d_splice_alias BUGs on a hashed dentry in 7.0. */
+static struct dentry *rustfs_instantiate(struct dentry *dentry,
+					 struct inode *inode)
+{
+	if (d_unhashed(dentry))
+		return d_splice_alias(inode, dentry);
+	d_instantiate(dentry, inode);
+	return NULL;
+}
+
 /*
  * Atomic open fuses VFS lookup and create for a negative dentry: one Core
  * lock covers lookup, stat/aux/open (or create + handle allocation + meta).
@@ -1754,10 +1766,7 @@ static int rustfs_atomic_open(struct inode *dir, struct dentry *dentry,
 			return (int)err;
 		}
 		file->f_mode |= FMODE_CREATED;
-		/* d_splice_alias handles the in-lookup dentry that atomic_open
-		 * receives; plain d_instantiate is only for the non-lookup VFS
-		 * create path. Regular files never get an alias back. */
-		res = d_splice_alias(inode, dentry);
+		res = rustfs_instantiate(dentry, inode);
 		if (IS_ERR(res))
 			return PTR_ERR(res);
 		return finish_no_open(file, res);
@@ -1781,7 +1790,7 @@ static int rustfs_atomic_open(struct inode *dir, struct dentry *dentry,
 	}
 	if (IS_ERR(inode))
 		return PTR_ERR(inode);
-	res = d_splice_alias(inode, dentry);
+	res = rustfs_instantiate(dentry, inode);
 	if (IS_ERR(res))
 		return PTR_ERR(res);
 	return finish_no_open(file, res);
