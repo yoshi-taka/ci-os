@@ -64,6 +64,7 @@ extern s64 rustfs_write_prepare(u32 ctx, u32 h, u64 pos, u64 len,
 				u32 *count);
 extern s64 rustfs_write_commit(u32 ctx, u32 h, u64 ino, u64 pos, u64 doff,
 			      u64 len);
+extern s64 rustfs_write_set_size(u32 ctx, u64 ino, u64 size);
 extern s64 rustfs_file_fsync_range(u32 ctx, u32 h, u64 *off, u64 *len);
 extern s64 rustfs_extent_run(u32 ctx, u32 h, u64 pos, u64 *out_off, u64 *out_len);
 extern void rustfs_truncate_file(u32 ctx, u32 h, u64 ino, u64 size);
@@ -1218,7 +1219,7 @@ static ssize_t rustfs_read_iter(struct kiocb *iocb, struct iov_iter *to)
 static ssize_t rustfs_write_iter_direct(struct kiocb *iocb,
 					struct iov_iter *from, loff_t *ppos,
 					size_t *leftp, ssize_t *done_out,
-					ssize_t *err_out)
+					ssize_t *err_out, u64 *committed_end)
 {
 	struct inode *inode = file_inode(iocb->ki_filp);
 	struct rustfs_mount *m = inode->i_sb->s_fs_info;
@@ -1228,6 +1229,7 @@ static ssize_t rustfs_write_iter_direct(struct kiocb *iocb,
 	ssize_t done = *done_out;
 	size_t left = *leftp;
 
+	*committed_end = 0;
 	while (left) {
 		u64 doffs[RUSTFS_IO_SEGS], lens[RUSTFS_IO_SEGS];
 		u8 is_new[RUSTFS_IO_SEGS];
@@ -1268,6 +1270,7 @@ static ssize_t rustfs_write_iter_direct(struct kiocb *iocb,
 					*leftp = left;
 					return cr;
 				}
+				*committed_end = (u64)pos + (u64)n;
 			}
 			pos += n;
 			done += n;
@@ -1292,6 +1295,8 @@ static ssize_t rustfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	ssize_t ret = generic_write_checks(iocb, from);
 	loff_t start = iocb->ki_pos;
 	loff_t pos = iocb->ki_pos;
+	loff_t old_size = i_size_read(inode);
+	u64 committed_end = 0;
 	ssize_t done = 0;
 	ssize_t derr = 0;
 	size_t left;
@@ -1309,12 +1314,17 @@ static ssize_t rustfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 			return err;
 	}
 	if (left) {
-		rustfs_write_iter_direct(iocb, from, &pos, &left, &done, &derr);
+		rustfs_write_iter_direct(iocb, from, &pos, &left, &done, &derr,
+					 &committed_end);
 		if (derr < 0)
 			ret = derr;
 	}
-	if (pos > i_size_read(inode))
+	if (pos > old_size) {
+		if (done > 0 && committed_end < (u64)pos)
+			rustfs_write_set_size(rustfs_ctx(inode->i_sb),
+					      inode->i_ino, (u64)pos);
 		i_size_write(inode, pos);
+	}
 	if (done && !mapping_empty(inode->i_mapping)) {
 		long r = invalidate_inode_pages2_range(
 			inode->i_mapping, start >> PAGE_SHIFT,

@@ -793,6 +793,106 @@ fn dense_alloc(id: u32, len: u64) -> Option<u64> {
     }
 }
 
+/// Reserve one page-aligned virtual span for a pre-sized regular file. The
+/// backing file is sparse, so no data blocks are allocated for unwritten
+/// bytes; only the logical data-offset span is reserved. Returns None on a
+/// clone (COW data must stay private) or when the span would cross the base
+/// limit (the caller then falls back to ordinary extent allocation).
+fn direct_reserve(id: u32, size: u64) -> Option<u64> {
+    if clone_of(id) || size == 0 {
+        return None;
+    }
+    let page = PAGE_SIZE as u64;
+    let len = size.checked_add(page - 1)? & !(page - 1);
+    unsafe {
+        let p = ctx_field!(id, data_next)?;
+        let off = (*p).checked_add(page - 1)? & !(page - 1);
+        let end = off.checked_add(len)?;
+        if end >= BASE_LIMIT {
+            return None;
+        }
+        *p = end;
+        Some(off)
+    }
+}
+
+/// Map an uncovered file range directly onto a sparse reserved backing span.
+/// Logical offsets inside the span are computed as `base + (foff - start)`;
+/// unwritten holes stay sparse backing holes (zero reads, no disk blocks).
+/// The span is capped at the next existing extent, and grows geometrically
+/// from 4 KiB (up to 16 MiB) using the file's current mapped length. Returns
+/// `(doff, covered_len)` for the current write; None means use the normal
+/// extent allocator (clone, base-limit fallback, or no room).
+fn direct_write_prepare(ctx: u32, h: u32, off: u64, end: u64) -> Option<(u64, u64)> {
+    if clone_of(ctx) || off >= end {
+        return None;
+    }
+    let files = files_of(ctx)?;
+    let fd = files.get_mut(h as usize)?;
+    let dist;
+    {
+        let mut segs = fd.map.segments_ctx(off, u64::MAX, &ctx);
+        let seg = segs.next()?;
+        if seg.doff.is_some() || seg.foff != off || seg.len == 0 {
+            return None;
+        }
+        dist = seg.len;
+    }
+    let page = PAGE_SIZE as u64;
+    let aligned = off & !(page - 1);
+    let start = if aligned < off {
+        let gap = off - aligned;
+        let mut it = fd.map.segments_ctx(aligned, gap, &ctx);
+        let safe = match it.next() {
+            Some(s) => s.doff.is_none() && s.foff == aligned && s.len == gap,
+            None => false,
+        };
+        if safe {
+            aligned
+        } else {
+            off
+        }
+    } else {
+        off
+    };
+    let next_exists = dist < u64::MAX - off;
+    let mut total = 0u64;
+    if fd.map.len() <= 64 {
+        for e in fd.map.extents_ctx(&ctx) {
+            total = total.saturating_add(e.len);
+        }
+    }
+    let mut growth = page;
+    let cap = 16 * 1024 * 1024u64;
+    while growth <= total && growth < cap {
+        growth <<= 1;
+    }
+    let needed = end - off;
+    let mut target = core::cmp::max(needed, growth);
+    if next_exists {
+        target = core::cmp::min(target, dist);
+    }
+    if target == 0 {
+        return None;
+    }
+    let rounded = target.checked_add(page - 1)? & !(page - 1);
+    if !next_exists || rounded <= dist {
+        target = rounded;
+    }
+    let l = core::cmp::min(target, needed);
+    if l == 0 {
+        return None;
+    }
+    let region_end = off.checked_add(target)?;
+    let region_len = region_end.checked_sub(start)?;
+    let base = direct_reserve(ctx, region_len)?;
+    if fd.map.insert_ctx(start, base, region_len, &ctx).is_err() {
+        return None;
+    }
+    let doff = base.checked_add(off - start)?;
+    Some((doff, l))
+}
+
 fn clone_of(id: u32) -> bool {
     unsafe { ctx_field!(id, clone).is_some_and(|p| *p) }
 }
@@ -2110,6 +2210,20 @@ pub extern "C" fn rustfs_write_prepare(
         if gap == 0 {
             return -5;
         }
+        if let Some((d, l)) = direct_write_prepare(ctx, h, off, end) {
+            debug_assert!(l > 0 && l <= gap);
+            unsafe {
+                doffs.add(i as usize).write(d);
+                lens.add(i as usize).write(l);
+                // The range is already mapped by the direct reservation;
+                // backing I/O only updates pages in the sparse span.
+                is_new.add(i as usize).write(0);
+            }
+            off += l;
+            covered += l;
+            i += 1;
+            continue;
+        }
         let Some(d) = dense_alloc(ctx, gap) else {
             return -12;
         };
@@ -2124,6 +2238,18 @@ pub extern "C" fn rustfs_write_prepare(
     }
     unsafe { *count = i };
     covered as i64
+}
+
+/// Extend namespace size after a direct-mapped write that reused an existing
+/// reservation (no new extent commit was needed).
+#[no_mangle]
+pub extern "C" fn rustfs_write_set_size(ctx: u32, ino: u64, size: u64) -> i64 {
+    let _g = Guard::new(ctx);
+    let Some(ns) = ns_of(ctx) else { return -5 };
+    match ns.set_size_if_larger(ino, size) {
+        Ok(()) => 0,
+        Err(e) => errno(e),
+    }
 }
 
 #[no_mangle]

@@ -296,6 +296,46 @@ run_mode() {
 		    assert os.pread(fd, 8, i * 8192) == want, i
 		os.close(fd)
 	PY
+	# Pre-sized output: ftruncate before writes reserves a linear sparse
+	# mapping, preserving holes/zero fill, truncate-invalidate semantics and
+	# real backing disk sparsity (only written pages consume blocks).
+	stamp "== $label: pre-sized sparse =="
+	python3 - "$MNT/pre" "$RIMG" <<-'PY' || fail "$label pre-sized sparse"
+		import os, sys
+		path, img = sys.argv[1:]
+		fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_TRUNC, 0o644)
+		size = 64 * 1024 * 1024
+		os.ftruncate(fd, size)
+		assert os.fstat(fd).st_size == size
+		blk0 = os.stat(img).st_blocks
+		off = 32 * 1024 * 1024
+		assert os.pwrite(fd, b"X" * 4096, off) == 4096
+		assert os.pread(fd, 4096, off) == b"X" * 4096
+		assert os.pread(fd, 4096, 0) == b"\0" * 4096
+		assert os.pread(fd, 100, size - 100) == b"\0" * 100
+		grow = os.stat(img).st_blocks - blk0
+		assert grow <= 4096, f"sparse ftruncate allocated {grow * 512} bytes"
+		# Shrink drops the written tail; regrow must not resurrect it.
+		os.ftruncate(fd, 16 * 1024 * 1024)
+		os.ftruncate(fd, size)
+		assert os.pread(fd, 4096, off) == b"\0" * 4096
+		# Out-of-order writes within the pre-sized range stay linear.
+		blocks = [bytes([65 + i]) * 4096 for i in range(16)]
+		pos_of = lambda i: (i * 257 + 17) * 4096
+		for i in range(15, -1, -1):
+			assert os.pwrite(fd, blocks[i], pos_of(i)) == 4096
+		for i in range(16):
+			pos = pos_of(i)
+			assert os.pread(fd, 4096, pos) == blocks[i], i
+			if i + 1 < 16:
+				assert os.pread(fd, 4096, pos + 4096) == b"\0" * 4096, i
+		os.ftruncate(fd, 8 * 1024 * 1024)
+		os.ftruncate(fd, size)
+		assert os.pread(fd, 4096, pos_of(0)) == blocks[0]
+		assert os.pread(fd, 4096, pos_of(8)) == b"\0" * 4096
+		assert os.pread(fd, 4096, 0) == b"\0" * 4096
+		os.close(fd)
+	PY
 	# sendfile/splice: pnpm copies package files with sendfile when
 	# copy_file_range is unavailable across filesystems.
 	stamp "== $label: sendfile =="
