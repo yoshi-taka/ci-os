@@ -1,0 +1,145 @@
+name: final-fs-eval
+
+# Final filesystem-body evaluation (normal writer mount, no Action/checkpoint
+# or clone features). Every job compares ext4, tmpfs and RustFS in randomized
+# order on one runner, with 5 repetitions per condition by default.
+on:
+  workflow_dispatch:
+    inputs:
+      reps:
+        description: "repetitions per condition (default 5)"
+        default: "5"
+      seed:
+        description: "shuffle seed"
+        default: "1"
+
+permissions:
+  contents: read
+
+jobs:
+  fs:
+    name: final-fs-${{ matrix.arch }}-${{ matrix.suite }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: x86_64, rust_target: x86_64-unknown-none }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rust_target: aarch64-unknown-none }
+        suite: [micro, read, scale-small, scale-1m, memory, disk, mmap, lifecycle, workloads]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 360
+    env:
+      WORK: /tmp/final-fs-${{ matrix.arch }}-${{ matrix.suite }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: install headers and tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential python3 time util-linux git ripgrep zstd strace
+          sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
+          if [ "${{ matrix.suite }}" = workloads ]; then
+            sudo env "PATH=$PATH" npm install -g pnpm
+          fi
+          node --version
+          npm --version
+          pnpm --version 2>/dev/null || true
+
+      - name: build module and benchmarks
+        run: |
+          make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
+          cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
+          cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_mmap experiments/bench/fs_body_mmap.c
+          cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_par experiments/bench/fs_body_par.c
+          cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_pwrite experiments/bench/fs_body_pwrite.c
+
+      - name: run filesystem suite
+        run: |
+          set -euo pipefail
+          OUT="final-fs-${{ matrix.arch }}-${{ matrix.suite }}"
+          REPS="${{ inputs.reps || '5' }}"
+
+          case "${{ matrix.suite }}" in
+            micro)
+              sudo env "PATH=$PATH" "HOME=$HOME" WORK="$WORK" \
+                FS_LIST="ext4 tmpfs rustfs" \
+                SEED="${{ inputs.seed || '1' }}" REPS="$REPS" \
+                bash experiments/bench/fs_body_eval.sh micro "$OUT"
+              ;;
+            read)
+              sudo env "PATH=$PATH" "HOME=$HOME" WORK="$WORK" \
+                FS_LIST="ext4 tmpfs rustfs" \
+                SEED="${{ inputs.seed || '1' }}" REPS="$REPS" \
+                bash experiments/bench/fs_body_eval.sh read "$OUT"
+              ;;
+            scale-small)
+              sudo env "PATH=$PATH" "HOME=$HOME" WORK="$WORK" \
+                FS_LIST="ext4 tmpfs rustfs" \
+                SEED="${{ inputs.seed || '1' }}" \
+                SCALE_N="1000 10000 100000" SCALE_REPS="$REPS" SCALE_REPS_LARGE="$REPS" \
+                bash experiments/bench/fs_body_eval.sh scale "$OUT"
+              ;;
+            scale-1m)
+              sudo env "PATH=$PATH" "HOME=$HOME" WORK="$WORK" \
+                FS_LIST="ext4 tmpfs rustfs" \
+                SEED="${{ inputs.seed || '1' }}" \
+                SCALE_N="1000000" SCALE_REPS="$REPS" SCALE_REPS_LARGE="$REPS" \
+                bash experiments/bench/fs_body_eval.sh scale "$OUT"
+              ;;
+            memory)
+              sudo env "PATH=$PATH" "HOME=$HOME" WORK="$WORK" \
+                FS_LIST="ext4 tmpfs rustfs" \
+                MEM_LIMITS="128M 256M 512M 1G 4G" \
+                SEED="${{ inputs.seed || '1' }}" MEM_REPS="$REPS" \
+                bash experiments/bench/fs_body_eval.sh memory "$OUT"
+              ;;
+            disk)
+              sudo env "PATH=$PATH" "HOME=$HOME" WORK="$WORK" \
+                FS_LIST="ext4 tmpfs rustfs" \
+                SEED="${{ inputs.seed || '1' }}" REPS="$REPS" \
+                bash experiments/bench/fs_body_eval.sh disk "$OUT"
+              ;;
+            mmap)
+              sudo env "PATH=$PATH" "HOME=$HOME" WORK="$WORK" \
+                FS_LIST="ext4 tmpfs rustfs" \
+                SEED="${{ inputs.seed || '1' }}" MMAP_REPS="$REPS" \
+                bash experiments/bench/fs_body_eval.sh mmap "$OUT"
+              ;;
+            lifecycle)
+              sudo env "PATH=$PATH" "HOME=$HOME" WORK="$WORK" \
+                FS_LIST="ext4 tmpfs rustfs" \
+                SEED="${{ inputs.seed || '1' }}" LIFE_REPS="$REPS" \
+                bash experiments/bench/fs_body_eval.sh lifecycle "$OUT"
+              ;;
+            workloads)
+              sudo env "PATH=$PATH" "HOME=$HOME" WORK="$WORK" \
+                FS_LIST="ext4 tmpfs rustfs" \
+                WORKLOADS="npm pnpm cargo git agent" \
+                SEED="${{ inputs.seed || '1' }}" WORKLOAD_REPS="$REPS" \
+                bash experiments/bench/fs_body_eval.sh workloads "$OUT"
+              ;;
+            *) echo "unknown suite ${{ matrix.suite }}" >&2; exit 2 ;;
+          esac
+          sudo chown -R "$(id -u):$(id -g)" "$OUT" || true
+
+      - name: kernel log
+        if: always()
+        run: |
+          sudo sh -c 'mkdir -p "final-fs-${{ matrix.arch }}-${{ matrix.suite }}" && dmesg > "final-fs-${{ matrix.arch }}-${{ matrix.suite }}/dmesg-runner.txt"' || true
+          sudo chown -R "$(id -u):$(id -g)" "final-fs-${{ matrix.arch }}-${{ matrix.suite }}" || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: final-fs-${{ matrix.arch }}-${{ matrix.suite }}
+          path: final-fs-${{ matrix.arch }}-${{ matrix.suite }}/
+          retention-days: 30
+          if-no-files-found: warn

@@ -214,7 +214,7 @@ suite_micro() {
 				echo "mount failed micro ops $fs r$rep" >> "$OUT/errors.log"
 			fi
 			cleanup_fs
-			for cfg in "64:20000:64" "4096:4000:64" "65536:256:16" "1048576:16:4" "16777216:4:1"; do
+			for cfg in "64:20000:64" "4096:4000:64" "65536:256:16" "1048576:16:4" "67108864:2:1"; do
 				IFS=: read -r s n dirs <<< "$cfg"
 				log "micro size $fs s=$s n=$n r$rep"
 				if mount_fs "$fs" "micro-size-$s-$fs-r$rep"; then
@@ -676,6 +676,8 @@ prepare_workloads() {
 	OSS_REF="$WORK/oss-ref.git"
 	TMPL="$WORK/template"
 	OSS_COMMIT=""
+	GIT_SRC="$WORK/git-src"
+	AGENT_SRC="$WORK/agent-src"
 	mkdir -p "$TMPL" "$NPM_CACHE" "$PNPM_STORE" "$CARGO_HOME_WARM"
 	if [[ " $workloads " == *" npm "* || " $workloads " == *" pnpm "* ]]; then
 		cat > "$TMPL/package.json" <<'JSON'
@@ -735,7 +737,47 @@ JSON
 			CARGO_HOME="$CARGO_HOME_WARM" CARGO_NET_OFFLINE=true cargo test --quiet --no-run >/dev/null ) || return 1
 		rm -rf "$warm"
 	fi
-	export NPM_CACHE PNPM_STORE CARGO_HOME_WARM OSS_REF OSS_COMMIT TMPL
+	if [[ " $workloads " == *" git "* ]]; then
+		log "prepare git source"
+		rm -rf "$GIT_SRC"
+		mkdir -p "$GIT_SRC"
+		python3 - "$GIT_SRC" <<'PY' || return 1
+import os, random, sys
+root = sys.argv[1]
+rnd = random.Random(42)
+dirs = [f"src/mod{i:03d}" for i in range(80)] + [f"pkg/p{i:03d}" for i in range(40)]
+for d in dirs:
+    os.makedirs(os.path.join(root, d), exist_ok=True)
+n = 0
+for d in dirs:
+    for i in range(50):
+        size = rnd.choice([0, 32, 128, 512, 2048, 8192, 32768, 65536])
+        with open(os.path.join(root, d, f"f{i:03d}.txt"), "wb") as f:
+            f.write((f"file {n} " * 32).encode()[:size].ljust(size, b"x"))
+        n += 1
+print("git source files", n)
+PY
+		( cd "$GIT_SRC" && git init -q && git add -A &&
+		  git -c user.email=ci@example.invalid -c user.name=ci commit -qm init ) || return 1
+	fi
+	if [[ " $workloads " == *" agent "* ]]; then
+		log "prepare agent source"
+		rm -rf "$AGENT_SRC"
+		mkdir -p "$AGENT_SRC"
+		python3 - "$AGENT_SRC" <<'PY' || return 1
+import os, random, sys
+root = sys.argv[1]
+rnd = random.Random(7)
+for d in range(120):
+    dp = os.path.join(root, f"pkg/mod{d:03d}")
+    os.makedirs(dp, exist_ok=True)
+    for i in range(24):
+        size = rnd.choice([0, 64, 512, 2048, 8192, 32768])
+        with open(os.path.join(dp, f"f{i:03d}.txt"), "wb") as f:
+            f.write((f"agent {d} {i} " * 16).encode()[:size].ljust(size, b"x"))
+PY
+	fi
+	export NPM_CACHE PNPM_STORE CARGO_HOME_WARM OSS_REF OSS_COMMIT TMPL GIT_SRC AGENT_SRC
 	echo "$OSS_COMMIT" > "$OUT/workloads/oss-commit.txt" 2>/dev/null || true
 }
 
@@ -788,6 +830,40 @@ workload_cell_exec() { # fs workload rep rd
 		printf '\n// fs-body incremental marker\n' >> "$repo/$f" || return 4
 		time_step oss-incremental-build bash -c "cd '$repo' && cargo build --quiet" >> "$rd/cargo.log" 2>&1 || return 1
 		time_step oss-test bash -c "cd '$repo' && cargo test --quiet --no-run" >> "$rd/cargo.log" 2>&1 || return 1
+		;;
+	git)
+		local repo="$ws/repo"
+		time_step git-clone git clone -q "$GIT_SRC" "$repo" > "$rd/git.log" 2>&1 || return 1
+		time_step git-status bash -c "cd '$repo' && git status --porcelain >/dev/null" >> "$rd/git.log" 2>&1 || return 1
+		time_step git-checkout bash -c "cd '$repo' && git checkout -q -- ." >> "$rd/git.log" 2>&1 || return 1
+		time_step git-worktree bash -c "cd '$repo' && git worktree add -q ../git-wt HEAD" >> "$rd/git.log" 2>&1 || return 1
+		time_step git-worktree-remove bash -c "cd '$repo' && git worktree remove --force ../git-wt" >> "$rd/git.log" 2>&1 || return 1
+		;;
+	agent)
+		local repo="$ws/agent"
+		time_step agent-copy cp -a "$AGENT_SRC" "$repo" > "$rd/agent.log" 2>&1 || return 1
+		time_step agent-list bash -c "cd '$repo' && rg --files . >/dev/null" >> "$rd/agent.log" 2>&1 || return 1
+		time_step agent-grep bash -c "cd '$repo' && rg -l 'agent' . >/dev/null" >> "$rd/agent.log" 2>&1 || return 1
+		time_step agent-read bash -c "cd '$repo' && find . -type f | LC_ALL=C sort | head -n 2000 | xargs -r cat >/dev/null" >> "$rd/agent.log" 2>&1 || return 1
+		time_step agent-edit python3 - "$repo" <<'PY' >> "$rd/agent.log" 2>&1 || return 1
+import os, sys, tempfile
+root = sys.argv[1]
+n = 0
+for dp, _, fns in os.walk(root):
+    for fn in sorted(fns):
+        p = os.path.join(dp, fn)
+        if n >= 500:
+            break
+        with open(p, "rb") as f:
+            data = f.read()
+        fd, tmp = tempfile.mkstemp(dir=dp)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data + b"\n# agent edit\n")
+        os.replace(tmp, p)
+        n += 1
+    if n >= 500:
+        break
+PY
 		;;
 	*)
 		return 2

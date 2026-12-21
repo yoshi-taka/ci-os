@@ -1,0 +1,134 @@
+name: final-action-eval
+
+# Final public-Action CI comparison: default GitHub Actions ext4 workspace vs
+# a normal CI job mounting the RustFS workspace through `uses:`. No checkpoint,
+# clone or Lazy Restore is used. Each matrix cell is one fresh GitHub-hosted
+# runner; 5 independent repetitions per (arch, filesystem) condition.
+on:
+  workflow_dispatch:
+    inputs:
+      reps:
+        description: "repetitions per (arch, condition) (default 5)"
+        default: "5"
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    name: final-action-${{ matrix.arch }}-${{ matrix.condition }}-r${{ matrix.rep }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: x86_64, condition: ext4, rep: 1 }
+          - { runner: ubuntu-24.04, arch: x86_64, condition: rustfs, rep: 1 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, condition: rustfs, rep: 1 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, condition: ext4, rep: 1 }
+          - { runner: ubuntu-24.04, arch: x86_64, condition: rustfs, rep: 2 }
+          - { runner: ubuntu-24.04, arch: x86_64, condition: ext4, rep: 2 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, condition: ext4, rep: 2 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, condition: rustfs, rep: 2 }
+          - { runner: ubuntu-24.04, arch: x86_64, condition: ext4, rep: 3 }
+          - { runner: ubuntu-24.04, arch: x86_64, condition: rustfs, rep: 3 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, condition: rustfs, rep: 3 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, condition: ext4, rep: 3 }
+          - { runner: ubuntu-24.04, arch: x86_64, condition: rustfs, rep: 4 }
+          - { runner: ubuntu-24.04, arch: x86_64, condition: ext4, rep: 4 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, condition: ext4, rep: 4 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, condition: rustfs, rep: 4 }
+          - { runner: ubuntu-24.04, arch: x86_64, condition: ext4, rep: 5 }
+          - { runner: ubuntu-24.04, arch: x86_64, condition: rustfs, rep: 5 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, condition: rustfs, rep: 5 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, condition: ext4, rep: 5 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      EVAL_DIR: ${{ runner.temp }}/final-action-eval
+    defaults:
+      run:
+        working-directory: ${{ runner.temp }}
+    steps:
+      - name: baseline snapshot
+        run: |
+          mkdir -p "$EVAL_DIR"
+          printf 'step,rc,elapsed_ms,user_s,sys_s,maxrss_kb,fs_in_blocks,fs_out_blocks\n' > "$EVAL_DIR/steps.csv"
+          date +%s%N > "$EVAL_DIR/job_start_ns"
+          {
+            echo "arch=${{ matrix.arch }}"
+            echo "condition=${{ matrix.condition }}"
+            echo "rep=${{ matrix.rep }}"
+            echo "runner=${{ matrix.runner }}"
+            uname -a
+            nproc
+            node --version 2>&1 || true
+            npm --version 2>&1 || true
+            free -b || true
+            df -B1 "$RUNNER_TEMP" "$GITHUB_WORKSPACE" 2>&1 || true
+          } > "$EVAL_DIR/env.txt"
+
+      - name: mount RustFS workspace (public Action)
+        if: matrix.condition == 'rustfs'
+        id: rfs
+        uses: yoshi-taka/ci-os@instant-clone-kernel
+        with:
+          mount-point: ${{ github.workspace }}
+          fallback: false
+
+      - name: record action outputs
+        if: matrix.condition == 'rustfs'
+        run: |
+          set -euo pipefail
+          {
+            echo "mounted=${{ steps.rfs.outputs.mounted }}"
+            echo "fallback=${{ steps.rfs.outputs.fallback }}"
+            echo "module_source=${{ steps.rfs.outputs.module-source }}"
+            echo "module_origin=${{ steps.rfs.outputs.module-origin }}"
+            echo "timings=${{ steps.rfs.outputs.timings }}"
+          } > "$EVAL_DIR/action.txt"
+          test "${{ steps.rfs.outputs.mounted }}" = true
+          test "${{ steps.rfs.outputs.fallback }}" = false
+          test "${{ steps.rfs.outputs.module-source }}" = prebuilt
+
+      - name: checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: setup node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: snapshot after checkout
+        run: |
+          bash "$GITHUB_WORKSPACE/experiments/bench/action_eval_snapshot.sh" after-checkout "$EVAL_DIR" "${{ matrix.condition }}"
+
+      - name: dependency install
+        run: |
+          bash "$GITHUB_WORKSPACE/experiments/bench/action_eval_step.sh" install "$EVAL_DIR/steps.csv" -- \
+            bash -c 'cd "$GITHUB_WORKSPACE/experiments/bench/action_fixture" && npm ci --offline --ignore-scripts --no-audit --no-fund --cache "$RUNNER_TEMP/npm-cache"'
+
+      - name: build
+        run: |
+          bash "$GITHUB_WORKSPACE/experiments/bench/action_eval_step.sh" build "$EVAL_DIR/steps.csv" -- \
+            bash -c 'cd "$GITHUB_WORKSPACE/experiments/bench/action_fixture" && npm run build'
+
+      - name: test
+        run: |
+          bash "$GITHUB_WORKSPACE/experiments/bench/action_eval_step.sh" test "$EVAL_DIR/steps.csv" -- \
+            bash -c 'cd "$GITHUB_WORKSPACE/experiments/bench/action_fixture" && npm test'
+
+      - name: final snapshot
+        run: |
+          bash "$GITHUB_WORKSPACE/experiments/bench/action_eval_snapshot.sh" after-test "$EVAL_DIR" "${{ matrix.condition }}"
+          date +%s%N > "$EVAL_DIR/job_end_ns"
+
+      - name: upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: final-action-${{ matrix.arch }}-${{ matrix.condition }}-r${{ matrix.rep }}
+          path: ${{ runner.temp }}/final-action-eval/
+          retention-days: 30
+          if-no-files-found: warn

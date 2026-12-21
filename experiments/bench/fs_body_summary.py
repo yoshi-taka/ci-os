@@ -542,7 +542,8 @@ def summarize_workloads(root, out):
     all_fs = sorted({r.get("fs", "") for r in cells if r.get("fs")})
     order = {"ext4": 0, "tmpfs": 1, "rustfs": 2}
     ordered_fs = sorted(all_fs, key=lambda f: (order.get(f, 3), f))
-    for wk in ("npm", "pnpm", "cargo"):
+    wks = [w for w in ("npm", "pnpm", "cargo", "git", "agent") if any(r.get("workload") == w for r in cells)]
+    for wk in wks + sorted({r.get("workload", "") for r in cells} - set(wks)):
         for fs in ordered_fs:
             g = [r for r in cells if r["workload"] == wk and r["fs"] == fs]
             if not g:
