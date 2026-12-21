@@ -78,7 +78,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [wp_early, wp_noguard]
+        variant: [wp_nox, wp_fixed]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 4
     steps:
@@ -104,17 +104,17 @@ jobs:
           open(p, "w").write(s)
           rp = "experiments/rust-freestanding/vfs_probe/vfs_probe_rust.rs"
           r = open(rp).read()
-          if v == "wp_early":
-              a = "    let _g = Guard::new(ctx);\n    unsafe { kfs_stat_extent() };\n    if doffs.is_null()"
-              b = "    return -22;\n    let _g = Guard::new(ctx);\n    unsafe { kfs_stat_extent() };\n    if doffs.is_null()"
+          if v == "wp_nox":
+              a = "    let _g = Guard::new(ctx);\n    unsafe { kfs_stat_extent() };\n    if doffs.is_null() || lens.is_null() || is_new.is_null() || count.is_null() || max == 0 {\n        return -22;\n    }"
+              b = "    if doffs.is_null() || lens.is_null() || is_new.is_null() || count.is_null() || max == 0 {\n        return -22;\n    }"
               if a not in r:
-                  raise SystemExit("wp_early anchor")
+                  raise SystemExit("wp_nox anchor")
               r = r.replace(a, b, 1)
-          elif v == "wp_noguard":
-              a = "    let _g = Guard::new(ctx);\n    unsafe { kfs_stat_extent() };\n    if doffs.is_null()"
-              b = "    unsafe { kfs_stat_extent() };\n    if doffs.is_null()"
+          elif v == "wp_fixed":
+              a = "    let Some(end) = pos.checked_add(len) else { return -75 };"
+              b = "    if doffs.is_null() || lens.is_null() || is_new.is_null() || count.is_null() || max == 0 {\n        return -22;\n    }\n    unsafe { doffs.write(0); lens.write(len); is_new.write(0); *count = 1; }\n    return len as i64;\n    let Some(end) = pos.checked_add(len) else { return -75 };"
               if a not in r:
-                  raise SystemExit("wp_noguard anchor")
+                  raise SystemExit("wp_fixed anchor")
               r = r.replace(a, b, 1)
           open(rp, "w").write(r)
           PATCH
@@ -128,7 +128,7 @@ jobs:
             truncate -s 128M /tmp/rf.img
             mount -t rustfs /tmp/rf.img /tmp/rf-m
             case "$VARIANT" in
-              wp_early|wp_noguard)
+              wp_early|wp_noguard|wp_nox|wp_fixed)
                 touch /tmp/rf-m/f
                 echo hello > /tmp/rf-m/f || true
                 dmesg | tail -8
