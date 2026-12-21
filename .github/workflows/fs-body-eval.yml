@@ -15,6 +15,9 @@ on:
       workload_reps:
         description: "repetitions for npm/pnpm/cargo suite"
         default: "3"
+      cargo_diag_modes:
+        description: "arm64 cargo diag modes: timing strace detail"
+        default: "timing strace"
       pnpm_reps:
         description: "repetitions for the pnpm syscall/counter probe"
         default: "3"
@@ -853,6 +856,7 @@ jobs:
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
             TIMING_REPS="${{ inputs.reps || '2' }}" STRACE_REPS=1 \
+            DETAIL_REPS=1 RUN_MODES="${{ inputs.cargo_diag_modes || 'timing strace' }}" \
             timeout -k 10 3000 bash experiments/bench/cargo_diag.sh cargo-diag-arm64
           sudo chown -R "$(id -u):$(id -g)" cargo-diag-arm64 || true
       - name: run arm64 mmap suite

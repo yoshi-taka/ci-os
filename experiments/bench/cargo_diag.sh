@@ -18,8 +18,10 @@ KO=${RUSTFS_KO:-$ROOT/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko}
 OSS_REPO=${OSS_REPO:-https://github.com/BurntSushi/ripgrep}
 TIMING_REPS=${TIMING_REPS:-2}
 STRACE_REPS=${STRACE_REPS:-1}
+DETAIL_REPS=${DETAIL_REPS:-1}
 TIMING_FS=${TIMING_FS:-"ext4 tmpfs rustfs"}
 STRACE_FS=${STRACE_FS:-"ext4 rustfs"}
+DETAIL_FS=${DETAIL_FS:-"rustfs"}
 RUN_MODES=${RUN_MODES:-"timing strace"}
 IMG_MB=${IMG_MB:-8192}
 TMPFS_SIZE=${TMPFS_SIZE:-10G}
@@ -155,6 +157,8 @@ run_step() {
 	local cmd=(/usr/bin/time -f '%e,%U,%S,%M,%I,%O,%R,%F' -o "$timefile")
 	if [ "$strace" = 1 ]; then
 		cmd+=(strace -f -c -w -o "$tracefile")
+	elif [ "$strace" = 2 ]; then
+		cmd+=(strace -f -T -s 0 -e trace=write -o "$tracefile")
 	fi
 	cmd+=("$@")
 	(
@@ -292,6 +296,13 @@ if [[ " $RUN_MODES " == *" strace "* ]]; then
 	for rep in $(seq 1 "$STRACE_REPS"); do
 		for fs in $STRACE_FS; do
 			run_cell "$fs" "$rep" 1 strace
+		done
+	done
+fi
+if [[ " $RUN_MODES " == *" detail "* ]]; then
+	for rep in $(seq 1 "$DETAIL_REPS"); do
+		for fs in $DETAIL_FS; do
+			run_cell "$fs" "$rep" 2 detail
 		done
 	done
 fi
