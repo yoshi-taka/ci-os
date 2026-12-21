@@ -140,6 +140,12 @@ run_mode() {
 		fd = os.open(path, os.O_RDWR)
 		m = mmap.mmap(fd, 0, prot=mmap.PROT_READ | mmap.PROT_WRITE)
 		m[100:110] = b"ABCDEFGHIJ"
+		# A fresh read-only mapping must observe dirty fallback folios too,
+		# before read()/msync forces writeback to the backing extent.
+		with open(path, "rb") as f:
+		    with mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ) as r:
+		        assert r[90:120] == b"0123456789ABCDEFGHIJ0123456789", \
+		            r[90:120]
 		# no msync: read() must flush the dirty page first
 		with open(path, "rb") as f:
 		    data = f.read()
@@ -323,12 +329,12 @@ run_mode() {
 		blocks = [bytes([65 + i]) * 4096 for i in range(16)]
 		pos_of = lambda i: (i * 257 + 17) * 4096
 		for i in range(15, -1, -1):
-			assert os.pwrite(fd, blocks[i], pos_of(i)) == 4096
+		    assert os.pwrite(fd, blocks[i], pos_of(i)) == 4096
 		for i in range(16):
-			pos = pos_of(i)
-			assert os.pread(fd, 4096, pos) == blocks[i], i
-			if i + 1 < 16:
-				assert os.pread(fd, 4096, pos + 4096) == b"\0" * 4096, i
+		    pos = pos_of(i)
+		    assert os.pread(fd, 4096, pos) == blocks[i], i
+		    if i + 1 < 16:
+		        assert os.pread(fd, 4096, pos + 4096) == b"\0" * 4096, i
 		os.ftruncate(fd, 8 * 1024 * 1024)
 		os.ftruncate(fd, size)
 		assert os.pread(fd, 4096, pos_of(0)) == blocks[0]

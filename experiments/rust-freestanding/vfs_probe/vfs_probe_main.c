@@ -1538,6 +1538,11 @@ static vm_fault_t rustfs_direct_fault(struct vm_fault *vmf)
 		return VM_FAULT_SIGBUS;
 	if (pos >= size)
 		return VM_FAULT_SIGBUS;
+	/* Writable mappings may leave dirty folios in the inode's fallback
+	 * page cache. Direct backing-page mapping must not bypass them until
+	 * writeback has reached the extent data path. */
+	if (rustfs_range_needs_writeback(inode, pos, pos + 1))
+		return filemap_fault(vmf);
 	if ((u64)(size - pos) < PAGE_SIZE)
 		return filemap_fault(vmf);
 	if (!(vmf->vma->vm_flags & VM_WRITE)) {
