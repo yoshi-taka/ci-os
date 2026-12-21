@@ -869,7 +869,8 @@ PY
 			echo 1 > "$LP/rustfs_stats_enable"
 			echo 1 > "$LP/rustfs_data_stats_reset"
 		fi
-		bash "$MEMRUN" "${WORKLOAD_MEM_LIMIT:-8G}" "$label" "$rd" -- \
+		MEM_CELL_TIMEOUT="${WORKLOAD_CELL_TIMEOUT:-600}" \
+			bash "$MEMRUN" "${WORKLOAD_MEM_LIMIT:-8G}" "$label" "$rd" -- \
 			bash "$SELF" --workload-cell "$fs" "$wk" "$rep" "$rd" \
 			> "$rd/stdout.log" 2> "$rd/stderr.log"
 		local rc=$?
