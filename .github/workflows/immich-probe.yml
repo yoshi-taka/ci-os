@@ -1,0 +1,65 @@
+name: immich-probe
+
+# Validate the immich server CI commands on the runner's ext4 before adding
+# the filesystem matrix. Audit-only.
+on:
+  push:
+    branches: ["immich/**"]
+    paths:
+      - ".github/workflows/immich-probe.yml"
+      - "experiments/bench/immich_ci.sh"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IMMICH_SHA: d6f568096656e7b7972fec6e121c41353470af7e
+  NODE_VERSION: "26.15.1"
+  PNPM_VERSION: "12.29.0"
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26.15.1"
+
+      - name: install pnpm and build tools
+        run: |
+          npm install -g pnpm@$PNPM_VERSION
+          pnpm --version
+          node --version
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential python3 time git
+
+      - name: prepare pinned immich reference
+        run: |
+          git init -q /tmp/immich-src
+          git -C /tmp/immich-src remote add origin \
+            https://github.com/immich-app/immich
+          git -C /tmp/immich-src fetch -q --depth 1 origin "$IMMICH_SHA"
+          git -C /tmp/immich-src update-ref refs/heads/pinned FETCH_HEAD
+          git -C /tmp/immich-src rev-parse pinned
+
+      - name: run immich server CI on ext4
+        run: |
+          mkdir -p immich-out immich-work
+          CI_OS_WORK="$PWD/immich-work" \
+          IMMICH_REF=/tmp/immich-src \
+          IMMICH_SHA="$IMMICH_SHA" \
+          bash experiments/bench/immich_ci.sh "$PWD/immich-out"
+          cat immich-out/stages.csv
+
+      - name: upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: immich-probe
+          path: immich-out/
+          retention-days: 30
+          if-no-files-found: warn
