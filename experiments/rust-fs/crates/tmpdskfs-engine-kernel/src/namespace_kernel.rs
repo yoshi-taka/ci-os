@@ -109,7 +109,7 @@ impl Buddy {
         // aligned boundary plus one block (not merely `total + need`).
         let need = 1usize << order;
         let aligned = self.total.div_ceil(need) * need;
-        let new_total = core::cmp::max(self.total.saturating_mul(2), aligned + need);
+        let new_total = aligned + need;
         if new_total > (1usize << 31) {
             return Err(Error::NoMem);
         }
