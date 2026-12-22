@@ -106,8 +106,15 @@ jobs:
           p "panic_on_oops=$(cat /proc/sys/kernel/panic_on_oops 2>/dev/null) panic_on_warn=$(cat /proc/sys/kernel/panic_on_warn 2>/dev/null)"
           rm -rf /tmp/kasan-mnt /tmp/kasan-backing.img; p "rm rc=$?"
           mkdir -p /tmp/kasan-mnt; p "mkdir rc=$?"
-          truncate -s 256M /tmp/kasan-backing.img; p "truncate rc=$?"
-          mount -t tmpdskfs /tmp/kasan-backing.img /tmp/kasan-mnt; p "mount rc=$?"
+          # First back the workspace with tmpfs, then with hostfs, to tell a
+          # tmpdskfs mount bug from a hostfs interaction.
+          mount -t tmpfs tmpfs /run; p "tmpfs rc=$?"
+          truncate -s 256M /run/backing-tmpfs.img; p "tmpfs-truncate rc=$?"
+          mount -t tmpdskfs /run/backing-tmpfs.img /tmp/kasan-mnt; p "mount-tmpfs-backed rc=$?"
+          dmesg > /tmp/uml-dmesg-mount1.txt
+          umount /tmp/kasan-mnt; p "umount-tmpfs-backed rc=$?"
+          truncate -s 256M /tmp/kasan-backing.img; p "hostfs-truncate rc=$?"
+          mount -t tmpdskfs /tmp/kasan-backing.img /tmp/kasan-mnt; p "mount-hostfs-backed rc=$?"
           dmesg > /tmp/uml-dmesg-after-mount.txt
           echo hello > /tmp/kasan-mnt/a; p "write rc=$?"
           grep -q hello /tmp/kasan-mnt/a; p "read rc=$?"
@@ -152,8 +159,8 @@ jobs:
           mkdir -p vfs-kasan-out
           cp -a /tmp/vfs-kasan-out/. vfs-kasan-out/ 2>/dev/null || true
           cp /tmp/uml-progress /tmp/uml-console.txt vfs-kasan-out/ 2>/dev/null || true
-          cp /tmp/uml-dmesg-after-insmod.txt /tmp/uml-dmesg-after-mount.txt \
-            vfs-kasan-out/ 2>/dev/null || true
+          cp /tmp/uml-dmesg-after-insmod.txt /tmp/uml-dmesg-mount1.txt \
+            /tmp/uml-dmesg-after-mount.txt vfs-kasan-out/ 2>/dev/null || true
           dmesg > vfs-kasan-out/dmesg-host.txt || true
 
       - name: upload
