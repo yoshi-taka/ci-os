@@ -383,10 +383,10 @@ run_mode() {
 	# fallocate punch hole: the range becomes a hole, size is kept, a
 	# straddling extent is split, and unsupported modes are rejected rather
 	# than faked.
-	stamp "== $label: fallocate punch =="
-	python3 - "$MNT/fp" <<-'PY' || fail "$label fallocate punch"
+		stamp "== $label: fallocate punch =="
+		python3 - "$MNT/fp" "$RIMG" <<-'PY' || fail "$label fallocate punch"
 		import ctypes, errno, os, sys
-		path = sys.argv[1]
+		path, img = sys.argv[1:]
 		libc = ctypes.CDLL(None, use_errno=True)
 		def fallocate(fd, mode, off, length):
 		    r = libc.fallocate(fd, mode, ctypes.c_longlong(off),
@@ -420,6 +420,23 @@ run_mode() {
 		assert os.pwrite(fd, b"rewrite", 1500) == 7
 		assert os.pread(fd, 7, 1500) == b"rewrite"
 		os.close(fd)
+		# A fully covered, page-aligned page is returned to the backing
+		# file while its neighbours stay intact.
+		p2 = path + "-aligned"
+		with open(p2, "wb") as f:
+		    f.write(data)
+		    f.flush()
+		    os.fsync(f.fileno())
+		b0 = os.stat(img).st_blocks
+		fd = os.open(p2, os.O_RDWR)
+		fallocate(fd, PH, 4096, 4096)
+		os.fsync(fd)
+		assert os.pread(fd, 8192, 0) == data[:4096] + b"\0" * 4096
+		assert os.pread(fd, 4096, 8192) == data[8192:12288]
+		os.close(fd)
+		os.sync()
+		b1 = os.stat(img).st_blocks
+		assert b1 + 8 <= b0, (b0, b1)
 	PY
 	# Last-unlink reclaim (module param, default off): page-aligned extents
 	# return backing blocks, while hardlinks and open fds keep their data.

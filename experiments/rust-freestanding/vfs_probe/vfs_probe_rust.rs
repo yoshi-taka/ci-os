@@ -1770,10 +1770,17 @@ pub extern "C" fn tmpdskfs_punch_file(
             more = 1;
             break;
         }
-        if !clone || e.doff >= BASE_LIMIT {
+        // Only punch backing pages the hole covers completely: a partial
+        // page still holds surviving data of this or a neighbouring file
+        // (small extents are densely packed), and the backing punch would
+        // zero it. The logical hole is removed either way.
+        let po = (s + 4095) & !4095;
+        let pe = t & !4095;
+        let boff = e.doff + (po - e.foff);
+        if po < pe && boff & 4095 == 0 && (!clone || e.doff >= BASE_LIMIT) {
             unsafe {
-                out_off.add(n as usize).write(e.doff + (s - e.foff));
-                out_len.add(n as usize).write(t - s);
+                out_off.add(n as usize).write(boff);
+                out_len.add(n as usize).write(pe - po);
             }
             n += 1;
         }
