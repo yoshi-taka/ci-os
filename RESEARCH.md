@@ -27,6 +27,7 @@ CI（GitHub Actions等）とCoding Agentのワークロードに特化した、�
 | `DESIGN.md` | 設計候補、理論的下限、採否 |
 | `PRIOR_ART.md` | 既存研究・実装の調査 |
 | `FEASIBILITY.md` | GitHub Actions上での実機検証 |
+| `research/github-actions-managed.md` | GitHub Actions managed runner でわかったことの要約 |
 | `BENCHMARKS.md` | 評価方法と実測結果 |
 | `OPEN_QUESTIONS.md` | 未解決問題と次の実験 |
 | `experiments/` | 検証コード・ワークロード採取器・ベンチマーク |
