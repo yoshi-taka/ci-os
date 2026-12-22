@@ -407,6 +407,17 @@ main() {
 		if [ ! -s "$OUT/raw/${fs}-${phase}.txt" ]; then echo "missing raw ${fs}/${phase}" >> "$OUT/errors.log"; fails=$((fails + 1)); fi
 		if [ ! -s "$OUT/stats/${fs}-${phase}.stats" ]; then echo "missing stats ${fs}/${phase}" >> "$OUT/errors.log"; fails=$((fails + 1)); fi
 	done < "$OUT/probes.csv"
+	# Fsync scope regression: A has two extents with dirty B packed between
+	# them; fsyncing A must leave B's dirty page in cache rather than flushing
+	# the whole min..max backing span.
+	local ds_after=""
+	if [ -f "$OUT/raw/tmpdskfs-dirty_split.txt" ]; then
+		ds_after=$(sed -n 's/.*dirty_after_kb=\([0-9][0-9_-]*\).*//p' "$OUT/raw/tmpdskfs-dirty_split.txt" | head -1)
+		if [ -z "$ds_after" ] || [ "$ds_after" -lt 128 ]; then
+			echo "fsync scope regression: tmpdskfs dirty_after_kb=$ds_after" >> "$OUT/errors.log"
+			fails=$((fails + 1))
+		fi
+	fi
 	if [ -s "$OUT/errors.log" ]; then fails=$((fails + 1)); fi
 	(
 		cd "$OUT" && find raw stats diskstats -type f -print0 | sort -z | xargs -0 sha256sum > manifest.sha256
