@@ -359,6 +359,8 @@ probe_fs() {
 	run_probe "$fs" "dirty_scope" "$PROBE" dirty_scope --dir "$MNT/dirty" --nfiles 16 --size 1048576 --sync fsync
 	run_probe "$fs" "dirty_scope_fdatasync" "$PROBE" dirty_scope --dir "$MNT/dirty" --nfiles 16 --size 1048576 --sync fdatasync
 	run_probe "$fs" "dirty_split" "$PROBE" dirty_split --dir "$MNT/dirty" --size 1048576 --sync fsync
+	mkdir -p "$MNT/dirfsync"
+	run_probe "$fs" "dir_fsync" "$PROBE" dir_fsync --dir "$MNT/dirfsync" --nfiles 16 --size 1048576 --sync fsync
 
 	# Write completion phases: write syscall, fsync, system sync. Each on fresh files.
 	log "$fs: write phases"

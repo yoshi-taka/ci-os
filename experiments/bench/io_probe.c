@@ -385,10 +385,58 @@ static int cmd_dirty_split(int argc, char **argv)
 	return src != 0;
 }
 
+static int cmd_dir_fsync(int argc, char **argv)
+{
+	const char *dir = NULL, *sync_mode = "fsync";
+	uint64_t nfiles = 16, size = 1048576;
+	for (int i = 0; i < argc; i++) {
+		if (!strcmp(argv[i], "--dir") && i + 1 < argc) dir = argv[++i];
+		else if (!strcmp(argv[i], "--nfiles") && i + 1 < argc) nfiles = strtoull(argv[++i], NULL, 10);
+		else if (!strcmp(argv[i], "--size") && i + 1 < argc) size = strtoull(argv[++i], NULL, 10);
+		else if (!strcmp(argv[i], "--sync") && i + 1 < argc) sync_mode = argv[++i];
+	}
+	if (!dir || !nfiles) { fprintf(stderr, "dir_fsync needs --dir --nfiles\n"); return 2; }
+	unsigned char *buf = xalloc((size_t)size);
+	char paths[256][512];
+	if (nfiles > 256) nfiles = 256;
+	for (uint64_t i = 0; i < nfiles; i++) {
+		snprintf(paths[i], sizeof(paths[i]), "%s/file-%04" PRIu64, dir, i);
+		int fd = open(paths[i], O_CREAT | O_TRUNC | O_RDWR, 0644);
+		if (fd < 0) { perror("open dir_fsync"); return 1; }
+		if (write_all(fd, buf, (size_t)size, 0, 1, NULL) != 0 || fsync(fd) != 0) return 1;
+		close(fd);
+	}
+	sync();
+	for (uint64_t i = 0; i < nfiles; i++) {
+		int fd = open(paths[i], O_RDWR);
+		if (fd < 0) return 1;
+		buf[0] = (unsigned char)i;
+		if (write_all(fd, buf, (size_t)size, 0, 1, NULL) != 0) return 1;
+		close(fd);
+	}
+	long long dw0 = disk_write_bytes();
+	long long dirty0 = meminfo_dirty_kb();
+	int dfd = open(dir, O_RDONLY | O_DIRECTORY);
+	if (dfd < 0) { perror("open dir"); return 1; }
+	uint64_t t0 = now_ns();
+	int src = 0;
+	if (!strcmp(sync_mode, "fsync")) src = fsync(dfd);
+	else if (!strcmp(sync_mode, "fdatasync")) src = fdatasync(dfd);
+	else if (!strcmp(sync_mode, "sync")) { sync(); src = 0; }
+	uint64_t t1 = now_ns();
+	long long dw1 = disk_write_bytes();
+	long long dirty1 = meminfo_dirty_kb();
+	printf("mode=dir_fsync,nfiles=%" PRIu64 ",file_bytes=%" PRIu64 ",sync=%s,errors=%d,dirty_before_kb=%lld,dirty_after_kb=%lld,disk_write_delta=%lld,sync_wall_ns=%" PRIu64 "\n",
+	       nfiles, size, sync_mode, src != 0, dirty0, dirty1, dw1 - dw0, t1 - t0);
+	close(dfd);
+	free(buf);
+	return src != 0;
+}
+
 int main(int argc, char **argv)
 {
 	if (argc < 2) {
-		fprintf(stderr, "usage: io_probe prepare|seqread|write_phase|sync_loop|dirty_scope|dirty_split ...\n");
+		fprintf(stderr, "usage: io_probe prepare|seqread|write_phase|sync_loop|dirty_scope|dirty_split|dir_fsync ...\n");
 		return 2;
 	}
 	if (!strcmp(argv[1], "prepare")) return cmd_prepare(argc - 2, argv + 2);
@@ -397,6 +445,7 @@ int main(int argc, char **argv)
 	if (!strcmp(argv[1], "sync_loop")) return cmd_sync_loop(argc - 2, argv + 2);
 	if (!strcmp(argv[1], "dirty_scope")) return cmd_dirty_scope(argc - 2, argv + 2);
 	if (!strcmp(argv[1], "dirty_split")) return cmd_dirty_split(argc - 2, argv + 2);
+	if (!strcmp(argv[1], "dir_fsync")) return cmd_dir_fsync(argc - 2, argv + 2);
 	fprintf(stderr, "unknown mode %s\n", argv[1]);
 	return 2;
 }
