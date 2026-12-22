@@ -205,7 +205,7 @@ tmpdskfs は ext4 より create/rename/unlink/readdir/read/write が速く、tmp
 ### 領域回収
 
 - data offset は `data_next` の単調 bump で、`unlink` や overwrite で backing file の disk block を個別回収しません。extent arena / chunk store は chunk 単位で確保し、**workspace の Clear（mount 破棄）で chunk を一括返却**します。ファイル単位の allocator free-list、GC、TRIM は持ちません。
-- 既定 on の `tmpdskfs_punch_hole` では、最後の link が消えたファイルに限り、page-aligned な 4 KiB 以上の extent の page cache を破棄して `PUNCH_HOLE` で host block を返します（`tmpdskfs_punch_hole=0` で無効化）。dense packing の小 extent、truncate や上書きで不要になった領域は対象外で、offset 空間は再利用しません。
+- 既定 off の `tmpdskfs_punch_hole=1` では、最後の link が消えたファイルに限り、page-aligned な 4 KiB 以上の extent の page cache を破棄して `PUNCH_HOLE` で host block を返します。direct mmap が 1 つでもある間は punch を skip します（backing folio は隣接ファイルにまたがり得て、mapped folio は truncate できないため）。dense packing の小 extent、truncate や上書きで不要になった領域は対象外で、offset 空間は再利用しません。
 - backing file 自体の disk 領域は host filesystem に残るため、不要になった backing / checkpoint は呼び出し側が削除する必要があります。Action の post は unmount と module unload だけを行い、backing と checkpoint を残します（GitHub-hosted runner では job 終了後に runner ごと破棄されます）。
 - 同一 mount を長時間使うと backing allocation が増え続けます。計測では 5,000 回の 4 KiB create/unlink で **+20.48 MB/cycle**、npm ci 反復で **+83.3 MB/cycle**（live workspace 77.36 MB 一定）でした。8 GiB backing では約 400 cycle（npm は約 96 cycle）で容量に達する目安です。
 - 長く生きる Agent workspace は、irreplaceable なデータを外部に保存し、source / lockfile / cache から再生成できる単位で **workspace を destroy/recreate（Clear）して一括回収**してください。GC、CAS、Lazy Restore、独自キャッシュは実装していません。
