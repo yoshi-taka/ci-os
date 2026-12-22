@@ -217,8 +217,8 @@ tmpdskfs は ext4 より create/rename/unlink/readdir/read/write が速く、tmp
 ### 報告・未対応機能
 
 - **`statfs` / `df` は backing file の host filesystem を報告**: size/used/avail は backing file がある host FS の値（block size は PAGE_SIZE に換算）、type は tmpdskfs です。workspace 単体の消費量ではなく host 全体の値なので、`df` の used は workspace の使用量と一致しません。physical disk の上限は host の空き容量・quota です。cache 中の inode は `i_blocks=0` を返すため `st_blocks`/`du` は reload まで 0 になります。計測では backing file の `stat`/`du` を正とし、README のディスク表も backing allocation で評価しています。
-- **対応する追加操作**: `O_TMPFILE`（`linkat(AT_EMPTY_PATH)` で link 可能、`O_EXCL` は不可）と `fallocate(FALLOC_FL_PUNCH_HOLE|FALLOC_FL_KEEP_SIZE)`。punch は論理 hole を常に作り、完全に覆われた page-aligned 範囲だけ backing block を返します。`fallocate` の mode 0（領域確保）は EOPNOTSUPP です。
-- **未対応操作**: `O_DIRECT` read は EINVAL、user xattr は ENOTSUP、reflink（`FICLONE`）は EOPNOTSUPP。directory の `fsync` は成功しますが no-op です（namespace metadata は mount 中の kernel `Ctx` にあり、unmount 時の checkpoint にのみ書かれるため、fsync(dir) では create/rename を永続化できません）。これらはテスト済み CI workload に必要ないため、汎用 POSIX 互換のための追加はしません。
+- **対応する追加操作**: `O_TMPFILE`（`linkat(AT_EMPTY_PATH)` で link 可能、`O_EXCL` は不可）、`fallocate(FALLOC_FL_PUNCH_HOLE|FALLOC_FL_KEEP_SIZE)`、`user.*` / `trusted.*` xattr（overlayfs の upperdir として mount・copy-up を確認）。punch は論理 hole を常に作り、完全に覆われた page-aligned 範囲だけ backing block を返します。`fallocate` の mode 0（領域確保）は EOPNOTSUPP です。xattr の payload は通常の data path に置き、handle を cold Meta record に保持するため inode eviction / checkpoint / clone でも失われません。
+- **未対応操作**: `O_DIRECT` read は EINVAL、reflink（`FICLONE`）は EOPNOTSUPP、`security.*` xattr は EOPNOTSUPP。directory の `fsync` は成功しますが no-op です（namespace metadata は mount 中の kernel `Ctx` にあり、unmount 時の checkpoint にのみ書かれるため、fsync(dir) では create/rename を永続化できません）。これらはテスト済み CI workload に必要ないため、汎用 POSIX 互換のための追加はしません。
 - 性能差の調査・修正・5 FS（通常 ext4 / ext4_nojrnl / ext4_loop / tmpfs / tmpdskfs）の公式比較は **[results/investigation/2026-12-22-performance-investigation.md](results/investigation/2026-12-22-performance-investigation.md)** にあります（run `50999509217`、`51000629115`、`51001368745` ほか）。
 
 ### 性能上の制約

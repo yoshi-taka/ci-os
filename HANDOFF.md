@@ -52,7 +52,14 @@ regression 含む）、`module-release` `50999318399`（新 bundle 3 種）、`t
   （`vfs-probe` / `vfs-conformance` run `51131478888` / `51131479166` 成功、
   punch の extent model test も追加）と `O_TMPFILE`（同 `51136085521` /
   `51136085526` 成功）。punch 中に extent の tail を reserve せず落とす
-  silent loss も修正した。
+  silent loss も修正した。続いて `user.*` / `trusted.*` xattr を実装し、
+  overlayfs の upperdir として mount・copy-up・upper-only rename を確認
+  （`51163425235` / `51163425202` 成功）。payload は通常の data path、
+  handle は cold Meta record に置くため eviction / checkpoint / clone で残る。
+- KASAN+lockdep（2026-12-23）: UML は Rust module の PLT32 距離制限で不可
+  （`results/investigation/2026-12-23-kasan-uml.md`）。QEMU x86_64 に切り替え、
+  guest 上で VFS probe を実行中。最初の実行で `direct_lock` を VMA 寿命の間
+  保持する lockdep WARNING を検出し、counter + short mutex に置き換えた。
 - audit-links（2026-12-23、run `51111051232`）: 1M hardlinks が x86_64 /
   arm64 とも完走（link 5.0 / 2.8 µs/op、rm -rf 6.2 / 5.2 s。ext4 は
   28.4 / 16.2 µs、90.6 / 61.3 s）。pnpm の drop_caches 後 install は ext4 と同等。
