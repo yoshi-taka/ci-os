@@ -1,0 +1,54 @@
+name: audit-fio
+
+# Audit-only A/B for the warm 4 KiB random read question. Not part of the
+# product: it runs on the audit branch and is deleted before release.
+on:
+  push:
+    branches: ["audit/release-final"]
+    paths:
+      - ".github/workflows/audit-fio.yml"
+      - "experiments/bench/audit_fio.sh"
+
+permissions:
+  contents: read
+
+jobs:
+  randread:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+
+      - name: install tools and headers
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential fio "linux-headers-$(uname -r)"
+
+      - name: build module
+        run: make -C experiments/rust-freestanding/vfs_probe
+
+      - name: measure tmpdskfs vs ext4 vs ext4_nojrnl
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" bash -euxo pipefail <<'EOF'
+          WORK=/var/tmp/audit-fio
+          rm -rf "$WORK"
+          mkdir -p "$WORK/mnt" "$WORK/ext4" "$WORK/nj-mnt"
+          echo "host_fs $(stat -f -c %T "$WORK")"
+          truncate -s 2G "$WORK/backing.img"
+          insmod experiments/rust-freestanding/vfs_probe/tmpdskfs.ko
+          mount -t tmpdskfs "$WORK/backing.img" "$WORK/mnt"
+          bash experiments/bench/audit_fio.sh "$WORK/mnt" tmpdskfs \
+            /sys/module/tmpdskfs/parameters
+          umount "$WORK/mnt"
+          rmmod tmpdskfs
+          bash experiments/bench/audit_fio.sh "$WORK/ext4" ext4
+          truncate -s 2G "$WORK/nj.img"
+          mkfs.ext4 -F -q -O ^has_journal "$WORK/nj.img"
+          mount -o loop "$WORK/nj.img" "$WORK/nj-mnt"
+          bash experiments/bench/audit_fio.sh "$WORK/nj-mnt" ext4_nojrnl
+          umount "$WORK/nj-mnt"
+          EOF
