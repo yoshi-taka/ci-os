@@ -34,7 +34,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /tmp/linux
-          key: uml-kasan-v7.0-k1
+          key: uml-kasan-v7.0-k2
       - name: build UML kernel with KASAN and lockdep
         run: |
           if [ ! -d /tmp/linux ]; then
@@ -45,7 +45,7 @@ jobs:
             make -C /tmp/linux ARCH=um defconfig
             /tmp/linux/scripts/config --file /tmp/linux/.config \
               -e MODULES -e MODULE_UNLOAD -e HOSTFS -e KASAN -e KASAN_INLINE \
-              -e KASAN_VMALLOC -e PROVE_LOCKING -e DEBUG_ATOMIC_SLEEP \
+              -d KASAN_VMALLOC -e PROVE_LOCKING -e DEBUG_ATOMIC_SLEEP \
               -e DEBUG_SPINLOCK -e DEBUG_MUTEXES -e DEBUG_LIST \
               -e DEBUG_KERNEL -e BINFMT_SCRIPT -e DEVTMPFS
             make -C /tmp/linux ARCH=um olddefconfig
@@ -75,7 +75,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /tmp/linux
-          key: uml-kasan-v7.0-k1
+          key: uml-kasan-v7.0-k2
 
       - name: build tmpdskfs module for UML
         run: |
