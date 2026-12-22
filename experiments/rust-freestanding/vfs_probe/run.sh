@@ -335,6 +335,50 @@ run_mode() {
 		    assert os.pread(fd, 8, i * 8192) == want, i
 		os.close(fd)
 	PY
+	# Last-unlink reclaim (module param, default off): page-aligned extents
+	# return backing blocks, while hardlinks and open fds keep their data.
+	stamp "== $label: punch on unlink =="
+	PUNCH=/sys/module/tmpdskfs/parameters/tmpdskfs_punch_hole
+	echo 1 > "$PUNCH" || fail "$label punch param"
+	python3 - "$MNT" "$RIMG" <<-'PY' || fail "$label punch"
+		import os, sys
+		mnt, img = sys.argv[1:]
+		def blocks():
+		    return os.stat(img).st_blocks
+		paths = []
+		for i in range(8):
+		    p = f"{mnt}/punch-{i}"
+		    with open(p, "wb") as f:
+		        f.write(bytes([65 + i]) * (1 << 20))
+		        f.flush()
+		        os.fsync(f.fileno())
+		    paths.append(p)
+		b0 = blocks()
+		for p in paths:
+		    os.unlink(p)
+		b1 = blocks()
+		assert b1 < b0, (b0, b1)
+		p, q = f"{mnt}/hl-a", f"{mnt}/hl-b"
+		with open(p, "wb") as f:
+		    f.write(b"H" * (1 << 20))
+		os.link(p, q)
+		os.unlink(p)
+		with open(q, "rb") as f:
+		    assert f.read() == b"H" * (1 << 20)
+		os.unlink(q)
+		p = f"{mnt}/ou-punch"
+		with open(p, "wb") as f:
+		    f.write(b"O" * (1 << 20))
+		    f.flush()
+		    os.fsync(f.fileno())
+		fd = os.open(p, os.O_RDWR)
+		os.unlink(p)
+		os.lseek(fd, 0, 0)
+		assert os.read(fd, 1 << 20) == b"O" * (1 << 20)
+		os.close(fd)
+	PY
+	echo 0 > "$PUNCH" || fail "$label punch param off"
+
 	# Pre-sized output: ftruncate before writes reserves a linear sparse
 	# mapping, preserving holes/zero fill, truncate-invalidate semantics and
 	# real backing disk sparsity (only written pages consume blocks).
@@ -493,7 +537,8 @@ CIMG=/tmp/tmpdskfs-ckpt.img
 CKBACK=/tmp/tmpdskfs-ckpt-backing.img
 rm -f "$CIMG" "$CKBACK"
 truncate -s 256M "$CKBACK"
-insmod "$HERE/tmpdskfs.ko" tmpdskfs_checkpoint="$CIMG" || fail "checkpoint insmod"
+# Punch on: the clone checks below verify the shared base is never released.
+insmod "$HERE/tmpdskfs.ko" tmpdskfs_checkpoint="$CIMG" tmpdskfs_punch_hole=1 || fail "checkpoint insmod"
 # Build the image directly from a directory through a tar stream: no VFS
 # inode/dentry is created per source entry.
 BSRC=/tmp/tmpdskfs-build-src

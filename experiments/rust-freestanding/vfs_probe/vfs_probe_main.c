@@ -11,6 +11,7 @@
 // module-wide refcount; clone writes go to a per-mount private backing file.
 #include <linux/kthread.h>
 #include <linux/delay.h>
+#include <linux/falloc.h>
 #include <linux/list.h>
 #include <linux/wait.h>
 #include <linux/cred.h>
@@ -796,6 +797,68 @@ void kfs_chunk_free(void *p, size_t bytes)
 static inline bool tmpdskfs_has_handle(struct inode *inode)
 {
 	return inode->i_private != NULL;
+}
+
+/*
+ * Release the backing blocks of a file whose last reference just went away.
+ * File data is bump-allocated, so deleted bytes are never referenced again;
+ * dropping their page cache before writeback avoids writing data that is
+ * about to be discarded. Only whole page-aligned extents are punched: the
+ * dense 8-byte packing of small files is not block aligned. Base-image
+ * extents of a clone are never returned by the range walk, so a clone can
+ * only punch its private backing. Failures are best effort; unlink must
+ * still succeed.
+ */
+static unsigned int tmpdskfs_punch_hole;
+module_param_named(tmpdskfs_punch_hole, tmpdskfs_punch_hole, uint, 0644);
+MODULE_PARM_DESC(tmpdskfs_punch_hole,
+		 "release backing blocks when the last link to a file is removed");
+
+static void tmpdskfs_punch_ranges(struct tmpdskfs_mount *m, u32 ctx, u32 h)
+{
+	u32 skip = 0;
+
+	if (!tmpdskfs_punch_hole || !m)
+		return;
+	/*
+	 * Reclaim can evict this inode from inside a write to the backing
+	 * inode, which already holds that inode's lock; punching there would
+	 * deadlock. Skip it and let the blocks go with the workspace instead.
+	 */
+	if (current->flags & PF_MEMALLOC)
+		return;
+	for (;;) {
+		u64 offs[32], lens[32];
+		u32 n = 0, i;
+		u8 more = 0;
+		s64 r = tmpdskfs_file_fsync_ranges(ctx, h, skip, 32, offs, lens,
+						  &n, &more);
+
+		if (r < 0)
+			return;
+		for (i = 0; i < n; i++) {
+			bool priv = offs[i] >= TMPDSKFS_BASE_LIMIT;
+			u64 off = priv ? offs[i] - TMPDSKFS_BASE_LIMIT : offs[i];
+			u64 len = lens[i];
+			struct file *f;
+
+			if (len < PAGE_SIZE || (off & (PAGE_SIZE - 1)))
+				continue;
+			len &= ~(u64)(PAGE_SIZE - 1);
+			f = tmpdskfs_file_for(m, priv);
+			if (!f || !len)
+				continue;
+			invalidate_mapping_pages(file_inode(f)->i_mapping,
+						 off >> PAGE_SHIFT,
+						 (off + len - 1) >> PAGE_SHIFT);
+			vfs_fallocate(f,
+				      FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
+				      (loff_t)off, (loff_t)len);
+		}
+		if (!more)
+			break;
+		skip += n;
+	}
 }
 
 /* i_private holds aux = handle + 1, so handle 0 is a valid file. */
@@ -1686,6 +1749,7 @@ static struct inode *tmpdskfs_iget(struct super_block *sb, u64 ino)
  */
 static void tmpdskfs_evict_inode(struct inode *inode)
 {
+	struct tmpdskfs_mount *m = inode->i_sb->s_fs_info;
 	u32 ctx = tmpdskfs_ctx(inode->i_sb);
 
 	truncate_inode_pages_final(inode->i_mapping);
@@ -1695,6 +1759,11 @@ static void tmpdskfs_evict_inode(struct inode *inode)
 			    tmpdskfs_has_handle(inode) && inode->i_nlink == 0;
 		u32 h = drop ? tmpdskfs_handle(inode) : TMPDSKFS_NO_HANDLE;
 
+		/* Last reference gone: no open file or mapping can still read
+		 * these extents, so their backing blocks can be released
+		 * before the extent map itself is dropped. */
+		if (drop)
+			tmpdskfs_punch_ranges(m, ctx, h);
 		tmpdskfs_release_inode(ctx, h, inode->i_ino, drop);
 		if (drop)
 			inode->i_private = NULL;
