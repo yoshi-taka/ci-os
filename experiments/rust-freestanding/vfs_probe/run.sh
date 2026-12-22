@@ -1041,7 +1041,7 @@ rmmod tmpdskfs || fail "checkpoint rmmod"
 insmod "$HERE/tmpdskfs.ko" tmpdskfs_checkpoint="$CIMG" || fail "drain insmod"
 LP=/sys/module/tmpdskfs/parameters
 echo 1 > "$LP/tmpdskfs_defer_release" || fail "drain defer"
-echo 50 > "$LP/tmpdskfs_release_delay_ms" || fail "drain delay"
+echo 5000 > "$LP/tmpdskfs_release_delay_ms" || fail "drain delay"
 mkdir -p "$CMNT/leak"
 mount -t tmpdskfs "$CKBACK" "$CMNT/leak" || fail "drain mount"
 umount "$CMNT/leak" || fail "drain clear"
