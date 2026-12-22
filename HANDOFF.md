@@ -8,7 +8,7 @@
 mount type `tmpdskfs`、GitHub Action `tmpdskfs`、第三者テスト
 `yoshi-taka/tmpdskfs-action-test`。FS 本体のアルゴリズムは clean baseline `86a0bc8`
 + sparse linear direct mapping（product code `3383750`）から変えていない。
-改名後の product branch は `instant-clone-kernel`（最新 `d3f112b`）。2026-12-22 の独立ベンチ調査で
+既定ブランチ `main` は従来 workflow のみの同期で product code が旧 `4cb28eb` のままだったため、2026-12-22 に `instant-clone-kernel` を merge し、`main`（merge commit `4c2c94b`）が最新 product tree を持つように修正した（`tmpdskfs-action.yml` on `main` run `51002239632` 10/10 成功）。改名後の product branch は `instant-clone-kernel`（最新 `d3f112b`）。2026-12-22 の独立ベンチ調査で
 `4cb28eb` が旧 main snapshot であること、旧 LRU の fsync 非耐久性、最新 tmpdskfs の read/fsync 同等性、
 複数 extent 間の別ファイル dirty data を flush する range fsync バグを確認し、`6912195` で extent ごとの
 `vfs_fsync_range` に修正した。修正後の最終検証: `vfs-probe` `51001617112`（x86_64/arm64、fsync scope
