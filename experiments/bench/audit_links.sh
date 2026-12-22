@@ -27,6 +27,12 @@ stats_line() {
 
 t() { date +%s%N; }
 ms() { echo $(( ($2 - $1) / 1000000 )); }
+count_tree() { # dir
+	find "$1" -type f 2>/dev/null | wc -l
+}
+count_hl() {
+	find "$1" -type f -links +1 2>/dev/null | wc -l
+}
 
 # ---------------------------------------------------------------- hardlinks
 for n in $NS; do
@@ -48,8 +54,9 @@ done
 command -v pnpm > /dev/null || { echo "pnpm missing, skip"; exit 0; }
 ws=$dir/ws
 store=$dir/store
-rm -rf "$ws" "$store"
-mkdir -p "$ws"
+host=${HOST_DIR:-/tmp/audit-host-$label}
+rm -rf "$ws" "$store" "$host"
+mkdir -p "$ws" "$host/ws" "$host/store"
 cat > "$ws/package.json" <<'JSON'
 {
   "name": "tmpdskfs-link-audit",
@@ -74,20 +81,35 @@ t0=$(t)
 	> "$dir/pnpm-warm.log" 2>&1 || { echo "pnpm warm failed"; tail -5 "$dir/pnpm-warm.log"; exit 1; }
 t1=$(t)
 echo "pnpm fs=$label step=warm ms=$(ms "$t0" "$t1")"
+cp "$ws/package.json" "$ws/pnpm-lock.yaml" "$host/ws/" || exit 1
+cp -a "$store/." "$host/store/" || exit 1
+
+run_pnpm() { # tag WS STORE [extra pnpm args]
+	local tag=$1 pws=$2 pstore=$3 rc
+	local extra=${4:-}
+	rm -rf "$pws/node_modules"
+	/usr/bin/time -f "pnpm fs=$label cfg=$tag real=%e user=%U sys=%S rss_kb=%M" \
+		-o "$dir/time-$tag.txt" \
+		sh -c "cd '$pws' && pnpm install --offline --frozen-lockfile --ignore-scripts --store-dir '$pstore' $extra --reporter=silent" \
+		> "$dir/pnpm-$tag.log" 2>&1
+	rc=$?
+	cat "$dir/time-$tag.txt" 2>/dev/null
+	echo "pnpm fs=$label cfg=$tag rc=$rc files=$(count_tree "$pws/node_modules") hardlinks=$(count_hl "$pws/node_modules")"
+	stat_backing
+}
+
+for rep in 1 2; do
+	run_pnpm "fsstore-fsws-r$rep" "$ws" "$store"
+	run_pnpm "hoststore-fsws-r$rep" "$ws" "$host/store"
+	run_pnpm "fsstore-hostws-r$rep" "$host/ws" "$store"
+	run_pnpm "hoststore-hostws-r$rep" "$host/ws" "$host/store"
+done
 
 for method in auto hardlink copy; do
-	rm -rf "$ws/node_modules"
-	t0=$(t)
-	( cd "$ws" && pnpm install --offline --frozen-lockfile --ignore-scripts \
-		--store-dir "$store" --package-import-method="$method" --reporter=silent ) \
-		> "$dir/pnpm-$method.log" 2>&1
-	rc=$?
-	t1=$(t)
-	files=$(find "$ws/node_modules" -type f 2>/dev/null | wc -l)
-	hl=$(find "$ws/node_modules" -type f -links +1 2>/dev/null | wc -l)
-	echo "pnpm fs=$label method=$method rc=$rc ms=$(ms "$t0" "$t1") files=$files hardlinks=$hl"
-	stat_backing
-	stats_line
+	for rep in 1 2; do
+		run_pnpm "method-$method-r$rep" "$ws" "$store" \
+			--package-import-method="$method"
+	done
 done
 
 # syscall attribution of the default import method
@@ -95,7 +117,7 @@ rm -rf "$ws/node_modules"
 ( cd "$ws" && strace -f -c -o "$dir/strace-pnpm.txt" pnpm install --offline \
 	--frozen-lockfile --ignore-scripts --store-dir "$store" --reporter=silent ) \
 	> /dev/null 2>&1 || true
-grep -E "link|rename|unlink|openat|newfstatat|getdents|write" "$dir/strace-pnpm.txt" | head -15
+head -30 "$dir/strace-pnpm.txt"
 stat_backing
 rm -rf "$ws/node_modules"
 stat_backing
@@ -117,4 +139,9 @@ if command -v npm > /dev/null; then
 	stats_line
 	rm -rf "$ws/node_modules"
 	stat_backing
+	( cd "$ws" && strace -f -c -o "$dir/strace-npm.txt" npm ci --offline \
+		--ignore-scripts --no-audit --no-fund --cache "$dir/npm-cache" ) \
+		> /dev/null 2>&1 || true
+	head -20 "$dir/strace-npm.txt"
+	rm -rf "$ws/node_modules"
 fi

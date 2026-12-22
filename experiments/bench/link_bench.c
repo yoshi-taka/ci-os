@@ -31,13 +31,20 @@ static int make_file(const char *p)
 	unsigned char buf[64] = { 0 };
 	int fd = open(p, O_CREAT | O_WRONLY | O_TRUNC, 0644);
 
-	if (fd < 0)
+	if (fd < 0) {
+		perror(p);
 		return -1;
+	}
 	if (write(fd, buf, sizeof(buf)) != (ssize_t)sizeof(buf)) {
+		perror("write");
 		close(fd);
 		return -1;
 	}
-	return close(fd);
+	if (close(fd)) {
+		perror("close");
+		return -1;
+	}
+	return 0;
 }
 
 int main(int argc, char **argv)
@@ -48,6 +55,7 @@ int main(int argc, char **argv)
 	unsigned long i, ok, fail;
 	unsigned long long t0, t1;
 
+	setvbuf(stdout, NULL, _IONBF, 0);
 	for (int a = 1; a < argc; a++) {
 		if (!strcmp(argv[a], "--dir") && a + 1 < argc)
 			dir = argv[++a];
@@ -75,8 +83,12 @@ int main(int argc, char **argv)
 	t0 = now_ns();
 	for (i = 0; i < n; i++) {
 		path(p, sizeof(p), src, "f", (int)i);
-		if (make_file(p))
+		if (make_file(p)) {
+			fprintf(stderr, "create failed at %lu\n", i);
 			return 1;
+		}
+		if (!(i & 0x3ffff))
+			fprintf(stderr, "create progress %lu\n", i);
 	}
 	t1 = now_ns();
 	printf("linkbench fs=%s mode=many n=%lu create_ns_op=%llu\n", label, n,
@@ -126,21 +138,26 @@ int main(int argc, char **argv)
 	if (make_file(p))
 		return 1;
 	t0 = now_ns();
-	for (i = 0, ok = 0, fail = 0; i < n; i++) {
-		char d[640];
-
-		path(d, sizeof(d), dst, "r", (int)i);
-		if (link(p, d) == 0)
-			ok++;
-		else
-			fail++;
-	}
-	t1 = now_ns();
-	printf("linkbench fs=%s mode=same n=%lu link_ns_op=%llu ok=%lu fail=%lu\n",
-	       label, n, (t1 - t0) / n, ok, fail);
-	if (fail)
-		return 1;
 	{
+		int first_errno = 0;
+
+		for (i = 0, ok = 0, fail = 0; i < n; i++) {
+			char d[640];
+
+			path(d, sizeof(d), dst, "r", (int)i);
+			if (link(p, d) == 0) {
+				ok++;
+			} else {
+				if (!fail)
+					first_errno = errno;
+				fail++;
+			}
+		}
+		t1 = now_ns();
+		printf("linkbench fs=%s mode=same n=%lu link_ns_op=%llu ok=%lu fail=%lu first_errno=%d\n",
+		       label, n, (t1 - t0) / n, ok, fail, first_errno);
+	}
+	if (!fail) {
 		struct stat st;
 
 		if (stat(p, &st) || st.st_nlink != (nlink_t)n + 1) {

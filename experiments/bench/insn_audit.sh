@@ -8,7 +8,7 @@ OBJDUMP=${OBJDUMP:-objdump}
 "$OBJDUMP" -d --no-show-raw-insn "$KO" | awk '
 BEGIN {
 	FS = "\t"
-	n = split("tmpdskfs_lookup tmpdskfs_create tmpdskfs_atomic_open tmpdskfs_read_iter tmpdskfs_write_iter tmpdskfs_rename tmpdskfs_unlink tmpdskfs_fsync tmpdskfs_mmap tmpdskfs_direct_fault tmpdskfs_direct_fault_around tmpdskfs_read_folio tmpdskfs_writepages tmpdskfs_ns_lookup tmpdskfs_ns_lookup_iget tmpdskfs_ns_lookup_or_create_file tmpdskfs_ns_iget tmpdskfs_ns_create tmpdskfs_ns_create_file tmpdskfs_ns_unlink tmpdskfs_ns_rename tmpdskfs_ns_readdir tmpdskfs_read_segments tmpdskfs_write_prepare tmpdskfs_write_commit tmpdskfs_extent_run tmpdskfs_release_inode", want, " ")
+	n = split("tmpdskfs_lookup tmpdskfs_create tmpdskfs_atomic_open tmpdskfs_read_iter tmpdskfs_write_iter tmpdskfs_rename tmpdskfs_unlink tmpdskfs_link tmpdskfs_fsync tmpdskfs_statfs tmpdskfs_mmap tmpdskfs_direct_fault tmpdskfs_direct_fault_around tmpdskfs_read_folio tmpdskfs_writepages tmpdskfs_ns_lookup tmpdskfs_ns_lookup_iget tmpdskfs_ns_lookup_or_create_file tmpdskfs_ns_iget tmpdskfs_ns_create tmpdskfs_ns_create_file tmpdskfs_ns_unlink tmpdskfs_ns_link tmpdskfs_ns_rename tmpdskfs_ns_readdir tmpdskfs_read_segments tmpdskfs_write_prepare tmpdskfs_write_commit tmpdskfs_extent_run tmpdskfs_release_inode", want, " ")
 	for (i = 1; i <= n; i++) wanted[want[i]] = 1
 	print "symbol,instructions,mem_ops,stack_ops"
 }
