@@ -64,6 +64,10 @@ jobs:
           find /tmp/pjdfstest/tests -name '*.t' -exec sed -i \
             -e 's/fifo block char socket //g' \
             -e 's/fifo block char socket//g' {} +
+          # test_check() prints only the subtest number on failure; include the
+          # condition so a failure is attributable without a verbose rerun.
+          sed -i 's|echo "not ok ${ntest}"|echo "not ok ${ntest} - test_check $*"|' \
+            /tmp/pjdfstest/tests/misc.sh
           cd /tmp/pjdfstest
           autoreconf -ifs
           ./configure
