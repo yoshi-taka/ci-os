@@ -15,6 +15,7 @@
 #include <linux/list.h>
 #include <linux/wait.h>
 #include <linux/cred.h>
+#include <linux/capability.h>
 #include <linux/atomic.h>
 #include <linux/dcache.h>
 #include <linux/fs.h>
@@ -38,6 +39,7 @@
 #include <linux/vmalloc.h>
 #include <linux/writeback.h>
 #include <linux/xarray.h>
+#include <linux/xattr.h>
 #include <linux/highmem.h>
 #include <linux/mm.h>
 #include <linux/smp.h>
@@ -107,6 +109,8 @@ extern s64 tmpdskfs_ns_meta_get(u32 ctx, u64 ino, u32 *uid, u32 *gid,
 extern s64 tmpdskfs_ns_meta_set(u32 ctx, u64 ino, u32 uid, u32 gid,
 			      u64 atime, u64 mtime, u64 ctime);
 extern s64 tmpdskfs_ns_meta_del(u32 ctx, u64 ino);
+extern s64 tmpdskfs_ns_xattr_get(u32 ctx, u64 ino, u32 *out_h);
+extern s64 tmpdskfs_ns_xattr_set(u32 ctx, u64 ino, u32 h);
 extern s64 tmpdskfs_ns_set_aux(u32 ctx, u64 ino, u64 aux);
 extern s64 tmpdskfs_file_hist(u32 ctx, u64 *counts, u32 n);
 
@@ -1877,6 +1881,287 @@ static void tmpdskfs_save_meta(struct inode *inode, u32 ctx)
 		pr_warn_ratelimited("tmpdskfs: metadata save failed: %lld\n", r);
 }
 
+/* ---------------- extended attributes ----------------
+ *
+ * A payload is a blob in the normal data path:
+ *   [u32 total][u16 nlen, u16 vlen, name, value]...
+ * The FileData handle + 1 lives in the cold Meta record, so xattrs survive
+ * inode eviction, checkpoint and clone COW without growing Node (40 B) or
+ * Meta (40 B). getxattr does not hold i_rwsem, so a replaced blob is not
+ * freed immediately: a reader may still hold the old handle. Blobs are
+ * reclaimed with the workspace, and the current one when a deleted inode is
+ * evicted.
+ */
+#define TMPDSKFS_XATTR_MAX (64 * 1024)
+
+static ssize_t tmpdskfs_xattr_load(struct inode *inode, void *buf, size_t cap)
+{
+	struct tmpdskfs_mount *m = inode->i_sb->s_fs_info;
+	u32 ctx = tmpdskfs_ctx(inode->i_sb);
+	u32 total, h1;
+	ssize_t n;
+
+	if (tmpdskfs_ns_xattr_get(ctx, inode->i_ino, &h1) < 0)
+		return -EIO;
+	if (!h1)
+		return 0;
+	if (cap < 4)
+		return -ERANGE;
+	n = tmpdskfs_read_kbuf_direct(m, ctx, h1 - 1, 0, &total, 4);
+	if (n != 4 || total < 4)
+		return -EIO;
+	if (total > cap)
+		return -ERANGE;
+	n = tmpdskfs_read_kbuf_direct(m, ctx, h1 - 1, 0, buf, total);
+	return n == (ssize_t)total ? (ssize_t)total : -EIO;
+}
+
+static int tmpdskfs_xattr_store(struct inode *inode, const void *blob,
+			       size_t len)
+{
+	struct tmpdskfs_mount *m = inode->i_sb->s_fs_info;
+	u32 ctx = tmpdskfs_ctx(inode->i_sb);
+	ssize_t n;
+	u32 h;
+	int err;
+
+	if (!len)
+		return (int)tmpdskfs_ns_xattr_set(ctx, inode->i_ino, 0);
+	h = tmpdskfs_new_file(ctx);
+	if (h == TMPDSKFS_NO_HANDLE)
+		return -ENOMEM;
+	/* ~0 is not a namespace entry, so the write updates no node size. */
+	n = tmpdskfs_write_kbuf_direct(m, ctx, h, ~0ULL, 0, blob, len);
+	if (n != (ssize_t)len) {
+		tmpdskfs_drop_file(ctx, h, 0);
+		return n < 0 ? (int)n : -EIO;
+	}
+	err = (int)tmpdskfs_ns_xattr_set(ctx, inode->i_ino, h + 1);
+	if (err)
+		tmpdskfs_drop_file(ctx, h, 0);
+	return err;
+}
+
+static bool tmpdskfs_xattr_next(const u8 **pos, const u8 *end, u16 *nlen,
+			       u16 *vlen, const u8 **name, const u8 **val)
+{
+	const u8 *p = *pos;
+
+	if (end - p < 4)
+		return false;
+	memcpy(nlen, p, 2);
+	memcpy(vlen, p + 2, 2);
+	p += 4;
+	if ((size_t)(end - p) < (size_t)*nlen + *vlen)
+		return false;
+	*name = p;
+	p += *nlen;
+	*val = p;
+	p += *vlen;
+	*pos = p;
+	return true;
+}
+
+static int tmpdskfs_xattr_get_one(struct inode *inode, const char *name,
+				 void *value, size_t size)
+{
+	const u8 *pos, *end, *n, *v;
+	size_t nlen = strlen(name);
+	ssize_t total;
+	u16 nl, vl;
+	void *blob;
+	int ret = -ENODATA;
+
+	blob = kvmalloc(TMPDSKFS_XATTR_MAX, GFP_KERNEL);
+	if (!blob)
+		return -ENOMEM;
+	total = tmpdskfs_xattr_load(inode, blob, TMPDSKFS_XATTR_MAX);
+	if (total < 0) {
+		ret = (int)total;
+		goto out;
+	}
+	pos = (const u8 *)blob + 4;
+	end = (const u8 *)blob + total;
+	while (total && tmpdskfs_xattr_next(&pos, end, &nl, &vl, &n, &v)) {
+		if (nl != nlen || memcmp(name, n, nl))
+			continue;
+		if (!value) {
+			ret = vl;
+		} else if (size < vl) {
+			ret = -ERANGE;
+		} else {
+			memcpy(value, v, vl);
+			ret = vl;
+		}
+		break;
+	}
+out:
+	kvfree(blob);
+	return ret;
+}
+
+static int tmpdskfs_xattr_set_one(struct inode *inode, const char *name,
+				 const void *value, size_t size, int flags)
+{
+	const u8 *pos, *end, *n, *v;
+	size_t nlen = strlen(name), used = 4;
+	bool found = false;
+	void *old, *new;
+	ssize_t olen;
+	u16 nl, vl;
+	int ret;
+
+	if (!nlen || nlen > 255 || size > XATTR_SIZE_MAX)
+		return -EINVAL;
+	old = kvmalloc(TMPDSKFS_XATTR_MAX, GFP_KERNEL);
+	new = kvmalloc(TMPDSKFS_XATTR_MAX, GFP_KERNEL);
+	if (!old || !new) {
+		ret = -ENOMEM;
+		goto out;
+	}
+	olen = tmpdskfs_xattr_load(inode, old, TMPDSKFS_XATTR_MAX);
+	if (olen < 0) {
+		ret = (int)olen;
+		goto out;
+	}
+	pos = (const u8 *)old + 4;
+	end = (const u8 *)old + olen;
+	while (olen && tmpdskfs_xattr_next(&pos, end, &nl, &vl, &n, &v)) {
+		if (nl == nlen && !memcmp(n, name, nlen)) {
+			found = true;
+			continue;
+		}
+		if (used + 4 + nl + vl > TMPDSKFS_XATTR_MAX) {
+			ret = -ENOSPC;
+			goto out;
+		}
+		memcpy((u8 *)new + used, &nl, 2);
+		memcpy((u8 *)new + used + 2, &vl, 2);
+		memcpy((u8 *)new + used + 4, n, nl);
+		memcpy((u8 *)new + used + 4 + nl, v, vl);
+		used += 4 + nl + vl;
+	}
+	if (value) {
+		if ((flags & XATTR_CREATE) && found) {
+			ret = -EEXIST;
+			goto out;
+		}
+		if ((flags & XATTR_REPLACE) && !found) {
+			ret = -ENODATA;
+			goto out;
+		}
+		if (used + 4 + nlen + size > TMPDSKFS_XATTR_MAX) {
+			ret = -ENOSPC;
+			goto out;
+		}
+		nl = nlen;
+		vl = size;
+		memcpy((u8 *)new + used, &nl, 2);
+		memcpy((u8 *)new + used + 2, &vl, 2);
+		memcpy((u8 *)new + used + 4, name, nlen);
+		memcpy((u8 *)new + used + 4 + nlen, value, size);
+		used += 4 + nlen + size;
+	} else if (!found) {
+		ret = -ENODATA;
+		goto out;
+	}
+	*(u32 *)new = used;
+	ret = tmpdskfs_xattr_store(inode, new, used == 4 ? 0 : used);
+out:
+	kvfree(old);
+	kvfree(new);
+	return ret;
+}
+
+static int tmpdskfs_xattr_handler_get(const struct xattr_handler *handler,
+				     struct dentry *dentry,
+				     struct inode *inode, const char *name,
+				     void *buffer, size_t size)
+{
+	(void)dentry;
+	return tmpdskfs_xattr_get_one(inode, xattr_full_name(handler, name),
+				     buffer, size);
+}
+
+static int tmpdskfs_xattr_handler_set(const struct xattr_handler *handler,
+				     struct mnt_idmap *idmap,
+				     struct dentry *dentry,
+				     struct inode *inode, const char *name,
+				     const void *buffer, size_t size,
+				     int flags)
+{
+	(void)idmap;
+	(void)dentry;
+	return tmpdskfs_xattr_set_one(inode, xattr_full_name(handler, name),
+				     buffer, size, flags);
+}
+
+static const struct xattr_handler tmpdskfs_user_xattr_handler = {
+	.prefix = XATTR_USER_PREFIX,
+	.get = tmpdskfs_xattr_handler_get,
+	.set = tmpdskfs_xattr_handler_set,
+};
+
+static const struct xattr_handler tmpdskfs_trusted_xattr_handler = {
+	.prefix = XATTR_TRUSTED_PREFIX,
+	.get = tmpdskfs_xattr_handler_get,
+	.set = tmpdskfs_xattr_handler_set,
+};
+
+static const struct xattr_handler * const tmpdskfs_xattr_handlers[] = {
+	&tmpdskfs_user_xattr_handler,
+	&tmpdskfs_trusted_xattr_handler,
+	NULL,
+};
+
+static ssize_t tmpdskfs_listxattr(struct dentry *dentry, char *list,
+				 size_t size)
+{
+	struct inode *inode = d_inode(dentry);
+	const u8 *pos, *end, *n, *v;
+	size_t need = 0, used = 0;
+	ssize_t total;
+	u16 nl, vl;
+	void *blob;
+	int ret;
+
+	blob = kvmalloc(TMPDSKFS_XATTR_MAX, GFP_KERNEL);
+	if (!blob)
+		return -ENOMEM;
+	total = tmpdskfs_xattr_load(inode, blob, TMPDSKFS_XATTR_MAX);
+	if (total < 0) {
+		ret = (int)total;
+		goto out;
+	}
+	pos = (const u8 *)blob + 4;
+	end = (const u8 *)blob + total;
+	while (total && tmpdskfs_xattr_next(&pos, end, &nl, &vl, &n, &v)) {
+		if (nl > 8 && !memcmp(n, XATTR_TRUSTED_PREFIX, 8) &&
+		    !capable(CAP_SYS_ADMIN))
+			continue;
+		need += nl + 1; /* names are NUL separated */
+	}
+	if (!list) {
+		ret = need;
+	} else if (size < need) {
+		ret = -ERANGE;
+	} else {
+		pos = (const u8 *)blob + 4;
+		while (total && tmpdskfs_xattr_next(&pos, end, &nl, &vl, &n, &v)) {
+			if (nl > 8 && !memcmp(n, XATTR_TRUSTED_PREFIX, 8) &&
+			    !capable(CAP_SYS_ADMIN))
+				continue;
+			memcpy(list + used, n, nl);
+			list[used + nl] = '\0';
+			used += nl + 1;
+		}
+		ret = need;
+	}
+out:
+	kvfree(blob);
+	return ret;
+}
+
 static umode_t tmpdskfs_mode(u32 kind)
 {
 	switch (kind) {
@@ -1972,10 +2257,15 @@ static void tmpdskfs_evict_inode(struct inode *inode)
 
 		/* Owner and timestamps outlive this inode object. A deleted
 		 * inode drops its record so a reused ino starts fresh. */
-		if (inode->i_nlink)
+		if (inode->i_nlink) {
 			tmpdskfs_save_meta(inode, ctx);
-		else
+		} else {
+			u32 xh = 0;
+
+			if (!tmpdskfs_ns_xattr_get(ctx, inode->i_ino, &xh) && xh)
+				tmpdskfs_drop_file(ctx, xh - 1, 0);
 			tmpdskfs_ns_meta_del(ctx, inode->i_ino);
+		}
 		/* Last reference gone: no open file or mapping can still read
 		 * these extents, so their backing blocks can be released
 		 * before the extent map itself is dropped. */
@@ -2543,14 +2833,17 @@ static const struct inode_operations tmpdskfs_dir_inode_operations = {
 	.rmdir = tmpdskfs_rmdir,
 	.rename = tmpdskfs_rename,
 	.setattr = simple_setattr,
+	.listxattr = tmpdskfs_listxattr,
 };
 
 static const struct inode_operations tmpdskfs_file_inode_operations = {
 	.setattr = tmpdskfs_setattr,
+	.listxattr = tmpdskfs_listxattr,
 };
 
 static const struct inode_operations tmpdskfs_symlink_inode_operations = {
 	.get_link = tmpdskfs_get_link,
+	.listxattr = tmpdskfs_listxattr,
 };
 
 /* ---------------- direct image generation ---------------- */
@@ -3097,6 +3390,7 @@ static int tmpdskfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	sb->s_blocksize = PAGE_SIZE;
 	sb->s_blocksize_bits = PAGE_SHIFT;
 	sb->s_magic = TMPDSKFS_MAGIC;
+	sb->s_xattr = tmpdskfs_xattr_handlers;
 	/* alloc_super defaults to 1 s; keep full nanosecond timestamps. */
 	sb->s_time_gran = 1;
 	/*

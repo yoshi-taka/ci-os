@@ -472,7 +472,10 @@ struct Meta {
     ino: u32, // 0 = empty slot
     uid: u32,
     gid: u32,
-    _pad: u32,
+    /// xattr blob handle + 1; 0 = no xattrs. The blob is a FileData entry,
+    /// so payloads use the normal data path and the checkpoint format keeps
+    /// its 40-byte record.
+    xattr_h: u32,
     atime: u64,
     mtime: u64,
     ctime: u64,
@@ -486,7 +489,7 @@ const META_EMPTY: Meta = Meta {
     ino: 0,
     uid: 0,
     gid: 0,
-    _pad: 0,
+    xattr_h: 0,
     atime: 0,
     mtime: 0,
     ctime: 0,
@@ -1969,11 +1972,17 @@ pub extern "C" fn tmpdskfs_ns_meta_set(
     let Ok(ino) = u32::try_from(ino) else { return -75 };
     let Some(t) = meta_of(ctx) else { return -5 };
     let Some(live) = meta_live_of(ctx) else { return -5 };
+    // The xattr handle belongs to the inode, not to this snapshot of VFS
+    // attributes: eviction must not drop it.
+    let xattr_h = meta_find(t, ino)
+        .and_then(|i| t.get(i))
+        .map(|m| m.xattr_h)
+        .unwrap_or(0);
     let m = Meta {
         ino,
         uid,
         gid,
-        _pad: 0,
+        xattr_h,
         atime,
         mtime,
         ctime,
@@ -1981,6 +1990,40 @@ pub extern "C" fn tmpdskfs_ns_meta_set(
     match meta_insert(t, live, m) {
         Ok(()) => 0,
         Err(e) => errno(e),
+    }
+}
+
+/// Read the xattr blob handle (+1, 0 = none) saved for `ino`.
+#[no_mangle]
+pub extern "C" fn tmpdskfs_ns_xattr_get(ctx: u32, ino: u64, out_h: *mut u32) -> i64 {
+    let _g = Guard::new(ctx);
+    if out_h.is_null() {
+        return -22;
+    }
+    let Ok(ino) = u32::try_from(ino) else { return -2 };
+    let Some(t) = meta_of(ctx) else { return -5 };
+    let h = meta_find(t, ino)
+        .and_then(|i| t.get(i))
+        .map(|m| m.xattr_h)
+        .unwrap_or(0);
+    unsafe { *out_h = h };
+    0
+}
+
+/// Set (or clear, with 0) the xattr blob handle of `ino`. The caller keeps
+/// the old payload alive: a concurrent get may still be reading it.
+#[no_mangle]
+pub extern "C" fn tmpdskfs_ns_xattr_set(ctx: u32, ino: u64, h: u32) -> i64 {
+    let _g = Guard::new(ctx);
+    let Ok(ino) = u32::try_from(ino) else { return -2 };
+    let Some(t) = meta_of(ctx) else { return -5 };
+    let Some(i) = meta_find(t, ino) else { return -2 };
+    match t.get_mut(i) {
+        Some(m) => {
+            m.xattr_h = h;
+            0
+        }
+        None => -5,
     }
 }
 
