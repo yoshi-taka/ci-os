@@ -27,6 +27,7 @@
 #include <linux/pagemap.h>
 #include <linux/sched.h>
 #include <linux/slab.h>
+#include <linux/math64.h>
 #include <linux/statfs.h>
 #include <linux/types.h>
 #include <linux/uaccess.h>
@@ -44,6 +45,7 @@
 #define TMPDSKFS_NO_HANDLE ((u32)~0U)
 /* Keep in sync with BASE_LIMIT in vfs_probe_rust.rs. */
 #define TMPDSKFS_BASE_LIMIT (1ULL << 40)
+#define TMPDSKFS_MAGIC 0x54444653u /* "TDFS" */
 #define TMPDSKFS_IO_SEGS 64
 
 extern bool tmpdskfs_ctx_create(u32 id, bool clone);
@@ -1388,6 +1390,9 @@ static vm_fault_t tmpdskfs_direct_single(struct vm_fault *vmf)
 	page = tmpdskfs_direct_page(m, doff, true);
 	if (IS_ERR(page))
 		return PTR_ERR(page) == -ENOMEM ? VM_FAULT_OOM : VM_FAULT_SIGBUS;
+	/* The ->fault contract returns the page locked; the core unlocks it
+	 * (read fault) or unlocks and calls page_mkwrite (write fault). */
+	folio_lock(page_folio(page));
 	vmf->page = page;
 	return 0;
 }
@@ -1436,6 +1441,13 @@ static vm_fault_t tmpdskfs_direct_page_mkwrite(struct vm_fault *vmf)
 		return filemap_page_mkwrite(vmf);
 	file_update_time(file);
 	folio_lock(folio);
+	/*
+	 * This folio belongs to the backing file. Dirty it while it is locked,
+	 * like filemap_page_mkwrite: its own writeback then persists the bytes,
+	 * and the core's dirty-PTE zap path (folio_mark_dirty without the lock)
+	 * no longer enters ext4_dirty_folio's unlocked WARN.
+	 */
+	folio_mark_dirty(folio);
 	folio_wait_stable(folio);
 	return VM_FAULT_LOCKED;
 }
@@ -2102,9 +2114,28 @@ static int tmpdskfs_iterate_shared(struct file *file, struct dir_context *ctx)
 	return err < 0 ? (int)err : 0;
 }
 
+/*
+ * Directory entries live in the namespace, which is checkpointed when the
+ * mount is cleared; the backing data file holds file contents only. So
+ * fsync(dir) cannot make a create/rename durable, and flushing the backing
+ * file here would only write back unrelated file data (ext4's directory
+ * fsync does not flush file data either). Succeed without doing work, like
+ * tmpfs. Without this op vfs_fsync_range() returns EINVAL.
+ */
+static int tmpdskfs_dir_fsync(struct file *file, loff_t start, loff_t end,
+			     int datasync)
+{
+	(void)file;
+	(void)start;
+	(void)end;
+	(void)datasync;
+	return 0;
+}
+
 static const struct file_operations tmpdskfs_dir_operations = {
 	.iterate_shared = tmpdskfs_iterate_shared,
 	.llseek = generic_file_llseek,
+	.fsync = tmpdskfs_dir_fsync,
 };
 
 /*
@@ -2644,8 +2675,51 @@ static void tmpdskfs_put_super(struct super_block *sb)
 	}
 }
 
+/*
+ * All workspace bytes live in one backing file, so capacity and free space
+ * are the writable backing file's host filesystem. simple_statfs reported
+ * zero blocks, which made df say 0 used / 0 available and could make tools
+ * that check free space refuse to run. Only the block size is rescaled to
+ * this superblock's PAGE_SIZE.
+ */
+static int tmpdskfs_statfs(struct dentry *dentry, struct kstatfs *buf)
+{
+	struct super_block *sb = dentry->d_sb;
+	struct tmpdskfs_mount *m = sb->s_fs_info;
+	struct file *f = tmpdskfs_file_for(m, m ? m->clone : false);
+	struct kstatfs st;
+	int err;
+
+	if (!f)
+		return -EIO;
+	err = vfs_statfs(&f->f_path, &st);
+	if (err)
+		return err;
+	memset(buf, 0, sizeof(*buf));
+	buf->f_type = sb->s_magic;
+	buf->f_bsize = sb->s_blocksize;
+	buf->f_frsize = sb->s_blocksize;
+	if ((unsigned long)st.f_bsize == sb->s_blocksize) {
+		buf->f_blocks = st.f_blocks;
+		buf->f_bfree = st.f_bfree;
+		buf->f_bavail = st.f_bavail;
+	} else {
+		buf->f_blocks = mul_u64_u32_div(st.f_blocks, (u32)st.f_bsize,
+					       (u32)sb->s_blocksize);
+		buf->f_bfree = mul_u64_u32_div(st.f_bfree, (u32)st.f_bsize,
+					      (u32)sb->s_blocksize);
+		buf->f_bavail = mul_u64_u32_div(st.f_bavail, (u32)st.f_bsize,
+					       (u32)sb->s_blocksize);
+	}
+	buf->f_files = st.f_files;
+	buf->f_ffree = st.f_ffree;
+	buf->f_fsid = st.f_fsid;
+	buf->f_namelen = 255;
+	return 0;
+}
+
 static const struct super_operations tmpdskfs_super_operations = {
-	.statfs = simple_statfs,
+	.statfs = tmpdskfs_statfs,
 	.evict_inode = tmpdskfs_evict_inode,
 	.put_super = tmpdskfs_put_super,
 };
@@ -2668,6 +2742,7 @@ static int tmpdskfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	 */
 	sb->s_blocksize = PAGE_SIZE;
 	sb->s_blocksize_bits = PAGE_SHIFT;
+	sb->s_magic = TMPDSKFS_MAGIC;
 	/*
 	 * A nodev superblock otherwise gets noop_backing_dev_info, whose
 	 * capabilities lack BDI_CAP_WRITEBACK. mapping_can_writeback() would
@@ -2884,6 +2959,25 @@ static void __exit tmpdskfs_module_exit(void)
 	if (tmpdskfs_release_task) {
 		kthread_stop(tmpdskfs_release_task);
 		tmpdskfs_release_task = NULL;
+	}
+	/*
+	 * The worker exits on kthread_stop before draining a backlog, and
+	 * retired mounts no longer hold a module reference. Release whatever
+	 * is left so rmmod does not leak contexts, private backing files or
+	 * image references.
+	 */
+	for (;;) {
+		struct tmpdskfs_mount *m;
+
+		mutex_lock(&tmpdskfs_retired_lock);
+		m = list_first_entry_or_null(&tmpdskfs_retired,
+					     struct tmpdskfs_mount, node);
+		if (m)
+			list_del(&m->node);
+		mutex_unlock(&tmpdskfs_retired_lock);
+		if (!m)
+			break;
+		tmpdskfs_release_one(m);
 	}
 	tmpdskfs_exit();
 	mutex_lock(&tmpdskfs_global_lock);

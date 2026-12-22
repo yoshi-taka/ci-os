@@ -77,6 +77,39 @@ run_mode() {
 	mv "$MNT/sub/f" "$MNT/sub/g" || fail "$label rename"
 	[ "$(cat "$MNT/sub/g")" = nested ] || fail "$label read renamed"
 	ls "$MNT" > /dev/null || fail "$label readdir"
+	# statfs must describe the backing filesystem, not zero blocks: df and
+	# tools that check free space use it.
+	python3 - "$MNT" <<-'PY' || fail "$label statfs"
+		import os, sys
+		st = os.statvfs(sys.argv[1])
+		assert st.f_bsize == 4096, st.f_bsize
+		assert st.f_blocks > 0, st
+		assert st.f_bfree <= st.f_blocks and st.f_bavail <= st.f_bfree
+		print("statfs blocks=%d bfree=%d bavail=%d used=%d" % (
+		    st.f_blocks, st.f_bfree, st.f_bavail,
+		    (st.f_blocks - st.f_bfree) * st.f_frsize))
+	PY
+	# Directory fsync is a valid operation (vfs_fsync_range returns EINVAL
+	# when f_op->fsync is missing), including after rename/unlink.
+	python3 - "$MNT" <<-'PY' || fail "$label directory fsync"
+		import os, sys
+		fd = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY)
+		os.fsync(fd)
+		os.close(fd)
+	PY
+	# open-unlink: the fd keeps the data alive, the name is gone, and close
+	# releases it.
+	python3 - "$MNT" <<-'PY' || fail "$label open-unlink"
+		import os, sys
+		p = sys.argv[1] + "/ou"
+		fd = os.open(p, os.O_CREAT | os.O_RDWR, 0o644)
+		os.write(fd, b"kept")
+		os.unlink(p)
+		os.lseek(fd, 0, 0)
+		assert os.read(fd, 4) == b"kept"
+		os.close(fd)
+		assert not os.path.exists(p)
+	PY
 	# atomic_open: create, O_EXCL EEXIST, existing O_CREAT without truncation,
 	# and O_CREAT|O_TRUNC must all keep their VFS-level semantics.
 	python3 - "$MNT/atomic" <<-'PY' || fail "$label atomic_open"
@@ -761,6 +794,24 @@ got = open(p, "rb").read()
 assert got[8192:8196] == b"ENGN"
 assert got[32768:] == b"\0" * (65536 - 32768)
 PY
+# A clean backing folio written only through a direct writable mapping, then
+# unmapped without msync: zap sees a dirty PTE and calls folio_mark_dirty on
+# the backing folio. page_mkwrite must have dirtied it under the folio lock,
+# otherwise ext4_dirty_folio WARNs (the dmesg check below catches that).
+python3 - "$MNT/dirty" <<'PY' || fail "direct dirty munmap"
+import mmap, os, sys
+p = sys.argv[1]
+with open(p, "wb") as f:
+    f.write(b"C" * 8192)
+    f.flush()
+    os.fsync(f.fileno())
+fd = os.open(p, os.O_RDWR)
+m = mmap.mmap(fd, 0, prot=mmap.PROT_READ | mmap.PROT_WRITE)
+m[0:4] = b"DIRT"
+m.close()                      # munmap zaps a dirty PTE, no msync
+os.fsync(fd)
+os.close(fd)
+PY
 umount "$MNT" || fail "direct base umount"
 DBACKSUM=$(sha256sum "$DBACK" | cut -d' ' -f1)
 mount -t tmpdskfs "$DBACK" "$MNT" || fail "direct clone1 mount"
@@ -1125,7 +1176,10 @@ rmmod tmpdskfs || fail "be rmmod"
 rm -f /tmp/tmpdskfs-be.img /tmp/tmpdskfs-be.img.b*
 
 dmesg | grep -E "tmpdskfs" | tee "$OUT/dmesg.txt"
-grep -E 'WARNING:|BUG:|Oops|general protection|Unable to handle' "$OUT/dmesg.txt" \
+# The ring was cleared at start, so any warning below is from this run even
+# when its first line (e.g. ext4_dirty_folio) does not name tmpdskfs.
+dmesg > "$OUT/dmesg-full.txt"
+grep -E 'WARNING:|BUG:|Oops|general protection|Unable to handle' "$OUT/dmesg-full.txt" \
 	> "$OUT/kernel-errors.txt" || true
 if [ -s "$OUT/kernel-errors.txt" ]; then
 	echo "KERNEL ERRORS:"
