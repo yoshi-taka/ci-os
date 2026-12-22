@@ -1248,11 +1248,16 @@ static int tmpdskfs_fsync(struct file *file, loff_t start, loff_t end, int datas
 }
 
 /*
- * Direct mmap is the default: full page-aligned dense extents map the
- * backing file's page-cache page into the process PTE (read-only and writable
- * for single mounts), with no tmpdskfs folio cache copy. Small files, partial
- * last pages, unaligned/multi-extent ranges, holes and writable COW mappings
- * of clone mounts fall back to filemap_fault and the normal folio path.
+ * Direct mmap maps the backing file's page-cache page into the process PTE
+ * for read-only and private mappings, with no tmpdskfs folio cache copy.
+ * Small files, partial last pages, unaligned/multi-extent ranges and holes
+ * fall back to filemap_fault and the normal folio path.
+ *
+ * Shared mappings that may become writable (VM_MAYWRITE, not just VM_WRITE:
+ * mprotect can upgrade a read-only mapping later) must not map a backing
+ * folio: the backing inode's writeback cleans PTEs through its own i_mmap,
+ * which does not contain this VMA, so a dirty PTE could outlive a cleaned
+ * folio and zap would call ext4_dirty_folio unlocked. They use the folio path.
  */
 extern vm_fault_t filemap_fault(struct vm_fault *vmf);
 extern vm_fault_t filemap_page_mkwrite(struct vm_fault *vmf);
@@ -1464,8 +1469,7 @@ static int tmpdskfs_mmap(struct file *file, struct vm_area_struct *vma)
 
 	if (S_ISREG(inode->i_mode) && m && m->be &&
 	    tmpdskfs_has_handle(inode) &&
-	    !((vma->vm_flags & VM_SHARED) && (vma->vm_flags & VM_WRITE) &&
-	      m->clone)) {
+	    !((vma->vm_flags & VM_SHARED) && (vma->vm_flags & VM_MAYWRITE))) {
 		file_accessed(file);
 		vm_flags_set(vma, VM_MIXEDMAP);
 		vma->vm_ops = &tmpdskfs_direct_vm_ops;
