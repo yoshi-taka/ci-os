@@ -344,6 +344,7 @@ probe_fs() {
 	reset_module_stats
 	run_probe "$fs" "fsync_only" "$PROBE" sync_loop --path "$MNT/sync.bin" --iters "$SYNC_ITERS" --op fsync
 	reset_module_stats
+	: > "$MNT/append.bin"
 	run_probe "$fs" "pwrite_same_fsync" "$PROBE" sync_loop --path "$MNT/sync.bin" --iters "$SYNC_ITERS" --op pwrite_fsync --pattern same --chunk 4096
 	reset_module_stats
 	run_probe "$fs" "pwrite_same_fdatasync" "$PROBE" sync_loop --path "$MNT/sync.bin" --iters "$SYNC_ITERS" --op pwrite_fdatasync --pattern same --chunk 4096
@@ -351,6 +352,7 @@ probe_fs() {
 	run_probe "$fs" "pwrite_cyclic_fsync" "$PROBE" sync_loop --path "$MNT/sync.bin" --iters "$SYNC_ITERS" --op pwrite_fsync --pattern cyclic --chunk 4096 --size 16777216
 	reset_module_stats
 	run_probe "$fs" "pwrite_only" "$PROBE" sync_loop --path "$MNT/sync.bin" --iters "$SYNC_ITERS" --op pwrite_only --pattern same --chunk 4096
+	run_probe "$fs" "pwrite_append_fsync" "$PROBE" sync_loop --path "$MNT/append.bin" --iters "$SYNC_ITERS" --op pwrite_fsync --pattern append --chunk 4096
 
 	# Dirty flush scope: write 32 files, then fsync only file 0.
 	mkdir -p "$MNT/dirty"

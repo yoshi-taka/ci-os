@@ -8,7 +8,7 @@ KO=${TMPDSKFS_KO:-$ROOT/experiments/rust-freestanding/vfs_probe/tmpdskfs.ko}
 WORK=${WORK:-/var/tmp/feature-probe-$$}
 MNT="$WORK/mnt"
 BACKING="$WORK/backing.img"
-mkdir -p "$OUT" "$WORK"
+mkdir -p "$OUT" "$WORK" "$MNT"
 : > "$OUT/errors.log"
 cleanup(){
 	umount "$MNT" 2>/dev/null || true
