@@ -1,12 +1,20 @@
 //! Allocation-failure atomicity: a failed insert must leave the map intact.
 //!
 //! The test binary installs a global allocator that can fail the n-th
-//! allocation on demand. Run with `--test-threads=1` so the counter is not
-//! consumed by other test threads.
+//! allocation on demand. The counter is process-global, so the tests hold
+//! `TEST_LOCK` while it is armed; `cargo test` may still run them on
+//! multiple threads, but only one at a time enters an injection loop.
 #![cfg(not(miri))]
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::Mutex;
+
+static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+fn test_lock() -> std::sync::MutexGuard<'static, ()> {
+    TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 use tmpdskfs_engine::extent::{Extent, ExtentMap};
 
@@ -71,6 +79,7 @@ fn rebuild(extents: &[Extent]) -> ExtentMap<Vec<Extent>> {
 
 #[test]
 fn failed_insert_preserves_state() {
+    let _serial = test_lock();
     // Three extents: Vec capacity is 4, so an insert needing a split reserves
     // two more nodes and must allocate.
     let mut base = ExtentMap::new();
@@ -127,6 +136,7 @@ fn packed_snapshot(n: &PackedNamespace, dir: u64) -> Vec<(Vec<u8>, u64, Kind, u3
 
 #[test]
 fn failed_packed_create_and_rename_preserve_state() {
+    let _serial = test_lock();
     let mut base = PackedNamespace::new().unwrap();
     let d = base.mkdir(ROOT, b"d").unwrap();
     for i in 0..23 {

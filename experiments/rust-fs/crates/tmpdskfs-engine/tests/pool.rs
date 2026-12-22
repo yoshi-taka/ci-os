@@ -1,10 +1,19 @@
 //! Typed pool: chunk growth, reuse and fallible exhaustion.
 //!
-//! Chunk sources hand out slices of static arenas; tests run single-threaded
-//! and each chunk is handed out at most once.
+//! Chunk sources hand out slices of process-global static arenas, so the
+//! tests take `TEST_LOCK`: cargo runs test functions in parallel and two
+//! sources starting at index 0 would otherwise hand out the same slots.
+
+use std::sync::{Mutex, MutexGuard};
 
 use tmpdskfs_engine::pool::{ChunkSource, Pool, Slot};
 use tmpdskfs_engine::Error;
+
+static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+fn test_lock() -> MutexGuard<'static, ()> {
+    TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 const SLOTS: usize = 8;
 const CHUNKS: usize = 2;
@@ -67,6 +76,7 @@ impl ChunkSource<Big> for BigSource {
 
 #[test]
 fn grows_and_reuses() {
+    let _serial = test_lock();
     let mut src = StaticSource::new(2);
     let mut p: Pool<u64, 4> = Pool::new();
     let a = p.try_alloc(10, &mut src).unwrap();
@@ -88,6 +98,7 @@ fn grows_and_reuses() {
 
 #[test]
 fn exhaustion_is_fallible_and_leaves_state() {
+    let _serial = test_lock();
     let mut src = StaticSource::new(1);
     let mut p: Pool<u64, 4> = Pool::new();
     for i in 0..SLOTS {
@@ -100,6 +111,7 @@ fn exhaustion_is_fallible_and_leaves_state() {
 
 #[test]
 fn chunk_table_bound_is_reported() {
+    let _serial = test_lock();
     let mut src = StaticSource::new(CHUNKS);
     let mut p: Pool<u64, 1> = Pool::new();
     for i in 0..SLOTS {
@@ -110,6 +122,7 @@ fn chunk_table_bound_is_reported() {
 
 #[test]
 fn large_elements() {
+    let _serial = test_lock();
     let mut src = BigSource(0);
     let mut p: Pool<Big, 2> = Pool::new();
     let h = p.try_alloc(Big { a: 1, b: 2, c: 3 }, &mut src).unwrap();
