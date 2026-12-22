@@ -73,7 +73,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq build-essential qemu-system-x86 \
-            cpio time util-linux python3
+            cpio time util-linux python3 libelf-dev libssl-dev
           ls -l /dev/kvm || true
 
       - name: restore QEMU kernel
