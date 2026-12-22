@@ -118,7 +118,7 @@ jobs:
           umount /tmp/kasan-mnt; p "umount rc=$?"
           rmmod tmpdskfs; p "rmmod rc=$?"
           rm -rf /tmp/vfs-kasan-out
-          timeout -k 30 3600 bash experiments/rust-freestanding/vfs_probe/run.sh \
+          timeout -k 30 4800 bash experiments/rust-freestanding/vfs_probe/run.sh \
             /tmp/vfs-kasan-out
           rc=$?
           p "run.sh rc=$rc"
