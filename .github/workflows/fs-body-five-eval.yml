@@ -1,0 +1,109 @@
+name: fs-body-five-eval
+
+# Official FS-body comparison on the same runner: normal ext4 / ext4_nojrnl /
+# ext4_loop / tmpfs / latest tmpdskfs. Each job validates raw artifacts before
+# the runner is released and keeps the raw tarball + manifest.
+on:
+  workflow_dispatch:
+    inputs:
+      reps:
+        default: "2"
+      scale_n:
+        default: "1000 10000 100000 1000000"
+      memory_limits:
+        default: "128M 256M 512M 1G 4G"
+      memory_reps:
+        default: "1"
+      disk_reps:
+        default: "2"
+
+permissions:
+  contents: read
+
+jobs:
+  body:
+    name: fs-body-${{ matrix.arch }}-${{ matrix.suite }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: x86_64, rust_target: x86_64-unknown-none, suite: micro }
+          - { runner: ubuntu-24.04, arch: x86_64, rust_target: x86_64-unknown-none, suite: read }
+          - { runner: ubuntu-24.04, arch: x86_64, rust_target: x86_64-unknown-none, suite: counters }
+          - { runner: ubuntu-24.04, arch: x86_64, rust_target: x86_64-unknown-none, suite: scale }
+          - { runner: ubuntu-24.04, arch: x86_64, rust_target: x86_64-unknown-none, suite: memory }
+          - { runner: ubuntu-24.04, arch: x86_64, rust_target: x86_64-unknown-none, suite: disk }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rust_target: aarch64-unknown-none, suite: micro }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rust_target: aarch64-unknown-none, suite: read }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rust_target: aarch64-unknown-none, suite: counters }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rust_target: aarch64-unknown-none, suite: scale }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rust_target: aarch64-unknown-none, suite: memory }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rust_target: aarch64-unknown-none, suite: disk }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+      - name: build module and benchmarks
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential python3 time util-linux procps e2fsprogs
+          sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
+          make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
+          cc -O2 -pthread -Wall -Wextra -o experiments/bench/fs_body_bench experiments/bench/fs_body_bench.c
+      - name: run ${{ matrix.suite }}
+        id: run
+        continue-on-error: true
+        env:
+          FS_LIST: "ext4 ext4_nojrnl ext4_loop tmpfs tmpdskfs"
+          REPS: ${{ inputs.reps || '2' }}
+          MEM_LIMITS: ${{ inputs.memory_limits || '128M 256M 512M 1G 4G' }}
+          MEM_REPS: ${{ inputs.memory_reps || '1' }}
+          SCALE_N: ${{ inputs.scale_n || '1000 10000 100000 1000000' }}
+          SCALE_REPS: "2"
+          SCALE_REPS_LARGE: "1"
+          DISK_REPS: ${{ inputs.disk_reps || '2' }}
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            "FS_LIST=$FS_LIST" "REPS=$REPS" "MEM_LIMITS=$MEM_LIMITS" "MEM_REPS=$MEM_REPS" \
+            "SCALE_N=$SCALE_N" "SCALE_REPS=$SCALE_REPS" "SCALE_REPS_LARGE=$SCALE_REPS_LARGE" \
+            "DISK_REPS=$DISK_REPS" \
+            bash experiments/bench/fs_body_eval.sh "${{ matrix.suite }}" "fs-body-${{ matrix.arch }}-${{ matrix.suite }}"
+          sudo chown -R "$(id -u):$(id -g)" "fs-body-${{ matrix.arch }}-${{ matrix.suite }}" || true
+      - name: validate raw artifacts
+        id: validate
+        continue-on-error: true
+        env:
+          FS_LIST: "ext4 ext4_nojrnl ext4_loop tmpfs tmpdskfs"
+          MEM_LIMITS: ${{ inputs.memory_limits || '128M 256M 512M 1G 4G' }}
+          MEM_REPS: ${{ inputs.memory_reps || '1' }}
+          SCALE_N: ${{ inputs.scale_n || '1000 10000 100000 1000000' }}
+        run: |
+          OUT="fs-body-${{ matrix.arch }}-${{ matrix.suite }}"
+          python3 experiments/bench/validate_fs_body.py "$OUT" "${{ matrix.suite }}" "$FS_LIST"
+      - name: kernel log
+        if: always()
+        run: sudo sh -c 'mkdir -p "fs-body-${{ matrix.arch }}-${{ matrix.suite }}" && dmesg > "fs-body-${{ matrix.arch }}-${{ matrix.suite }}/dmesg-runner.txt"' || true
+      - name: upload raw fs body artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fs-body-five-${{ matrix.arch }}-${{ matrix.suite }}
+          path: fs-body-${{ matrix.arch }}-${{ matrix.suite }}/
+          retention-days: 30
+          if-no-files-found: error
+      - name: enforce run and validation success
+        if: always()
+        run: |
+          set -euo pipefail
+          OUT="fs-body-${{ matrix.arch }}-${{ matrix.suite }}"
+          test "${{ steps.run.outcome }}" = success
+          test "${{ steps.validate.outcome }}" = success
+          test -s "$OUT/validation.txt"
+          grep -q '^complete=true' "$OUT/validation.txt"
+          test -s "$OUT/manifest.sha256"
+          ( cd "$OUT" && sha256sum -c manifest.sha256 > /dev/null )
+          echo "validated $OUT"

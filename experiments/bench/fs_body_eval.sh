@@ -22,12 +22,13 @@ IMG_MB=${IMG_MB:-8192}
 TMPFS_SIZE=${TMPFS_SIZE:-10G}
 SEED=${SEED:-1}
 REPS=${REPS:-3}
-FS_LIST=${FS_LIST:-"ext4 tmpfs tmpdskfs"}
-WORK=${WORK:-/tmp/fs-body-work-$$}
+FS_LIST=${FS_LIST:-"ext4 ext4_nojrnl ext4_loop tmpfs tmpdskfs"}
+WORK=${WORK:-/var/tmp/fs-body-work-$$}
 MNT="$WORK/mnt"
 CUR_IMG=""
 CUR_FS=""
 CUR_LOOP=""
+CUR_ROOT_DIR=""
 TMPDSKFS_MOUNT_OPTS=""
 TMPDSKFS_MOUNT_SOURCE=""
 PERF_EVENTS=""
@@ -60,6 +61,10 @@ cleanup_fs() {
 	if [ -n "$CUR_IMG" ]; then
 		rm -f "$CUR_IMG" "$CUR_IMG".priv.* "$CUR_IMG".b* 2>/dev/null || true
 	fi
+	if [ -n "$CUR_ROOT_DIR" ]; then
+		rm -rf "$CUR_ROOT_DIR" 2>/dev/null || true
+		CUR_ROOT_DIR=""
+	fi
 	CUR_IMG=""
 	CUR_FS=""
 }
@@ -73,12 +78,22 @@ mount_fs() { # fs label [ext4_min_inodes]
 	mkdir -p "$MNT" || return 1
 	case "$fs" in
 	ext4)
-		CUR_IMG="$WORK/ext4-$label.img"
+		# Normal ext4 on the runner root filesystem (not loop).
+		if [ "$(findmnt -n -o FSTYPE -T "$WORK" 2>/dev/null)" != "ext4" ]; then
+			echo "WORK=$WORK is not on ext4 (normal ext4 unavailable)" >&2
+			return 1
+		fi
+		CUR_ROOT_DIR="$MNT"
+		;;
+	ext4_loop|ext4_nojrnl)
+		CUR_IMG="$WORK/${fs}-${label}.img"
 		truncate -s "${IMG_MB}M" "$CUR_IMG" || return 1
-		if [ -n "$inodes" ]; then
-			mkfs.ext4 -q -F -N "$inodes" "$CUR_IMG" || return 1
+		if [ "$fs" = ext4_nojrnl ]; then
+			if [ -n "$inodes" ]; then mkfs.ext4 -q -F -O ^has_journal -N "$inodes" "$CUR_IMG" || return 1
+			else mkfs.ext4 -q -F -O ^has_journal "$CUR_IMG" || return 1; fi
 		else
-			mkfs.ext4 -q -F "$CUR_IMG" || return 1
+			if [ -n "$inodes" ]; then mkfs.ext4 -q -F -N "$inodes" "$CUR_IMG" || return 1
+			else mkfs.ext4 -q -F "$CUR_IMG" || return 1; fi
 		fi
 		timeout 120 mount -o loop "$CUR_IMG" "$MNT" || return 1
 		;;
@@ -563,7 +578,8 @@ PY
 			MNT="$cell_mnt"
 			case "$fs" in
 			tmpdskfs|tmpdskfs_old) CUR_IMG="$WORK/tmpdskfs-memory-$label.img" ;;
-			ext4) CUR_IMG="$WORK/ext4-memory-$label.img" ;;
+			ext4) CUR_ROOT_DIR="$cell_mnt" ;;
+			ext4_loop|ext4_nojrnl) CUR_IMG="$WORK/${fs}-memory-$label.img" ;;
 			*) CUR_IMG="" ;;
 			esac
 			cleanup_fs
@@ -890,7 +906,7 @@ mount_named_fs() { # cfg label
 	TMPDSKFS_MOUNT_OPTS=""
 	case "$cfg" in
 	single|tmpdskfs|tmpdskfs_old) mount_fs "$cfg" "$label" ;;
-	ext4|tmpfs) mount_fs "$cfg" "$label" ;;
+	ext4|ext4_loop|ext4_nojrnl|tmpfs) mount_fs "$cfg" "$label" ;;
 	*) return 1 ;;
 	esac
 }
@@ -1501,7 +1517,7 @@ suite_backend() {
 			fi
 			local extra=""
 			case "$cfg" in
-			ext4|tmpfs)
+			ext4|ext4_loop|ext4_nojrnl|tmpfs)
 				extra="" ;;
 			*)
 				if [ -w "$LP/tmpdskfs_stats_enable" ]; then
@@ -1525,7 +1541,7 @@ suite_backend() {
 				read -r dev rb wb <<< "$(diskstat_delta "$WORK/be-disk0.$$" "$WORK/be-disk1.$$")"
 				used=$(fs_used_bytes)
 				alloc=$(image_alloc_bytes)
-				if [ "$cfg" = ext4 ] || [ "$cfg" = tmpfs ]; then alloc=$used; fi
+				if [ "$cfg" = ext4 ] || [ "$cfg" = ext4_loop ] || [ "$cfg" = ext4_nojrnl ] || [ "$cfg" = tmpfs ]; then alloc=$used; fi
 				printf '%s,%s,mmap_write,%d,%d,%d,%s\n' "$cfg" "$rep" $((128 * 65536)) "$alloc" "$wb" "$dev" >> "$OUT/backend/io.csv"
 				rm -f "$WORK/be-mmap.$$.csv" "$WORK/be-disk0.$$" "$WORK/be-disk1.$$"
 			else
@@ -1627,6 +1643,14 @@ dmesg -c > /dev/null 2>&1 || true
 	findmnt -no SOURCE,FSTYPE,OPTIONS -T / 2>&1 || true
 	findmnt -no SOURCE,FSTYPE,OPTIONS -T /tmp 2>&1 || true
 	cat /proc/sys/kernel/perf_event_paranoid 2>/dev/null || true
+	echo "cpu_model=$(awk -F: '/^model name/{gsub(/^ +/, "", $2); print $2; exit}' /proc/cpuinfo)"
+	echo "steal_line=$(grep '^cpu ' /proc/stat)"
+	echo "cpu_max=$(cat /sys/fs/cgroup/cpu.max 2>/dev/null || true)"
+	echo "cpu_stat=$(tr '\n' ';' < /sys/fs/cgroup/cpu.stat 2>/dev/null || true)"
+	echo "lsblk=$(lsblk -P -o NAME,TYPE,FSTYPE,SIZE,ROTA,DISC-GRAN,DISC-MAX,MOUNTPOINT 2>/dev/null | tr '\n' ';')"
+	for b in /sys/block/*/queue; do [ -d "$b" ] || continue; bn=$(basename "$(dirname "$b")"); for q in scheduler rotational read_ahead_kb nr_requests write_cache max_sectors_kb; do [ -r "$b/$q" ] && echo "queue_${bn}_${q}=$(cat "$b/$q")"; done; done
+	echo "cpu_credit=${BENCH_CPU_CREDIT:-unavailable}"
+	echo "ebs_config=${BENCH_EBS_CONFIG:-unavailable}"
 } > "$OUT/meta.txt"
 
 trap 'cleanup_fs; dmesg > "$OUT/dmesg.txt" 2>/dev/null || true' EXIT
@@ -1652,5 +1676,10 @@ esac
 
 cleanup_fs
 dmesg > "$OUT/dmesg.txt" 2>/dev/null || true
+{
+	echo "steal_line_after=$(grep '^cpu ' /proc/stat)"
+	echo "cpu_stat_after=$(tr '\n' ';' < /sys/fs/cgroup/cpu.stat 2>/dev/null || true)"
+	echo "loadavg_after=$(cat /proc/loadavg)"
+} > "$OUT/meta-after.txt"
 echo "done $(date -u)" > "$OUT/done.txt"
 echo "suite $SUITE complete: $OUT"
