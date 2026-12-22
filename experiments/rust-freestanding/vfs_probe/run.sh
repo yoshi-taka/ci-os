@@ -339,7 +339,7 @@ run_mode() {
 	# return backing blocks, while hardlinks and open fds keep their data.
 	stamp "== $label: punch on unlink =="
 	PUNCH=/sys/module/tmpdskfs/parameters/tmpdskfs_punch_hole
-	[ "$(cat "$PUNCH")" = 1 ] || fail "$label punch not on by default"
+	[ "$(cat "$PUNCH")" = 0 ] || fail "$label punch on unexpectedly"
 	echo 1 > "$PUNCH" || fail "$label punch param"
 	python3 - "$MNT" "$RIMG" <<-'PY' || fail "$label punch"
 		import os, sys
