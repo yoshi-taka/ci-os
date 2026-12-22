@@ -48,8 +48,9 @@ Core mutex 分割は製品経路に含めていません。
   割り当て失敗は従来の dense extent 経路へ fallback する。新しい persistent
   field や lock は増やさない。
 - **cold metadata table** — uid/gid/atime/mtime/ctime は 40 B の `Node` に置かず、
-  evicted inode だけ ino 単位の固定長 record に保存します。再読込時に戻し、
-  checkpoint と clone に含めます。通常は空なので hot path と常駐メモリは増えません。
+  ino 単位の固定長 record に保存します。record は inode を掴んだ時点で確保し
+  （失敗は `ENOMEM` として返す）、eviction では既存 record を更新するだけなので
+  メモリ不足で失われません。再読込時に戻し、checkpoint と clone に含めます。
 - **inline extent** — `FileData` (40 B) に inline extent を 1 個持ち、
   2 個目以降だけ共有 extent arena に spill する。1 extent のファイルが大半なので
   arena allocation と間接参照を避ける。
