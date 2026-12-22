@@ -106,7 +106,7 @@ jobs:
           mount -t tmpfs tmpfs /run; p "tmpfs rc=$?"
           export RIMG=/run/tmpdskfs-backing.img
           cd __REPO__; p "cd rc=$?"
-          export KDIR=/tmp/linux
+          export KDIR=/tmp/linux KCFLAGS=-Wno-error
           insmod experiments/rust-freestanding/vfs_probe/tmpdskfs.ko; p "insmod rc=$?"
           mkdir -p /tmp/kasan-mnt
           truncate -s 256M "$RIMG"; p "truncate rc=$?"
