@@ -1,7 +1,7 @@
 name: fs-body-eval
 
-# FS-body evaluation (normal writer mount, no checkpoint/clone) for ext4,
-# tmpfs and tmpdskfs. Each job compares the three filesystems on one runner.
+# FS-body evaluation (normal writer mount, no checkpoint/clone) for normal
+# ext4, ext4_nojrnl, ext4_loop, tmpfs and tmpdskfs. Each job compares on one runner.
 # Results are labeled FS-body, separate from Action/workspace lifecycle claims.
 on:
   workflow_dispatch:
@@ -20,7 +20,7 @@ on:
         default: "timing strace"
       cargo_diag_timing_fs:
         description: "filesystems for cargo diag timing cells"
-        default: "ext4 tmpfs tmpdskfs"
+        default: "ext4 ext4_nojrnl ext4_loop tmpfs tmpdskfs"
       cargo_diag_src_dir:
         description: "optional tmpfs mount dir for tmpdskfs backing source in cargo diag"
         default: ""
@@ -38,7 +38,7 @@ on:
         default: "0"
       workload_fs:
         description: "space separated fs/configs for workloads (e.g. 'single multi4 ext4 tmpfs')"
-        default: "ext4 tmpfs tmpdskfs"
+        default: "ext4 ext4_nojrnl ext4_loop tmpfs tmpdskfs"
       backend_cfgs:
         description: "space separated configs for backend suite (empty=script default)"
         default: ""
@@ -53,7 +53,7 @@ on:
         default: "2"
       memory_fs:
         description: "space separated filesystems for memory suite"
-        default: "tmpdskfs_old tmpdskfs ext4 tmpfs"
+        default: "ext4 ext4_nojrnl ext4_loop tmpfs tmpdskfs"
       scale_n:
         description: "file counts for the scale suite"
         default: "1000 10000 100000 1000000"
@@ -97,7 +97,7 @@ jobs:
           name: fs-body-micro
           path: fs-body-micro/
           retention-days: 30
-          if-no-files-found: warn
+          if-no-files-found: error
 
   read:
     if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads', 'read')
@@ -131,7 +131,7 @@ jobs:
           name: fs-body-read
           path: fs-body-read/
           retention-days: 30
-          if-no-files-found: warn
+          if-no-files-found: error
 
   perf:
     if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads', 'perf')
@@ -168,7 +168,7 @@ jobs:
           name: fs-body-perf
           path: fs-body-perf/
           retention-days: 30
-          if-no-files-found: warn
+          if-no-files-found: error
 
   counters:
     if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads', 'counters')
@@ -202,7 +202,7 @@ jobs:
           name: fs-body-counters
           path: fs-body-counters/
           retention-days: 30
-          if-no-files-found: warn
+          if-no-files-found: error
 
   scale:
     if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads', 'scale')
@@ -227,7 +227,7 @@ jobs:
             SEED="${{ inputs.seed || '1' }}" \
             SCALE_N="${{ inputs.scale_n || '1000 10000 100000 1000000' }}" \
             SCALE_REPS=2 SCALE_REPS_LARGE=1 \
-            bash experiments/bench/fs_body_eval.sh scale fs-body-scale || true
+            bash experiments/bench/fs_body_eval.sh scale fs-body-scale
           sudo chown -R "$(id -u):$(id -g)" fs-body-scale || true
       - name: kernel log
         if: always()
@@ -238,7 +238,7 @@ jobs:
           name: fs-body-scale
           path: fs-body-scale/
           retention-days: 30
-          if-no-files-found: warn
+          if-no-files-found: error
 
   memory:
     if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads', 'memory')
@@ -267,7 +267,7 @@ jobs:
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" \
             "TMPDSKFS_KO_OLD=$RUNNER_TEMP/tmpdskfs_old.ko" \
-            "FS_LIST=${{ inputs.memory_fs || 'tmpdskfs_old tmpdskfs ext4 tmpfs' }}" \
+            "FS_LIST=${{ inputs.memory_fs || 'ext4 ext4_nojrnl ext4_loop tmpfs tmpdskfs' }}" \
             "MEM_LIMITS=${{ inputs.memory_limits || '128M 256M 512M' }}" \
             SEED="${{ inputs.seed || '1' }}" \
             MEM_REPS="${{ inputs.memory_reps || '2' }}" \
@@ -282,7 +282,7 @@ jobs:
           name: fs-body-memory
           path: fs-body-memory/
           retention-days: 30
-          if-no-files-found: warn
+          if-no-files-found: error
 
   disk:
     if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads', 'disk')
@@ -311,7 +311,7 @@ jobs:
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" \
             "TMPDSKFS_KO_OLD=$RUNNER_TEMP/tmpdskfs_old.ko" \
-            "FS_LIST=tmpdskfs_old tmpdskfs ext4 tmpfs" \
+            "FS_LIST=ext4 ext4_nojrnl ext4_loop tmpfs tmpdskfs" \
             SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '3' }}" \
             bash experiments/bench/fs_body_eval.sh disk fs-body-disk
           sudo chown -R "$(id -u):$(id -g)" fs-body-disk || true
@@ -324,7 +324,7 @@ jobs:
           name: fs-body-disk
           path: fs-body-disk/
           retention-days: 30
-          if-no-files-found: warn
+          if-no-files-found: error
 
   lifecycle:
     if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend lifecycle longrun pnpm-ab', 'lifecycle')
@@ -346,9 +346,9 @@ jobs:
       - name: run image/mount/populate/export/destroy lifecycle
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" \
-            "FS_LIST=${{ inputs.workload_fs || 'ext4 tmpfs tmpdskfs' }}" \
+            "FS_LIST=${{ inputs.workload_fs || 'ext4 ext4_nojrnl ext4_loop tmpfs tmpdskfs' }}" \
             SEED="${{ inputs.seed || '1' }}" LIFE_REPS="${{ inputs.reps || '3' }}" \
-            bash experiments/bench/fs_body_eval.sh lifecycle fs-body-lifecycle || true
+            bash experiments/bench/fs_body_eval.sh lifecycle fs-body-lifecycle
           sudo chown -R "$(id -u):$(id -g)" fs-body-lifecycle || true
       - name: kernel log
         if: always()
@@ -359,7 +359,7 @@ jobs:
           name: fs-body-lifecycle
           path: fs-body-lifecycle/
           retention-days: 30
-          if-no-files-found: warn
+          if-no-files-found: error
 
   longrun:
     if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend lifecycle longrun pnpm-ab', 'longrun')
@@ -386,9 +386,9 @@ jobs:
       - name: run repeated churn and real npm-ci cycles
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            "FS_LIST=${{ inputs.workload_fs || 'ext4 tmpfs tmpdskfs' }}" \
+            "FS_LIST=${{ inputs.workload_fs || 'ext4 ext4_nojrnl ext4_loop tmpfs tmpdskfs' }}" \
             SEED="${{ inputs.seed || '1' }}" LONGRUN_REPS="${{ inputs.reps || '2' }}" \
-            LONGRUN_NPM=1 bash experiments/bench/fs_body_eval.sh longrun fs-body-longrun || true
+            LONGRUN_NPM=1 bash experiments/bench/fs_body_eval.sh longrun fs-body-longrun
           sudo chown -R "$(id -u):$(id -g)" fs-body-longrun || true
       - name: kernel log
         if: always()
@@ -399,7 +399,7 @@ jobs:
           name: fs-body-longrun
           path: fs-body-longrun/
           retention-days: 30
-          if-no-files-found: warn
+          if-no-files-found: error
 
   workloads:
     if: >-
@@ -455,7 +455,7 @@ jobs:
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
             "TMPDSKFS_KO_OLD=$RUNNER_TEMP/tmpdskfs_old.ko" \
             "WORKLOAD_MMAP_STATS=${{ inputs.workload_mmap_stats || '0' }}" \
-            "FS_LIST=${{ inputs.workload_fs || 'ext4 tmpfs tmpdskfs' }}" \
+            "FS_LIST=${{ inputs.workload_fs || 'ext4 ext4_nojrnl ext4_loop tmpfs tmpdskfs' }}" \
             SEED="${{ inputs.seed || '1' }}" \
             WORKLOAD_REPS="${{ inputs.workload_reps || '3' }}" \
             bash experiments/bench/fs_body_eval.sh workloads fs-body-workloads
@@ -477,7 +477,7 @@ jobs:
           name: fs-body-workloads-${{ matrix.arch }}
           path: fs-body-workloads/
           retention-days: 30
-          if-no-files-found: warn
+          if-no-files-found: error
 
   isolation:
     if: >-
@@ -521,7 +521,7 @@ jobs:
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" \
             "TMPDSKFS_KO_OLD=$RUNNER_TEMP/tmpdskfs_old.ko" \
-            "FS_LIST=tmpdskfs_old tmpdskfs ext4 tmpfs" \
+            "FS_LIST=ext4 ext4_nojrnl ext4_loop tmpfs tmpdskfs" \
             SEED="${{ inputs.seed || '1' }}" \
             MMAP_REPS="${{ inputs.reps || '3' }}" \
             bash experiments/bench/fs_body_eval.sh mmap fs-body-isolation
@@ -535,7 +535,7 @@ jobs:
           name: fs-body-isolation
           path: fs-body-isolation/
           retention-days: 30
-          if-no-files-found: warn
+          if-no-files-found: error
 
   backend:
     if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend pnpm-ab', 'backend')
@@ -563,7 +563,7 @@ jobs:
             "BACKEND_MMAP_READ_MEM=${{ inputs.backend_mmap_read_mem || '0' }}" \
             SEED="${{ inputs.seed || '1' }}" \
             BACKEND_REPS="${{ inputs.reps || '3' }}" \
-            bash experiments/bench/fs_body_eval.sh backend fs-body-backend || true
+            bash experiments/bench/fs_body_eval.sh backend fs-body-backend
           sudo chown -R "$(id -u):$(id -g)" fs-body-backend || true
       - name: kernel log
         if: always()
@@ -574,7 +574,7 @@ jobs:
           name: fs-body-backend
           path: fs-body-backend/
           retention-days: 30
-          if-no-files-found: warn
+          if-no-files-found: error
 
   pnpm-ab:
     if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend pnpm-ab', 'pnpm-ab')
@@ -611,7 +611,7 @@ jobs:
             "TMPDSKFS_KO_OLD=$RUNNER_TEMP/tmpdskfs_old.ko" \
             SEED="${{ inputs.seed || '1' }}" \
             PNPM_AB_REPS="${{ inputs.pnpm_ab_reps || '10' }}" \
-            bash experiments/bench/fs_body_eval.sh pnpm-ab fs-body-pnpm-ab || true
+            bash experiments/bench/fs_body_eval.sh pnpm-ab fs-body-pnpm-ab
           sudo chown -R "$(id -u):$(id -g)" fs-body-pnpm-ab || true
       - name: kernel log
         if: always()
@@ -622,7 +622,7 @@ jobs:
           name: fs-body-pnpm-ab
           path: fs-body-pnpm-ab/
           retention-days: 30
-          if-no-files-found: warn
+          if-no-files-found: error
 
   final:
     if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe engine arm64-pmu par mmap backend pnpm-ab final', 'final')
@@ -657,13 +657,13 @@ jobs:
           done
           RUSTFLAGS='--cfg kernel_build' cargo build --release \
             --manifest-path experiments/rust-fs/Cargo.toml \
-            -p tmpdstmpdskfs-engine-kernel --example ns_engine
+            -p tmpdskfs-engine-kernel --example ns_engine
       - name: final micro
         continue-on-error: true
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
             "TMPDSKFS_KO_OLD=$RUNNER_TEMP/tmpdskfs_old.ko" \
-            "FS_LIST=tmpdskfs_old tmpdskfs ext4 tmpfs" \
+            "FS_LIST=ext4 ext4_nojrnl ext4_loop tmpfs tmpdskfs" \
             SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '2' }}" \
             timeout 900 bash experiments/bench/fs_body_eval.sh micro fs-body-final
       - name: final read
@@ -671,7 +671,7 @@ jobs:
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
             "TMPDSKFS_KO_OLD=$RUNNER_TEMP/tmpdskfs_old.ko" \
-            "FS_LIST=tmpdskfs_old tmpdskfs ext4 tmpfs" \
+            "FS_LIST=ext4 ext4_nojrnl ext4_loop tmpfs tmpdskfs" \
             SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '2' }}" \
             timeout 600 bash experiments/bench/fs_body_eval.sh read fs-body-final
       - name: final scale
@@ -679,7 +679,7 @@ jobs:
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
             "TMPDSKFS_KO_OLD=$RUNNER_TEMP/tmpdskfs_old.ko" \
-            "FS_LIST=tmpdskfs_old tmpdskfs ext4 tmpfs" \
+            "FS_LIST=ext4 ext4_nojrnl ext4_loop tmpfs tmpdskfs" \
             SEED="${{ inputs.seed || '1' }}" SCALE_REPS=1 \
             timeout 1200 bash experiments/bench/fs_body_eval.sh scale fs-body-final
       - name: final memory
@@ -687,7 +687,7 @@ jobs:
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
             "TMPDSKFS_KO_OLD=$RUNNER_TEMP/tmpdskfs_old.ko" \
-            "FS_LIST=${{ inputs.memory_fs || 'tmpdskfs_old tmpdskfs ext4 tmpfs' }}" \
+            "FS_LIST=${{ inputs.memory_fs || 'ext4 ext4_nojrnl ext4_loop tmpfs tmpdskfs' }}" \
             "MEM_LIMITS=${{ inputs.memory_limits || '128M 256M 512M 1G 4G' }}" \
             SEED="${{ inputs.seed || '1' }}" MEM_REPS="${{ inputs.memory_reps || '2' }}" \
             timeout 3000 bash experiments/bench/fs_body_eval.sh memory fs-body-final
@@ -696,7 +696,7 @@ jobs:
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
             "TMPDSKFS_KO_OLD=$RUNNER_TEMP/tmpdskfs_old.ko" \
-            "FS_LIST=tmpdskfs_old tmpdskfs ext4 tmpfs" \
+            "FS_LIST=ext4 ext4_nojrnl ext4_loop tmpfs tmpdskfs" \
             SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '2' }}" \
             timeout 1200 bash experiments/bench/fs_body_eval.sh disk fs-body-final
       - name: final workloads
@@ -704,7 +704,7 @@ jobs:
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
             "TMPDSKFS_KO_OLD=$RUNNER_TEMP/tmpdskfs_old.ko" \
-            "FS_LIST=tmpdskfs_old tmpdskfs ext4 tmpfs" \
+            "FS_LIST=ext4 ext4_nojrnl ext4_loop tmpfs tmpdskfs" \
             SEED="${{ inputs.seed || '1' }}" WORKLOAD_REPS="${{ inputs.workload_reps || '2' }}" \
             WORKLOAD_MMAP_STATS=1 \
             timeout 1800 bash experiments/bench/fs_body_eval.sh workloads fs-body-final
@@ -713,7 +713,7 @@ jobs:
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
             "TMPDSKFS_KO_OLD=$RUNNER_TEMP/tmpdskfs_old.ko" \
-            "FS_LIST=tmpdskfs_old tmpdskfs ext4 tmpfs" \
+            "FS_LIST=ext4 ext4_nojrnl ext4_loop tmpfs tmpdskfs" \
             SEED="${{ inputs.seed || '1' }}" MMAP_REPS=2 \
             timeout 900 bash experiments/bench/fs_body_eval.sh mmap fs-body-final
       - name: final backend
@@ -730,21 +730,21 @@ jobs:
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" \
             "TMPDSKFS_KO_OLD=$RUNNER_TEMP/tmpdskfs_old.ko" \
-            "FS_LIST=tmpdskfs_old tmpdskfs ext4 tmpfs" \
+            "FS_LIST=ext4 ext4_nojrnl ext4_loop tmpfs tmpdskfs" \
             SEED="${{ inputs.seed || '1' }}" PAR_REPS="${{ inputs.reps || '2' }}" \
             timeout 1200 bash experiments/bench/fs_body_eval.sh par fs-body-final
       - name: final lifecycle
         continue-on-error: true
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" \
-            "FS_LIST=tmpdskfs ext4 tmpfs" \
+            "FS_LIST=ext4 ext4_nojrnl ext4_loop tmpfs tmpdskfs" \
             SEED="${{ inputs.seed || '1' }}" LIFE_REPS="${{ inputs.reps || '3' }}" \
             timeout 900 bash experiments/bench/fs_body_eval.sh lifecycle fs-body-final
       - name: final longrun
         continue-on-error: true
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            "FS_LIST=tmpdskfs ext4 tmpfs" \
+            "FS_LIST=ext4 ext4_nojrnl ext4_loop tmpfs tmpdskfs" \
             SEED="${{ inputs.seed || '1' }}" LONGRUN_REPS="${{ inputs.reps || '1' }}" \
             LONGRUN_NPM=1 timeout 1800 bash experiments/bench/fs_body_eval.sh longrun fs-body-final
       - name: final chown
@@ -771,7 +771,7 @@ jobs:
           git worktree add --detach "$OLD" 4875b2e
           RUSTFLAGS='--cfg kernel_build' cargo build --release \
             --manifest-path "$OLD/experiments/rust-fs/Cargo.toml" \
-            -p tmpdstmpdskfs-engine-kernel --example ns_engine \
+            -p tmpdskfs-engine-kernel --example ns_engine \
             --target-dir "$RUNNER_TEMP/kfs-old-target"
           mkdir -p fs-body-final/engine-old
           BIN="$RUNNER_TEMP/kfs-old-target/release/examples/ns_engine"
@@ -795,7 +795,7 @@ jobs:
           name: fs-body-final
           path: fs-body-final/
           retention-days: 30
-          if-no-files-found: warn
+          if-no-files-found: error
 
   engine:
 
@@ -810,7 +810,7 @@ jobs:
         run: |
           RUSTFLAGS='--cfg kernel_build' cargo build --release \
             --manifest-path experiments/rust-fs/Cargo.toml \
-            -p tmpdstmpdskfs-engine-kernel --example ns_engine
+            -p tmpdskfs-engine-kernel --example ns_engine
       - name: run real Core Engine layout bench
         run: |
           mkdir -p fs-body-engine/engine
@@ -832,7 +832,7 @@ jobs:
           name: fs-body-engine
           path: fs-body-engine/
           retention-days: 14
-          if-no-files-found: warn
+          if-no-files-found: error
 
   arm64-cargodiag:
     # Explicit arm64 cargo decomposition job (suites=arm64-cargodiag):
@@ -863,7 +863,7 @@ jobs:
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
             TIMING_REPS="${{ inputs.reps || '2' }}" STRACE_REPS=1 \
             DETAIL_REPS=1 RUN_MODES="${{ inputs.cargo_diag_modes || 'timing strace' }}" \
-            TIMING_FS="${{ inputs.cargo_diag_timing_fs || 'ext4 tmpfs tmpdskfs' }}" \
+            TIMING_FS="${{ inputs.cargo_diag_timing_fs || 'ext4 ext4_nojrnl ext4_loop tmpfs tmpdskfs' }}" \
             TMPDSKFS_SRC_DIR="${{ inputs.cargo_diag_src_dir || '' }}" \
             timeout -k 10 3000 bash experiments/bench/cargo_diag.sh cargo-diag-arm64
           sudo chown -R "$(id -u):$(id -g)" cargo-diag-arm64 || true
@@ -871,7 +871,7 @@ jobs:
         continue-on-error: true
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            "FS_LIST=ext4 tmpfs tmpdskfs" SEED="${{ inputs.seed || '1' }}" MMAP_REPS=2 \
+            "FS_LIST=ext4 ext4_nojrnl ext4_loop tmpfs tmpdskfs" SEED="${{ inputs.seed || '1' }}" MMAP_REPS=2 \
             timeout 900 bash experiments/bench/fs_body_eval.sh mmap fs-body-mmap-arm64
           sudo chown -R "$(id -u):$(id -g)" fs-body-mmap-arm64 || true
       - name: kernel log and upload
@@ -883,14 +883,14 @@ jobs:
           name: fs-body-cargo-diag-arm64
           path: cargo-diag-arm64/
           retention-days: 30
-          if-no-files-found: warn
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: fs-body-mmap-arm64
           path: fs-body-mmap-arm64/
           retention-days: 30
-          if-no-files-found: warn
+          if-no-files-found: error
 
   arm64-body:
     # Explicit arm64 full-body run (suites=arm64-body): normal ops, read,
@@ -925,11 +925,11 @@ jobs:
         continue-on-error: true
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            "FS_LIST=ext4 tmpfs tmpdskfs" \
+            "FS_LIST=ext4 ext4_nojrnl ext4_loop tmpfs tmpdskfs" \
             SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '2' }}" \
             timeout 1800 bash experiments/bench/fs_body_eval.sh micro fs-body-arm64
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            "FS_LIST=ext4 tmpfs tmpdskfs" \
+            "FS_LIST=ext4 ext4_nojrnl ext4_loop tmpfs tmpdskfs" \
             SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '2' }}" \
             timeout 1200 bash experiments/bench/fs_body_eval.sh read fs-body-arm64
           sudo chown -R "$(id -u):$(id -g)" fs-body-arm64 || true
@@ -937,7 +937,7 @@ jobs:
         continue-on-error: true
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            "FS_LIST=ext4 tmpfs tmpdskfs" \
+            "FS_LIST=ext4 ext4_nojrnl ext4_loop tmpfs tmpdskfs" \
             "MEM_LIMITS=${{ inputs.memory_limits || '128M 256M 512M 1G 4G' }}" \
             SEED="${{ inputs.seed || '1' }}" MEM_REPS="${{ inputs.memory_reps || '2' }}" \
             timeout 2400 bash experiments/bench/fs_body_eval.sh memory fs-body-arm64
@@ -946,7 +946,7 @@ jobs:
         continue-on-error: true
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            "FS_LIST=ext4 tmpfs tmpdskfs" \
+            "FS_LIST=ext4 ext4_nojrnl ext4_loop tmpfs tmpdskfs" \
             SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '2' }}" \
             timeout 1800 bash experiments/bench/fs_body_eval.sh disk fs-body-arm64
           sudo chown -R "$(id -u):$(id -g)" fs-body-arm64 || true
@@ -954,7 +954,7 @@ jobs:
         continue-on-error: true
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            "FS_LIST=ext4 tmpfs tmpdskfs" \
+            "FS_LIST=ext4 ext4_nojrnl ext4_loop tmpfs tmpdskfs" \
             SEED="${{ inputs.seed || '1' }}" WORKLOAD_REPS="${{ inputs.workload_reps || '2' }}" \
             timeout 2400 bash experiments/bench/fs_body_eval.sh workloads fs-body-arm64
           sudo chown -R "$(id -u):$(id -g)" fs-body-arm64 || true
@@ -962,7 +962,7 @@ jobs:
         continue-on-error: true
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            "FS_LIST=ext4 tmpfs tmpdskfs" \
+            "FS_LIST=ext4 ext4_nojrnl ext4_loop tmpfs tmpdskfs" \
             SEED="${{ inputs.seed || '1' }}" LIFE_REPS="${{ inputs.reps || '2' }}" \
             timeout 600 bash experiments/bench/fs_body_eval.sh lifecycle fs-body-arm64
           sudo chown -R "$(id -u):$(id -g)" fs-body-arm64 || true
@@ -975,7 +975,7 @@ jobs:
           name: fs-body-arm64
           path: fs-body-arm64/
           retention-days: 30
-          if-no-files-found: warn
+          if-no-files-found: error
 
   x86-body:
     # Explicit x86 full-body run (suites=x86-body): normal ops, read,
@@ -1010,11 +1010,11 @@ jobs:
         continue-on-error: true
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            "FS_LIST=ext4 tmpfs tmpdskfs" \
+            "FS_LIST=ext4 ext4_nojrnl ext4_loop tmpfs tmpdskfs" \
             SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '2' }}" \
             timeout 1800 bash experiments/bench/fs_body_eval.sh micro fs-body-x86
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            "FS_LIST=ext4 tmpfs tmpdskfs" \
+            "FS_LIST=ext4 ext4_nojrnl ext4_loop tmpfs tmpdskfs" \
             SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '2' }}" \
             timeout 1200 bash experiments/bench/fs_body_eval.sh read fs-body-x86
           sudo chown -R "$(id -u):$(id -g)" fs-body-x86 || true
@@ -1022,7 +1022,7 @@ jobs:
         continue-on-error: true
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            "FS_LIST=ext4 tmpfs tmpdskfs" \
+            "FS_LIST=ext4 ext4_nojrnl ext4_loop tmpfs tmpdskfs" \
             "MEM_LIMITS=${{ inputs.memory_limits || '128M 256M 512M 1G 4G' }}" \
             SEED="${{ inputs.seed || '1' }}" MEM_REPS="${{ inputs.memory_reps || '2' }}" \
             timeout 2400 bash experiments/bench/fs_body_eval.sh memory fs-body-x86
@@ -1031,7 +1031,7 @@ jobs:
         continue-on-error: true
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            "FS_LIST=ext4 tmpfs tmpdskfs" \
+            "FS_LIST=ext4 ext4_nojrnl ext4_loop tmpfs tmpdskfs" \
             SEED="${{ inputs.seed || '1' }}" REPS="${{ inputs.reps || '2' }}" \
             timeout 1800 bash experiments/bench/fs_body_eval.sh disk fs-body-x86
           sudo chown -R "$(id -u):$(id -g)" fs-body-x86 || true
@@ -1039,7 +1039,7 @@ jobs:
         continue-on-error: true
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            "FS_LIST=ext4 tmpfs tmpdskfs" \
+            "FS_LIST=ext4 ext4_nojrnl ext4_loop tmpfs tmpdskfs" \
             SEED="${{ inputs.seed || '1' }}" WORKLOAD_REPS="${{ inputs.workload_reps || '2' }}" \
             timeout 2400 bash experiments/bench/fs_body_eval.sh workloads fs-body-x86
           sudo chown -R "$(id -u):$(id -g)" fs-body-x86 || true
@@ -1047,7 +1047,7 @@ jobs:
         continue-on-error: true
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "WORK=$WORK" \
-            "FS_LIST=ext4 tmpfs tmpdskfs" \
+            "FS_LIST=ext4 ext4_nojrnl ext4_loop tmpfs tmpdskfs" \
             SEED="${{ inputs.seed || '1' }}" LIFE_REPS="${{ inputs.reps || '2' }}" \
             timeout 600 bash experiments/bench/fs_body_eval.sh lifecycle fs-body-x86
           sudo chown -R "$(id -u):$(id -g)" fs-body-x86 || true
@@ -1060,7 +1060,7 @@ jobs:
           name: fs-body-x86
           path: fs-body-x86/
           retention-days: 30
-          if-no-files-found: warn
+          if-no-files-found: error
 
   arm64-pmu:
     if: contains(github.event.inputs.suites || 'micro read perf counters scale memory disk workloads pnpmprobe arm64-pmu par mmap backend pnpm-ab', 'arm64-pmu')
@@ -1107,7 +1107,7 @@ jobs:
         run: |
           RUSTFLAGS='--cfg kernel_build' cargo build --release \
             --manifest-path experiments/rust-fs/Cargo.toml \
-            -p tmpdstmpdskfs-engine-kernel --example ns_pmu
+            -p tmpdskfs-engine-kernel --example ns_pmu
       - name: run independent engine PMU bench
         run: |
           mkdir -p arm64-pmu/engine
@@ -1141,7 +1141,7 @@ jobs:
         run: |
           RUSTFLAGS='--cfg kernel_build' cargo build --release \
             --manifest-path experiments/rust-fs/Cargo.toml \
-            -p tmpdstmpdskfs-engine-kernel --example ns_layouts
+            -p tmpdskfs-engine-kernel --example ns_layouts
           mkdir -p arm64-pmu/layouts
           BIN=experiments/rust-fs/target/release/examples/ns_layouts
           EVENTS="cycles,instructions,cache-references,cache-misses,L1-dcache-loads,L1-dcache-load-misses"
@@ -1158,7 +1158,7 @@ jobs:
         run: |
           RUSTFLAGS='--cfg kernel_build' cargo build --release \
             --manifest-path experiments/rust-fs/Cargo.toml \
-            -p tmpdstmpdskfs-engine-kernel --example ns_engine
+            -p tmpdskfs-engine-kernel --example ns_engine
           mkdir -p arm64-pmu/engine-layouts
           BIN=experiments/rust-fs/target/release/examples/ns_engine
           EVENTS="cycles,instructions,L1-dcache-loads,L1-dcache-load-misses"
@@ -1181,7 +1181,7 @@ jobs:
           git worktree add --detach "$OLD" 4875b2e
           RUSTFLAGS='--cfg kernel_build' cargo build --release \
             --manifest-path "$OLD/experiments/rust-fs/Cargo.toml" \
-            -p tmpdstmpdskfs-engine-kernel --example ns_engine \
+            -p tmpdskfs-engine-kernel --example ns_engine \
             --target-dir "$RUNNER_TEMP/kfs-old-target"
           mkdir -p arm64-pmu/engine-layouts-old
           BIN="$RUNNER_TEMP/kfs-old-target/release/examples/ns_engine"
@@ -1205,5 +1205,5 @@ jobs:
           name: fs-body-arm64-pmu
           path: arm64-pmu/
           retention-days: 30
-          if-no-files-found: warn
+          if-no-files-found: error
 
