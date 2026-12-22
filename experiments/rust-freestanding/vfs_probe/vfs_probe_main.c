@@ -1737,7 +1737,7 @@ static struct timespec64 tmpdskfs_ts_unpack(u64 v)
  * reloaded; a genuinely fresh inode keeps the creating process's values.
  * Never replace a stored value with "now" or the accessing process's uid.
  */
-static void tmpdskfs_apply_meta(struct inode *inode, u32 ctx, u64 ino)
+static int tmpdskfs_apply_meta(struct inode *inode, u32 ctx, u64 ino)
 {
 	u32 uid, gid;
 	u64 at, mt, ct;
@@ -1746,13 +1746,27 @@ static void tmpdskfs_apply_meta(struct inode *inode, u32 ctx, u64 ino)
 		simple_inode_init_ts(inode);
 		inode->i_uid = current_fsuid();
 		inode->i_gid = current_fsgid();
-		return;
+		/*
+		 * Reserve the eviction record now. Inserting it later, while
+		 * the inode is being destroyed, cannot report ENOMEM; here a
+		 * failure fails the lookup/create instead of losing owner
+		 * and timestamps silently.
+		 */
+		if (tmpdskfs_ns_meta_set(ctx, ino,
+					from_kuid(&init_user_ns, inode->i_uid),
+					from_kgid(&init_user_ns, inode->i_gid),
+					tmpdskfs_ts_pack(inode_get_atime(inode)),
+					tmpdskfs_ts_pack(inode_get_mtime(inode)),
+					tmpdskfs_ts_pack(inode_get_ctime(inode))))
+			return -ENOMEM;
+		return 0;
 	}
 	inode->i_uid = make_kuid(&init_user_ns, uid);
 	inode->i_gid = make_kgid(&init_user_ns, gid);
 	inode_set_atime_to_ts(inode, tmpdskfs_ts_unpack(at));
 	inode_set_mtime_to_ts(inode, tmpdskfs_ts_unpack(mt));
 	inode_set_ctime_to_ts(inode, tmpdskfs_ts_unpack(ct));
+	return 0;
 }
 
 static void tmpdskfs_save_meta(struct inode *inode, u32 ctx)
@@ -1794,7 +1808,11 @@ static struct inode *tmpdskfs_iget_fill(struct super_block *sb, struct inode *in
 	set_nlink(inode, nlink);
 	i_size_write(inode, (loff_t)size);
 	inode->i_blocks = (size + 511) >> 9;
-	tmpdskfs_apply_meta(inode, ctx, ino);
+	if (tmpdskfs_apply_meta(inode, ctx, ino)) {
+		set_nlink(inode, 0);
+		iget_failed(inode);
+		return ERR_PTR(-ENOMEM);
+	}
 	if (kind == TMPDSKFS_KIND_DIR) {
 		inode->i_op = &tmpdskfs_dir_inode_operations;
 		inode->i_fop = &tmpdskfs_dir_operations;
@@ -2027,7 +2045,11 @@ static struct inode *tmpdskfs_new_file_inode(struct super_block *sb, u64 ino,
 	set_nlink(inode, 1);
 	i_size_write(inode, 0);
 	inode->i_blocks = 0;
-	tmpdskfs_apply_meta(inode, tmpdskfs_ctx(sb), ino);
+	if (tmpdskfs_apply_meta(inode, tmpdskfs_ctx(sb), ino)) {
+		set_nlink(inode, 0);
+		iget_failed(inode);
+		return ERR_PTR(-ENOMEM);
+	}
 	inode->i_op = &tmpdskfs_file_inode_operations;
 	inode->i_fop = &tmpdskfs_file_operations;
 	inode->i_mapping->a_ops = &tmpdskfs_aops;
