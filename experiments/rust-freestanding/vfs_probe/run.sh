@@ -283,6 +283,40 @@ run_mode() {
 	[ "$(stat -c %h "$MNT/l1")" = 2 ] || fail "$label link count"
 	[ "$(cat "$MNT/l2")" = linked ] || fail "$label link read"
 	rm "$MNT/l1" || fail "$label unlink l1"
+	# O_TMPFILE: an unnamed inode can be linked into the namespace, while an
+	# O_EXCL one cannot. The fd must keep nlink 0 until linkat.
+	stamp "== $label: O_TMPFILE =="
+	python3 - "$MNT" <<-'PY' || fail "$label O_TMPFILE"
+		import ctypes, errno, os, sys
+		root = sys.argv[1]
+		AT_FDCWD, AT_EMPTY_PATH = -100, 0x1000
+		libc = ctypes.CDLL(None, use_errno=True)
+		libc.linkat.argtypes = [ctypes.c_int, ctypes.c_char_p,
+		                       ctypes.c_int, ctypes.c_char_p,
+		                       ctypes.c_int]
+		d = os.path.join(root, "tmpfile-dir")
+		os.mkdir(d)
+		fd = os.open(d, os.O_TMPFILE | os.O_RDWR, 0o644)
+		assert os.fstat(fd).st_nlink == 0, os.fstat(fd).st_nlink
+		os.write(fd, b"tmpfile-data")
+		os.lseek(fd, 0, 0)
+		assert os.read(fd, 12) == b"tmpfile-data"
+		target = os.path.join(d, "linked")
+		r = libc.linkat(fd, b"", AT_FDCWD, target.encode(), AT_EMPTY_PATH)
+		assert r == 0, ctypes.get_errno()
+		assert os.stat(target).st_nlink == 1
+		assert os.fstat(fd).st_nlink == 1
+		os.close(fd)
+		assert open(target, "rb").read() == b"tmpfile-data"
+		os.unlink(target)
+		fd = os.open(d, os.O_TMPFILE | os.O_EXCL | os.O_RDWR, 0o644)
+		r = libc.linkat(fd, b"", AT_FDCWD,
+		                os.path.join(d, "excl").encode(), AT_EMPTY_PATH)
+		assert r != 0, "O_EXCL tmpfile linked"
+		assert ctypes.get_errno() == errno.ENOENT, ctypes.get_errno()
+		os.close(fd)
+		os.rmdir(d)
+	PY
 	# Symlinks: pnpm links node_modules entries to its virtual store.
 	stamp "== $label: symlink =="
 	printf 'target\n' > "$MNT/t1" || fail "$label write t1"
