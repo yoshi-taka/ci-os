@@ -26,6 +26,7 @@
 #include <linux/namei.h>
 #include <linux/pagevec.h>
 #include <linux/pagemap.h>
+#include <linux/random.h>
 #include <linux/rwsem.h>
 #include <linux/sched.h>
 #include <linux/slab.h>
@@ -2192,6 +2193,49 @@ static int tmpdskfs_create(struct mnt_idmap *idmap, struct inode *dir,
 	return 0;
 }
 
+/*
+ * O_TMPFILE: the namespace has no anonymous node type, so create the file
+ * under a random hidden name, open it, then unlink the name while the inode
+ * is held. The Core keeps the node while opens > 0, and linkat(AT_EMPTY_PATH)
+ * later inserts a real child for the same ino. The hidden name exists only
+ * between these calls.
+ */
+static int tmpdskfs_tmpfile(struct mnt_idmap *idmap, struct inode *dir,
+			    struct file *file, umode_t mode)
+{
+	char name[40];
+	struct inode *inode;
+	u32 ctx = tmpdskfs_ctx(dir->i_sb);
+	u64 aux = 0;
+	s64 ino, err;
+
+	(void)idmap;
+	snprintf(name, sizeof(name), ".tmpfile.%016llx",
+		 (unsigned long long)get_random_u64());
+	ino = tmpdskfs_ns_create_file(ctx, dir->i_ino, (const u8 *)name,
+				     strlen(name), mode, &aux);
+	if (ino < 0)
+		return (int)ino;
+	inode = tmpdskfs_new_file_inode(dir->i_sb, (u64)ino, mode, aux);
+	if (IS_ERR(inode)) {
+		err = PTR_ERR(inode);
+		tmpdskfs_drop_file(ctx, (u32)aux - 1, 0);
+		tmpdskfs_ns_close(ctx, (u64)ino);
+		tmpdskfs_ns_unlink(ctx, dir->i_ino, (const u8 *)name,
+				   strlen(name), false);
+		return (int)err;
+	}
+	err = tmpdskfs_ns_unlink(ctx, dir->i_ino, (const u8 *)name,
+				strlen(name), false);
+	if (err) {
+		iput(inode);
+		return (int)err;
+	}
+	/* d_tmpfile drops the VFS link count to match the Core's zero. */
+	d_tmpfile(file, inode);
+	return finish_open_simple(file, 0);
+}
+
 static struct dentry *tmpdskfs_mkdir(struct mnt_idmap *idmap, struct inode *dir,
 				  struct dentry *dentry, umode_t mode)
 {
@@ -2490,6 +2534,7 @@ static int tmpdskfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
 static const struct inode_operations tmpdskfs_dir_inode_operations = {
 	.lookup = tmpdskfs_lookup,
 	.create = tmpdskfs_create,
+	.tmpfile = tmpdskfs_tmpfile,
 	.atomic_open = tmpdskfs_atomic_open,
 	.mkdir = tmpdskfs_mkdir,
 	.link = tmpdskfs_link,
