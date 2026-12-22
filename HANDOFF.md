@@ -1,7 +1,7 @@
 # HANDOFF: Phase 1（GitHub-hosted Linux x86_64 / arm64 Actions）
 
 最終更新: 2026-12-22（tmpdskfs 改名）
-状態: **Phase 1 完了 + 3領域研究 Round 4 完了 + tmpdskfs 改名・最終回帰**。
+状態: **Phase 1 完了 + 3領域研究 Round 4 完了 + tmpdskfs 改名・最終回帰 + POSIX conformance audit**。
 正式名称を **tmpdskfs（Temporary Disk File System）** に統一した:
 リポジトリ `yoshi-taka/tmpdskfs`、Cargo crate `tmpdskfs-engine` /
 `tmpdskfs-engine-kernel`、kernel module `tmpdskfs.ko`（name `tmpdskfs`）、
@@ -38,6 +38,21 @@ regression 含む）、`module-release` `50999318399`（新 bundle 3 種）、`t
   維持し、動作確認は時間で合否を決めない。
 
 ## 直近の green
+
+- POSIX conformance audit（2026-12-23、`conformance/posix-suite` → main）:
+  `vfs-conformance` run `51120673288`（x86_64 / arm64 成功）で xfstests fsx
+  3 × 20,000 ops、fsstress default / supported set が clean、pjdfstest は
+  supported surface で ext4 control と同じ 0 失敗（ok 2,916 / TODO 16 /
+  not ok 125 はすべて unsupported な special file と 2 GiB 超 offset）。
+  `vfs-probe` `51122490589` も成功。audit が 2 件の実バグを検出して修正:
+  write_iter の i_rwsem 欠落（`fs/attr.c:436` WARNING）と
+  create/mkdir/symlink/link/truncate の timestamp 更新漏れ。
+  詳細は `results/investigation/2026-12-23-posix-conformance.md`。
+- audit-links（2026-12-23、run `51111051232`）: 1M hardlinks が x86_64 /
+  arm64 とも完走（link 5.0 / 2.8 µs/op、rm -rf 6.2 / 5.2 s。ext4 は
+  28.4 / 16.2 µs、90.6 / 61.3 s）。pnpm の drop_caches 後 install は ext4 と同等。
+  punch hole mode=1 は 100 MiB を回収。詳細は
+  `results/investigation/2026-12-23-links-audit.md`。
 
 - Research Round 4（clean baseline 最終 A/B・direct mapping 採用・locality 検証）:
   - `direct-final-eval` `50894662573`（`extent-direct-clean`、x86_64/arm64 全 job 成功）。
