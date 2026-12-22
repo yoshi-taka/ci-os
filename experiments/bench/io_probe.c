@@ -47,6 +47,24 @@ static long long meminfo_dirty_kb(void)
 	return v;
 }
 
+static long long disk_write_bytes(void)
+{
+	FILE *f = fopen("/proc/diskstats", "r");
+	char line[512];
+	long long total = 0;
+	if (!f) return -1;
+	while (fgets(line, sizeof(line), f)) {
+		char dev[64];
+		unsigned long long rd, rdm, rds, rdt, wr, wrm, wrs, wrt, inflight, ioms, wms;
+		if (sscanf(line, "%*d %*d %63s %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu",
+			   dev, &rd, &rdm, &rds, &rdt, &wr, &wrm, &wrs, &wrt, &inflight, &ioms, &wms) >= 12) {
+			total += (long long)wrs * 512;
+		}
+	}
+	fclose(f);
+	return total;
+}
+
 static void *xalloc(size_t n)
 {
 	void *p = NULL;
@@ -324,10 +342,50 @@ static int cmd_dirty_scope(int argc, char **argv)
 	return src != 0;
 }
 
+static int cmd_dirty_split(int argc, char **argv)
+{
+	const char *dir = NULL, *sync_mode = "fsync";
+	uint64_t size = 1048576;
+	for (int i = 0; i < argc; i++) {
+		if (!strcmp(argv[i], "--dir") && i + 1 < argc) dir = argv[++i];
+		else if (!strcmp(argv[i], "--size") && i + 1 < argc) size = strtoull(argv[++i], NULL, 10);
+		else if (!strcmp(argv[i], "--sync") && i + 1 < argc) sync_mode = argv[++i];
+	}
+	if (!dir || !size) { fprintf(stderr, "dirty_split needs --dir --size\n"); return 2; }
+	char pa[512], pb[512];
+	snprintf(pa, sizeof(pa), "%s/split-a", dir);
+	snprintf(pb, sizeof(pb), "%s/split-b", dir);
+	unsigned char *buf = xalloc((size_t)size);
+	int fa = open(pa, O_CREAT | O_TRUNC | O_RDWR, 0644);
+	int fb = open(pb, O_CREAT | O_TRUNC | O_RDWR, 0644);
+	if (fa < 0 || fb < 0) { perror("open dirty_split"); return 1; }
+	if (write_all(fa, buf, (size_t)size, 0, 1, NULL) != 0 || fsync(fa) != 0) return 1;
+	if (write_all(fb, buf, (size_t)size, 0, 1, NULL) != 0 || fsync(fb) != 0) return 1;
+	if (write_all(fa, buf, (size_t)size, (off_t)size, 1, NULL) != 0 || fsync(fa) != 0) return 1;
+	sync();
+	/* A now has extents separated by B in the backing allocator. */
+	buf[0] = 0xa1; if (write_all(fa, buf, (size_t)size, 0, 1, NULL) != 0) return 1;
+	buf[0] = 0xb2; if (write_all(fb, buf, (size_t)size, 0, 1, NULL) != 0) return 1;
+	long long dw0 = disk_write_bytes();
+	long long dirty0 = meminfo_dirty_kb();
+	uint64_t t0 = now_ns();
+	int src = 0;
+	if (!strcmp(sync_mode, "fsync")) src = fsync(fa);
+	else if (!strcmp(sync_mode, "fdatasync")) src = fdatasync(fa);
+	else if (!strcmp(sync_mode, "sync")) { sync(); src = 0; }
+	uint64_t t1 = now_ns();
+	long long dw1 = disk_write_bytes();
+	long long dirty1 = meminfo_dirty_kb();
+	printf("mode=dirty_split,file_bytes=%" PRIu64 ",sync=%s,errors=%d,dirty_before_kb=%lld,dirty_after_kb=%lld,disk_write_before=%lld,disk_write_after=%lld,disk_write_delta=%lld,sync_wall_ns=%" PRIu64 "\n",
+	       size, sync_mode, src != 0, dirty0, dirty1, dw0, dw1, dw1 - dw0, t1 - t0);
+	close(fa); close(fb); free(buf);
+	return src != 0;
+}
+
 int main(int argc, char **argv)
 {
 	if (argc < 2) {
-		fprintf(stderr, "usage: io_probe prepare|seqread|write_phase|sync_loop|dirty_scope ...\n");
+		fprintf(stderr, "usage: io_probe prepare|seqread|write_phase|sync_loop|dirty_scope|dirty_split ...\n");
 		return 2;
 	}
 	if (!strcmp(argv[1], "prepare")) return cmd_prepare(argc - 2, argv + 2);
@@ -335,6 +393,7 @@ int main(int argc, char **argv)
 	if (!strcmp(argv[1], "write_phase")) return cmd_write_phase(argc - 2, argv + 2);
 	if (!strcmp(argv[1], "sync_loop")) return cmd_sync_loop(argc - 2, argv + 2);
 	if (!strcmp(argv[1], "dirty_scope")) return cmd_dirty_scope(argc - 2, argv + 2);
+	if (!strcmp(argv[1], "dirty_split")) return cmd_dirty_split(argc - 2, argv + 2);
 	fprintf(stderr, "unknown mode %s\n", argv[1]);
 	return 2;
 }

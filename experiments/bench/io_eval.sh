@@ -178,6 +178,16 @@ collect_env() {
 	for f in /proc/self/cgroup; do [ -r "$f" ] && echo "self_cgroup=$(cat $f)" >> "$OUT/env.txt"; done
 }
 
+perf_probe() {
+	{
+		echo "paranoid=$(cat /proc/sys/kernel/perf_event_paranoid 2>/dev/null || echo missing)"
+		command -v perf || echo "perf: not found"
+		for ev in cycles instructions branch-instructions branch-misses cache-references cache-misses task-clock page-faults minor-faults major-faults context-switches; do
+			if command -v perf >/dev/null 2>&1 && perf stat -x, -e "$ev" -- true >/dev/null 2>&1; then echo "OK $ev"; else echo "FAIL $ev"; fi
+		done
+	} > "$OUT/perf-probe.txt"
+}
+
 mount_fs() { # fs label
 	local fs=$1 label=$2
 	CUR_FS_CLEANUP_LABEL="$fs"
@@ -312,6 +322,10 @@ probe_fs() {
 	run_probe "$fs" "seqread_warm_1m" "$PROBE" seqread --path "$MNT/read.bin" --buf 1048576 --reps 3 --warm 1
 	reset_module_stats
 	run_probe "$fs" "seqread_warm_64k" "$PROBE" seqread --path "$MNT/read.bin" --buf 65536 --reps 2 --warm 1
+	if grep -q '^OK instructions' "$OUT/perf-probe.txt" 2>/dev/null; then
+		reset_module_stats
+		run_probe "$fs" "seqread_warm_perf" perf stat -x, -e instructions,cycles,branch-instructions,branch-misses,cache-references,cache-misses,task-clock,page-faults,context-switches -- "$PROBE" seqread --path "$MNT/read.bin" --buf 1048576 --reps 1 --warm 1
+	fi
 
 	# statfs observation after a real file exists.
 	{
@@ -340,8 +354,9 @@ probe_fs() {
 
 	# Dirty flush scope: write 32 files, then fsync only file 0.
 	mkdir -p "$MNT/dirty"
-	run_probe "$fs" "dirty_scope" "$PROBE" dirty_scope --dir "$MNT/dirty" --nfiles 32 --size 4096 --sync fsync
-	run_probe "$fs" "dirty_scope_fdatasync" "$PROBE" dirty_scope --dir "$MNT/dirty" --nfiles 32 --size 4096 --sync fdatasync
+	run_probe "$fs" "dirty_scope" "$PROBE" dirty_scope --dir "$MNT/dirty" --nfiles 16 --size 1048576 --sync fsync
+	run_probe "$fs" "dirty_scope_fdatasync" "$PROBE" dirty_scope --dir "$MNT/dirty" --nfiles 16 --size 1048576 --sync fdatasync
+	run_probe "$fs" "dirty_split" "$PROBE" dirty_split --dir "$MNT/dirty" --size 1048576 --sync fsync
 
 	# Write completion phases: write syscall, fsync, system sync. Each on fresh files.
 	log "$fs: write phases"
@@ -368,6 +383,7 @@ drop_caches() {
 
 main() {
 	collect_env
+	perf_probe
 	resolve_module
 	log "module: $(head -4 "$OUT/loaded-module.txt" | tr '\n' ' ')"
 	for fs in $FS_LIST; do
