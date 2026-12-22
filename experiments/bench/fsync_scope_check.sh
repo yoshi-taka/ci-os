@@ -8,7 +8,7 @@ KO=${TMPDSKFS_KO:-$ROOT/experiments/rust-freestanding/vfs_probe/tmpdskfs.ko}
 PROBE=${IO_PROBE:-$HERE/io_probe}
 WORK=${WORK:-/var/tmp/fsync-scope-check-$$}
 MNT="$WORK/mnt"
-mkdir -p "$MNT" "$MNT/d"
+mkdir -p "$MNT"
 cleanup() {
 	umount "$MNT" 2>/dev/null || true
 	rmmod tmpdskfs 2>/dev/null || true
@@ -21,6 +21,7 @@ timeout 60 insmod "$KO"
 truncate -s 128M "$WORK/backing.img"
 timeout 60 mount -t tmpdskfs "$WORK/backing.img" "$MNT"
 test "$(findmnt -n -o FSTYPE -M "$MNT")" = tmpdskfs
+mkdir -p "$MNT/d"
 out=$("$PROBE" dirty_split --dir "$MNT/d" --size 1048576 --sync fsync)
 echo "$out"
 dirty_after=$(sed -n 's/.*dirty_after_kb=\([0-9-]*\).*/\1/p' <<<"$out")
