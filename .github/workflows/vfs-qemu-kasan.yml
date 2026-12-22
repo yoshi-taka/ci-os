@@ -86,6 +86,18 @@ jobs:
         run: |
           test -f /tmp/linux/arch/x86/boot/bzImage || {
             echo "QEMU kernel cache missing"; exit 1; }
+          # bzImage does not run modpost, so Module.symvers is absent. The
+          # vmlinux side is already built: generate vmlinux.symvers from it
+          # and use it as the external-module symbol table.
+          make -C /tmp/linux ARCH=x86_64 -j"$(nproc)" vmlinux.o
+          make -C /tmp/linux ARCH=x86_64 modpost || true
+          if [ ! -s /tmp/linux/Module.symvers ]; then
+            cp /tmp/linux/vmlinux.symvers /tmp/linux/Module.symvers 2>/dev/null || true
+          fi
+          if [ ! -s /tmp/linux/Module.symvers ]; then
+            make -C /tmp/linux ARCH=x86_64 -j"$(nproc)" modules
+          fi
+          test -s /tmp/linux/Module.symvers
           make -C experiments/rust-freestanding/vfs_probe \
             KDIR=/tmp/linux KCFLAGS=-Wno-error -j"$(nproc)"
           modinfo experiments/rust-freestanding/vfs_probe/tmpdskfs.ko
