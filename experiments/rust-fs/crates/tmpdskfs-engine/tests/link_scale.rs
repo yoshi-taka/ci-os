@@ -27,11 +27,21 @@ fn run(n: usize) {
             );
         }
     });
+    let s0 = ns.stats();
     bench("link", n, || {
         for (i, &ino) in inos.iter().enumerate() {
             ns.link(ino, b, format!("l{i:08}").as_bytes()).unwrap();
         }
     });
+    let s1 = ns.stats();
+    println!(
+        "link-decomp n={n} probes/op={:.2} max_probe={} rehashes={} moves={} slots/entry={:.2}",
+        (s1.probes - s0.probes) as f64 / n as f64,
+        s1.probes_max,
+        s1.rehashes - s0.rehashes,
+        s1.rehash_moves - s0.rehash_moves,
+        s1.slots as f64 / s1.entries.max(1) as f64
+    );
     bench("stat", n, || {
         for i in 0..n {
             assert_eq!(ns.stat(inos[i]).unwrap().nlink, 2);

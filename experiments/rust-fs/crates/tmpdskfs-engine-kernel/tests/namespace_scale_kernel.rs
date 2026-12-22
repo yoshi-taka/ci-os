@@ -188,5 +188,7 @@ fn product_table_capacity() {
             ns.unlink(d, format!("f{i:07}").as_bytes()).unwrap();
         }
         ns.rmdir(ROOT, b"d").unwrap();
+        let (arena, free) = ns.tables().arena();
+        println!("round={round} table_arena_slots={arena} free={free}");
     }
 }
