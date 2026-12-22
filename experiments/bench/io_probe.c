@@ -266,7 +266,10 @@ static int cmd_sync_loop(int argc, char **argv)
 	for (uint64_t i = 0; i < iters; i++) {
 		uint64_t a = now_ns();
 		if (do_write) {
-			off_t off = (!strcmp(pattern, "cyclic") && size > 0) ? (off_t)((i * chunk) % size) : 0;
+			off_t off;
+			if (!strcmp(pattern, "append")) off = (off_t)(i * chunk);
+			else if (!strcmp(pattern, "cyclic") && size > 0) off = (off_t)((i * chunk) % size);
+			else off = 0;
 			if (write_all(fd, buf, (size_t)chunk, off, 1, &calls) != 0) { errors++; rc = 1; break; }
 		}
 		if (do_fsync) { if (fsync(fd) != 0) { errors++; rc = 1; } }
