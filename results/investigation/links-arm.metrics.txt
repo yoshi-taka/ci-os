@@ -1,0 +1,160 @@
+linkbench fs=tmpdskfs mode=many n=1000 create_ns_op=4446
+linkbench fs=tmpdskfs mode=many n=1000 link_ns_op=2304 ok=1000 fail=0
+linkbench fs=tmpdskfs mode=many n=1000 stat_ns_op=914
+linkbench fs=tmpdskfs mode=many n=1000 unlink_ns_op=1208
+linkbench fs=tmpdskfs mode=same n=1000 link_ns_op=1927 ok=1000 fail=0 first_errno=0
+linkbench fs=tmpdskfs mode=same n=1000 unlink_ns_op=1132
+linkbench fs=tmpdskfs n=1000 total_ms=14 rc=0
+linkbench fs=tmpdskfs n=1000 rm_rf_ms=7 rc=0
+linkbench fs=tmpdskfs mode=many n=10000 create_ns_op=4366
+linkbench fs=tmpdskfs mode=many n=10000 link_ns_op=2470 ok=10000 fail=0
+linkbench fs=tmpdskfs mode=many n=10000 stat_ns_op=1058
+linkbench fs=tmpdskfs mode=many n=10000 unlink_ns_op=1555
+linkbench fs=tmpdskfs mode=same n=10000 link_ns_op=1889 ok=10000 fail=0 first_errno=0
+linkbench fs=tmpdskfs mode=same n=10000 unlink_ns_op=1239
+linkbench fs=tmpdskfs n=10000 total_ms=128 rc=0
+linkbench fs=tmpdskfs n=10000 rm_rf_ms=40 rc=0
+linkbench fs=tmpdskfs mode=many n=100000 create_ns_op=4541
+linkbench fs=tmpdskfs mode=many n=100000 link_ns_op=2596 ok=100000 fail=0
+linkbench fs=tmpdskfs mode=many n=100000 stat_ns_op=1062
+linkbench fs=tmpdskfs mode=many n=100000 unlink_ns_op=1667
+linkbench fs=tmpdskfs mode=same n=100000 link_ns_op=1992 ok=100000 fail=0 first_errno=0
+linkbench fs=tmpdskfs mode=same n=100000 unlink_ns_op=1366
+linkbench fs=tmpdskfs n=100000 total_ms=1325 rc=0
+linkbench fs=tmpdskfs n=100000 rm_rf_ms=408 rc=0
+linkbench fs=tmpdskfs mode=many n=1000000 create_ns_op=4837
+linkbench fs=tmpdskfs mode=many n=1000000 link_ns_op=2817 ok=1000000 fail=0
+linkbench fs=tmpdskfs mode=many n=1000000 stat_ns_op=1087
+linkbench fs=tmpdskfs mode=many n=1000000 unlink_ns_op=1771
+linkbench fs=tmpdskfs mode=same n=1000000 link_ns_op=2195 ok=1000000 fail=0 first_errno=0
+linkbench fs=tmpdskfs mode=same n=1000000 unlink_ns_op=1436
+linkbench fs=tmpdskfs n=1000000 total_ms=14149 rc=0
+linkbench fs=tmpdskfs n=1000000 rm_rf_ms=5220 rc=0
+punch fs=tmpdskfs mode=0 delete_sync_ms=289 backing_blocks_before=343680 after=343688
+punch fs=tmpdskfs mode=1 delete_sync_ms=9 backing_blocks_before=548488 after=343688
+backing_bytes=2147483648 backing_blocks512=343696 live_chunks=75041
+backing_bytes=2147483648 backing_blocks512=455808 live_chunks=75107
+backing_bytes=2147483648 backing_blocks512=563200 live_chunks=75109
+backing_bytes=2147483648 backing_blocks512=563200 live_chunks=75109
+backing_bytes=2147483648 backing_blocks512=563200 live_chunks=75109
+backing_bytes=2147483648 backing_blocks512=563800 live_chunks=75109
+backing_bytes=2147483648 backing_blocks512=671352 live_chunks=75109
+backing_bytes=2147483648 backing_blocks512=671352 live_chunks=75109
+backing_bytes=2147483648 backing_blocks512=671352 live_chunks=75109
+backing_bytes=2147483648 backing_blocks512=671960 live_chunks=75109
+backing_bytes=2147483648 backing_blocks512=672560 live_chunks=75109
+backing_bytes=2147483648 backing_blocks512=673144 live_chunks=75109
+backing_bytes=2147483648 backing_blocks512=673736 live_chunks=75109
+backing_bytes=2147483648 backing_blocks512=781256 live_chunks=75109
+backing_bytes=2147483648 backing_blocks512=888480 live_chunks=75109
+pnpm fs=tmpdskfs cfg=post-evict-r1 real=0.21 user=0.02 sys=0.08 rss_kb=101028
+pnpm fs=tmpdskfs cfg=post-evict-r1 rc=0 files=1937 hardlinks=1910
+backing_bytes=2147483648 backing_blocks512=889080 live_chunks=75109
+pnpm fs=tmpdskfs cfg=post-evict-r2 real=0.04 user=0.02 sys=0.04 rss_kb=96780
+pnpm fs=tmpdskfs cfg=post-evict-r2 rc=0 files=1937 hardlinks=1910
+backing_bytes=2147483648 backing_blocks512=889696 live_chunks=75109
+backing_bytes=2147483648 backing_blocks512=890312 live_chunks=75109
+backing_bytes=2147483648 backing_blocks512=890312 live_chunks=75109
+backing_bytes=2147483648 backing_blocks512=1235936 live_chunks=75131
+data_stats locks=0 extents=0 backing_calls=0 copy_events=0 copy_bytes=0 bounce_bytes=0 temp_alloc_bytes=0
+lock_stats contended=0 wait_ns=0
+backing_bytes=2147483648 backing_blocks512=1235936 live_chunks=75131
+linkbench fs=ext4 mode=many n=1000 create_ns_op=14294
+linkbench fs=ext4 mode=many n=1000 link_ns_op=9135 ok=1000 fail=0
+linkbench fs=ext4 mode=many n=1000 stat_ns_op=1149
+linkbench fs=ext4 mode=many n=1000 unlink_ns_op=3051
+linkbench fs=ext4 mode=same n=1000 link_ns_op=6237 ok=1000 fail=0 first_errno=0
+linkbench fs=ext4 mode=same n=1000 unlink_ns_op=2462
+linkbench fs=ext4 n=1000 total_ms=39 rc=0
+linkbench fs=ext4 n=1000 rm_rf_ms=14 rc=0
+linkbench fs=ext4 mode=many n=10000 create_ns_op=14494
+linkbench fs=ext4 mode=many n=10000 link_ns_op=9438 ok=10000 fail=0
+linkbench fs=ext4 mode=many n=10000 stat_ns_op=1118
+linkbench fs=ext4 mode=many n=10000 unlink_ns_op=3444
+linkbench fs=ext4 mode=same n=10000 link_ns_op=5736 ok=10000 fail=0 first_errno=0
+linkbench fs=ext4 mode=same n=10000 unlink_ns_op=2595
+linkbench fs=ext4 n=10000 total_ms=370 rc=0
+linkbench fs=ext4 n=10000 rm_rf_ms=100 rc=0
+linkbench fs=ext4 mode=many n=100000 create_ns_op=14972
+linkbench fs=ext4 mode=many n=100000 link_ns_op=10721 ok=100000 fail=0
+linkbench fs=ext4 mode=many n=100000 stat_ns_op=1070
+linkbench fs=ext4 mode=many n=100000 unlink_ns_op=4451
+linkbench fs=ext4 mode=same n=100000 link_ns_op=5034 ok=64999 fail=35001 first_errno=31
+linkbench fs=ext4 n=100000 total_ms=3822 rc=1
+linkbench fs=ext4 n=100000 rm_rf_ms=1109 rc=0
+linkbench fs=ext4 mode=many n=1000000 create_ns_op=27895
+linkbench fs=ext4 mode=many n=1000000 link_ns_op=16200 ok=1000000 fail=0
+linkbench fs=ext4 mode=many n=1000000 stat_ns_op=1110
+linkbench fs=ext4 mode=many n=1000000 unlink_ns_op=11060
+linkbench fs=ext4 mode=same n=1000000 link_ns_op=3441 ok=64999 fail=935001 first_errno=31
+linkbench fs=ext4 n=1000000 total_ms=60156 rc=1
+linkbench fs=ext4 n=1000000 rm_rf_ms=61271 rc=0
+pnpm fs=ext4 cfg=post-evict-r1 real=0.23 user=0.03 sys=0.08 rss_kb=100912
+pnpm fs=ext4 cfg=post-evict-r1 rc=0 files=1937 hardlinks=1910
+pnpm fs=ext4 cfg=post-evict-r2 real=0.05 user=0.02 sys=0.05 rss_kb=96936
+pnpm fs=ext4 cfg=post-evict-r2 rc=0 files=1937 hardlinks=1910
+linkbench fs=tmpfs mode=many n=1000 create_ns_op=5312
+linkbench fs=tmpfs mode=many n=1000 link_ns_op=2467 ok=1000 fail=0
+linkbench fs=tmpfs mode=many n=1000 stat_ns_op=955
+linkbench fs=tmpfs mode=many n=1000 unlink_ns_op=1655
+linkbench fs=tmpfs mode=same n=1000 link_ns_op=2066 ok=1000 fail=0 first_errno=0
+linkbench fs=tmpfs mode=same n=1000 unlink_ns_op=1474
+linkbench fs=tmpfs n=1000 total_ms=17 rc=0
+linkbench fs=tmpfs n=1000 rm_rf_ms=7 rc=0
+linkbench fs=tmpfs mode=many n=10000 create_ns_op=5121
+linkbench fs=tmpfs mode=many n=10000 link_ns_op=2495 ok=10000 fail=0
+linkbench fs=tmpfs mode=many n=10000 stat_ns_op=1074
+linkbench fs=tmpfs mode=many n=10000 unlink_ns_op=1871
+linkbench fs=tmpfs mode=same n=10000 link_ns_op=2020 ok=10000 fail=0 first_errno=0
+linkbench fs=tmpfs mode=same n=10000 unlink_ns_op=1588
+linkbench fs=tmpfs n=10000 total_ms=144 rc=0
+linkbench fs=tmpfs n=10000 rm_rf_ms=38 rc=0
+linkbench fs=tmpfs mode=many n=100000 create_ns_op=4930
+linkbench fs=tmpfs mode=many n=100000 link_ns_op=2491 ok=100000 fail=0
+linkbench fs=tmpfs mode=many n=100000 stat_ns_op=1055
+linkbench fs=tmpfs mode=many n=100000 unlink_ns_op=1948
+linkbench fs=tmpfs mode=same n=100000 link_ns_op=2009 ok=100000 fail=0 first_errno=0
+linkbench fs=tmpfs mode=same n=100000 unlink_ns_op=1699
+linkbench fs=tmpfs n=100000 total_ms=1416 rc=0
+linkbench fs=tmpfs n=100000 rm_rf_ms=351 rc=0
+linkbench fs=tmpfs mode=many n=1000000 create_ns_op=4752
+linkbench fs=tmpfs mode=many n=1000000 link_ns_op=2641 ok=1000000 fail=0
+linkbench fs=tmpfs mode=many n=1000000 stat_ns_op=1068
+linkbench fs=tmpfs mode=many n=1000000 unlink_ns_op=2041
+linkbench fs=tmpfs mode=same n=1000000 link_ns_op=2100 ok=1000000 fail=0 first_errno=0
+linkbench fs=tmpfs mode=same n=1000000 unlink_ns_op=1794
+linkbench fs=tmpfs n=1000000 total_ms=14402 rc=0
+linkbench fs=tmpfs n=1000000 rm_rf_ms=3305 rc=0
+pnpm fs=tmpfs cfg=post-evict-r1 real=0.21 user=0.04 sys=0.05 rss_kb=98772
+pnpm fs=tmpfs cfg=post-evict-r1 rc=0 files=1937 hardlinks=1910
+pnpm fs=tmpfs cfg=post-evict-r2 real=0.03 user=0.03 sys=0.03 rss_kb=94812
+pnpm fs=tmpfs cfg=post-evict-r2 rc=0 files=1937 hardlinks=1910
+linkbench fs=ext4_nojrnl mode=many n=1000 create_ns_op=14191
+linkbench fs=ext4_nojrnl mode=many n=1000 link_ns_op=8994 ok=1000 fail=0
+linkbench fs=ext4_nojrnl mode=many n=1000 stat_ns_op=1182
+linkbench fs=ext4_nojrnl mode=many n=1000 unlink_ns_op=2899
+linkbench fs=ext4_nojrnl mode=same n=1000 link_ns_op=6312 ok=1000 fail=0 first_errno=0
+linkbench fs=ext4_nojrnl mode=same n=1000 unlink_ns_op=2347
+linkbench fs=ext4_nojrnl n=1000 total_ms=39 rc=0
+linkbench fs=ext4_nojrnl n=1000 rm_rf_ms=13 rc=0
+linkbench fs=ext4_nojrnl mode=many n=10000 create_ns_op=13986
+linkbench fs=ext4_nojrnl mode=many n=10000 link_ns_op=9163 ok=10000 fail=0
+linkbench fs=ext4_nojrnl mode=many n=10000 stat_ns_op=1117
+linkbench fs=ext4_nojrnl mode=many n=10000 unlink_ns_op=3192
+linkbench fs=ext4_nojrnl mode=same n=10000 link_ns_op=5543 ok=10000 fail=0 first_errno=0
+linkbench fs=ext4_nojrnl mode=same n=10000 unlink_ns_op=2450
+linkbench fs=ext4_nojrnl n=10000 total_ms=357 rc=0
+linkbench fs=ext4_nojrnl n=10000 rm_rf_ms=87 rc=0
+linkbench fs=ext4_nojrnl mode=many n=100000 create_ns_op=14050
+linkbench fs=ext4_nojrnl mode=many n=100000 link_ns_op=9319 ok=100000 fail=0
+linkbench fs=ext4_nojrnl mode=many n=100000 stat_ns_op=1087
+linkbench fs=ext4_nojrnl mode=many n=100000 unlink_ns_op=3509
+linkbench fs=ext4_nojrnl mode=same n=100000 link_ns_op=4907 ok=64999 fail=35001 first_errno=31
+linkbench fs=ext4_nojrnl n=100000 total_ms=3473 rc=1
+linkbench fs=ext4_nojrnl n=100000 rm_rf_ms=867 rc=0
+linkbench fs=ext4_nojrnl n=1000000 total_ms=18869 rc=1
+linkbench fs=ext4_nojrnl n=1000000 rm_rf_ms=1151 rc=0
+pnpm fs=ext4_nojrnl cfg=post-evict-r1 real=0.31 user=0.03 sys=0.31 rss_kb=98844
+pnpm fs=ext4_nojrnl cfg=post-evict-r1 rc=0 files=1937 hardlinks=1910
+pnpm fs=ext4_nojrnl cfg=post-evict-r2 real=0.11 user=0.03 sys=0.29 rss_kb=99148
+pnpm fs=ext4_nojrnl cfg=post-evict-r2 rc=0 files=1937 hardlinks=1910
