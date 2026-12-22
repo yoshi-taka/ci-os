@@ -8,6 +8,9 @@ on:
       - ".github/workflows/audit-links.yml"
       - "experiments/bench/audit_links.sh"
       - "experiments/bench/link_bench.c"
+      - "experiments/rust-freestanding/vfs_probe/**"
+      - "experiments/rust-fs/crates/tmpdskfs-engine/**"
+      - "experiments/rust-fs/crates/tmpdskfs-engine-kernel/**"
 
 permissions:
   contents: read

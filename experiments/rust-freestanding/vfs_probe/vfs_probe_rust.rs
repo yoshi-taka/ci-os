@@ -694,19 +694,23 @@ fn clone_of(id: u32) -> bool {
 // single-digit nodes; large-scale namespace runs use the userspace harness.
 // Growing past this needs in-place construction, not bigger constants.
 const NS_INLINE: usize = 2;
-// Node slots are the largest need (one node per file); tables and names
-// need fewer chunks at 1M files. Kept small enough for the kernel stack.
+// Node slots are the largest need (one node per file).
 const NS_NODE_INDEX: usize = 48;
-const NS_INDEX: usize = 32;
+const NS_NAME_INDEX: usize = 32;
+// A 1M-entry directory reaches a 2^21-slot table and keeps the old 2^20-slot
+// table alive while rehashing. 32 index chunks cap the table arena at 2^22
+// slots, which the buddy's growth policy can overshoot; 64 leaves headroom
+// without reserving chunks until they are used.
+const NS_TABLE_INDEX: usize = 64;
 
 type Ns = namespace_kernel::KernelNamespace<
     KernelSource,
     NS_INLINE,
     NS_NODE_INDEX,
     NS_INLINE,
-    NS_INDEX,
+    NS_TABLE_INDEX,
     NS_INLINE,
-    NS_INDEX,
+    NS_NAME_INDEX,
 >;
 
 fn errno(e: Error) -> i64 {
