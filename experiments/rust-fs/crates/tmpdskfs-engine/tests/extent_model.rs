@@ -9,6 +9,7 @@ const MAX: usize = 512;
 #[derive(Clone, Debug)]
 enum Op {
     Insert { foff: u64, doff: u64, len: u64 },
+    Punch { start: u64, end: u64 },
     Truncate(u64),
 }
 
@@ -19,6 +20,7 @@ fn op_strategy() -> impl Strategy<Value = Op> {
             doff,
             len
         }),
+        (0..MAX as u64, 0..MAX as u64).prop_map(|(start, end)| Op::Punch { start, end }),
         (0..MAX as u64).prop_map(Op::Truncate),
     ]
 }
@@ -87,6 +89,13 @@ proptest! {
                 Op::Insert { foff, doff, len } => {
                     map.insert(foff, doff, len).unwrap();
                     model_insert(&mut model, foff, doff, len);
+                }
+                Op::Punch { start, end } => {
+                    map.punch(start, end).unwrap();
+                    let end = (end as usize).min(model.len());
+                    for slot in &mut model[(start as usize).min(end)..end] {
+                        *slot = None;
+                    }
                 }
                 Op::Truncate(size) => {
                     map.truncate(size);
