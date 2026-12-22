@@ -26,6 +26,7 @@
 #include <linux/namei.h>
 #include <linux/pagevec.h>
 #include <linux/pagemap.h>
+#include <linux/rwsem.h>
 #include <linux/sched.h>
 #include <linux/slab.h>
 #include <linux/math64.h>
@@ -123,6 +124,13 @@ struct tmpdskfs_mount {
 	u32 ctx;
 	bool clone;
 	struct tmpdskfs_backend *be;
+	/*
+	 * Each direct VMA holds this shared for its lifetime; punch takes it
+	 * exclusively. A backing folio mapped by such a VMA must never be
+	 * truncated: the VMA sits under the tmpdskfs inode, not the backing
+	 * inode's i_mmap, so the truncate path cannot unmap its PTE.
+	 */
+	struct rw_semaphore direct_lock;
 	struct list_head node;
 };
 
@@ -827,6 +835,11 @@ static void tmpdskfs_punch_ranges(struct tmpdskfs_mount *m, u32 ctx, u32 h)
 	 */
 	if (current->flags & PF_MEMALLOC)
 		return;
+	/* A backing folio may span adjacent files; if a direct mapping of any
+	 * of them exists, truncating it would hit a mapped folio. New direct
+	 * mappings wait for the punch instead. */
+	if (!down_write_trylock(&m->direct_lock))
+		return;
 	for (;;) {
 		u64 offs[32], lens[32];
 		u32 n = 0, i;
@@ -835,7 +848,7 @@ static void tmpdskfs_punch_ranges(struct tmpdskfs_mount *m, u32 ctx, u32 h)
 						  &n, &more);
 
 		if (r < 0)
-			return;
+			break;
 		for (i = 0; i < n; i++) {
 			bool priv = offs[i] >= TMPDSKFS_BASE_LIMIT;
 			u64 off = priv ? offs[i] - TMPDSKFS_BASE_LIMIT : offs[i];
@@ -859,6 +872,7 @@ static void tmpdskfs_punch_ranges(struct tmpdskfs_mount *m, u32 ctx, u32 h)
 			break;
 		skip += n;
 	}
+	up_write(&m->direct_lock);
 }
 
 /* i_private holds aux = handle + 1, so handle 0 is a valid file. */
@@ -1520,7 +1534,27 @@ static vm_fault_t tmpdskfs_direct_page_mkwrite(struct vm_fault *vmf)
 	return VM_FAULT_LOCKED;
 }
 
+/* One read reference per direct VMA: taken at mmap, copied on fork/split,
+ * dropped when the VMA goes away. */
+static void tmpdskfs_direct_open(struct vm_area_struct *vma)
+{
+	struct tmpdskfs_mount *m = file_inode(vma->vm_file)->i_sb->s_fs_info;
+
+	if (m)
+		down_read(&m->direct_lock);
+}
+
+static void tmpdskfs_direct_close(struct vm_area_struct *vma)
+{
+	struct tmpdskfs_mount *m = file_inode(vma->vm_file)->i_sb->s_fs_info;
+
+	if (m)
+		up_read(&m->direct_lock);
+}
+
 static const struct vm_operations_struct tmpdskfs_direct_vm_ops = {
+	.open = tmpdskfs_direct_open,
+	.close = tmpdskfs_direct_close,
 	.fault = tmpdskfs_direct_fault,
 	.page_mkwrite = tmpdskfs_direct_page_mkwrite,
 };
@@ -1533,10 +1567,14 @@ static int tmpdskfs_mmap(struct file *file, struct vm_area_struct *vma)
 	if (S_ISREG(inode->i_mode) && m && m->be &&
 	    tmpdskfs_has_handle(inode) &&
 	    !((vma->vm_flags & VM_SHARED) && (vma->vm_flags & VM_MAYWRITE))) {
-		file_accessed(file);
-		vm_flags_set(vma, VM_MIXEDMAP);
-		vma->vm_ops = &tmpdskfs_direct_vm_ops;
-		return 0;
+		/* Never block under mmap_lock: if a punch is running, this
+		 * VMA uses the folio path instead. */
+		if (down_read_trylock(&m->direct_lock)) {
+			file_accessed(file);
+			vm_flags_set(vma, VM_MIXEDMAP);
+			vma->vm_ops = &tmpdskfs_direct_vm_ops;
+			return 0;
+		}
 	}
 	return generic_file_mmap(file, vma);
 }
@@ -2830,6 +2868,7 @@ static int tmpdskfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	m = kzalloc(sizeof(*m), GFP_KERNEL);
 	if (!m)
 		return -ENOMEM;
+	init_rwsem(&m->direct_lock);
 	sb->s_fs_info = m;
 
 	err = tmpdskfs_attach_image(&clone);

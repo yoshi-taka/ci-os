@@ -380,6 +380,42 @@ run_mode() {
 	PY
 	echo 0 > "$PUNCH" || fail "$label punch param off"
 
+	# Adjacent files share backing folios under readahead. With half of them
+	# mmap'ed, deleting the other half must not truncate a mapped folio
+	# (mm/truncate.c WARNING/BUG).
+	stamp "== $label: punch vs mmap =="
+	echo 1 > "$PUNCH" || fail "$label punch mmap param"
+	python3 - "$MNT" <<-'PY' || fail "$label punch mmap"
+		import mmap, os, sys
+		root = sys.argv[1]
+		n, sz = 128, 16 * 1024
+		paths = []
+		for i in range(n):
+		    p = f"{root}/adj-{i:03d}"
+		    with open(p, "wb") as f:
+		        f.write(bytes([i & 255]) * sz)
+		    paths.append(p)
+		for p in paths:                     # populate page cache
+		    with open(p, "rb") as f:
+		        f.read()
+		maps = []
+		for i in range(0, n, 2):
+		    f = open(paths[i], "rb")
+		    maps.append((f, mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ), i))
+		for i in range(1, n, 2):             # delete neighbours
+		    os.unlink(paths[i])
+		for f, m, i in maps:
+		    assert bytes(m[:]) == bytes([i & 255]) * sz, i
+		    m.close()
+		    f.close()
+		for i in range(0, n, 2):
+		    os.unlink(paths[i])
+	PY
+	echo 0 > "$PUNCH" || fail "$label punch mmap param off"
+	if dmesg | grep -qE 'WARNING:|BUG:|Oops'; then
+		fail "$label punch mmap dmesg"
+	fi
+
 	# Pre-sized output: ftruncate before writes reserves a linear sparse
 	# mapping, preserving holes/zero fill, truncate-invalidate semantics and
 	# real backing disk sparsity (only written pages consume blocks).
