@@ -49,14 +49,21 @@ jobs:
             -e CI_OS_WORK=/work \
             -e IMMICH_REF=/immich-src \
             -e IMMICH_SHA="$IMMICH_SHA" \
+            --entrypoint bash \
             "$IMMICH_DEV_IMAGE" \
-            bash -euc '
-              command -v pnpm; pnpm --version
-              command -v node; node --version
-              command -v time || true
-              bash /repo/experiments/bench/immich_ci.sh /out
+            -uc '
+              echo "PATH=$PATH"
+              for c in mise pnpm node git time; do
+                printf "%s: " "$c"; command -v "$c" || echo missing
+              done
+              mise --version 2>/dev/null || true
+              if command -v pnpm > /dev/null; then
+                bash /repo/experiments/bench/immich_ci.sh /out
+              else
+                echo "pnpm missing, not running the CI"
+              fi
             '
-          cat immich-out/stages.csv
+          cat immich-out/stages.csv 2>/dev/null || true
 
       - name: upload
         if: always()
