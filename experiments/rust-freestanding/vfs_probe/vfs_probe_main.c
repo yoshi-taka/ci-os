@@ -1757,12 +1757,16 @@ static void tmpdskfs_apply_meta(struct inode *inode, u32 ctx, u64 ino)
 
 static void tmpdskfs_save_meta(struct inode *inode, u32 ctx)
 {
-	tmpdskfs_ns_meta_set(ctx, inode->i_ino,
-			     from_kuid(&init_user_ns, inode->i_uid),
-			     from_kgid(&init_user_ns, inode->i_gid),
-			     tmpdskfs_ts_pack(inode_get_atime(inode)),
-			     tmpdskfs_ts_pack(inode_get_mtime(inode)),
-			     tmpdskfs_ts_pack(inode_get_ctime(inode)));
+	s64 r = tmpdskfs_ns_meta_set(ctx, inode->i_ino,
+				    from_kuid(&init_user_ns, inode->i_uid),
+				    from_kgid(&init_user_ns, inode->i_gid),
+				    tmpdskfs_ts_pack(inode_get_atime(inode)),
+				    tmpdskfs_ts_pack(inode_get_mtime(inode)),
+				    tmpdskfs_ts_pack(inode_get_ctime(inode)));
+
+	/* Eviction cannot fail, but a lost record must not be silent. */
+	if (r)
+		pr_warn_ratelimited("tmpdskfs: metadata save failed: %lld\n", r);
 }
 
 static umode_t tmpdskfs_mode(u32 kind)
@@ -2915,6 +2919,8 @@ static int tmpdskfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	sb->s_blocksize = PAGE_SIZE;
 	sb->s_blocksize_bits = PAGE_SHIFT;
 	sb->s_magic = TMPDSKFS_MAGIC;
+	/* alloc_super defaults to 1 s; keep full nanosecond timestamps. */
+	sb->s_time_gran = 1;
 	/*
 	 * A nodev superblock otherwise gets noop_backing_dev_info, whose
 	 * capabilities lack BDI_CAP_WRITEBACK. mapping_can_writeback() would
