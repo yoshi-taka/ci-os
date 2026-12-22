@@ -761,6 +761,21 @@ done
 [ "$(cat "$LP/tmpdskfs_release_pending")" = 0 ] || fail "lifecycle backlog stuck"
 echo 0 > "$LP/tmpdskfs_defer_release"
 rmmod tmpdskfs || fail "checkpoint rmmod"
+
+# rmmod with a deferred release still queued must drain the retired list:
+# the worker exits on kthread_stop before it finishes the backlog.
+insmod "$HERE/tmpdskfs.ko" tmpdskfs_checkpoint="$CIMG" || fail "drain insmod"
+LP=/sys/module/tmpdskfs/parameters
+echo 1 > "$LP/tmpdskfs_defer_release" || fail "drain defer"
+echo 50 > "$LP/tmpdskfs_release_delay_ms" || fail "drain delay"
+mkdir -p "$CMNT/leak"
+mount -t tmpdskfs "$CKBACK" "$CMNT/leak" || fail "drain mount"
+umount "$CMNT/leak" || fail "drain clear"
+[ "$(cat "$LP/tmpdskfs_release_pending")" -ge 1 ] || fail "drain not pending"
+rmmod tmpdskfs || fail "drain rmmod"
+if compgen -G "$CKBACK.priv.*" > /dev/null; then
+	fail "drain left private backing"
+fi
 rm -f "$CIMG" "$CKBACK"
 
 stamp "== direct mmap (default): write/truncate/COW clone consistency =="
@@ -794,10 +809,10 @@ got = open(p, "rb").read()
 assert got[8192:8196] == b"ENGN"
 assert got[32768:] == b"\0" * (65536 - 32768)
 PY
-# A clean backing folio written only through a direct writable mapping, then
-# unmapped without msync: zap sees a dirty PTE and calls folio_mark_dirty on
-# the backing folio. page_mkwrite must have dirtied it under the folio lock,
-# otherwise ext4_dirty_folio WARNs (the dmesg check below catches that).
+# A writable shared mapping, written and then unmapped without msync. It must
+# use the tmpdskfs folio path (a backing folio mapped into a foreign inode's
+# VMA cannot be write-protected by the backing inode's writeback, and zap then
+# calls ext4_dirty_folio unlocked: the dmesg check below catches that WARN).
 python3 - "$MNT/dirty" <<'PY' || fail "direct dirty munmap"
 import mmap, os, sys
 p = sys.argv[1]
