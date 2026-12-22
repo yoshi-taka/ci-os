@@ -360,9 +360,14 @@ run_mode() {
 	[ "$(cat "$MNT/ovl/merged/base")" = lower ] || fail "$label ovl read lower"
 	printf 'upper\n' > "$MNT/ovl/merged/new" || fail "$label ovl write"
 	[ -f "$MNT/ovl/upper/new" ] || fail "$label ovl upper entry"
+	# Writing a lower file forces a copy-up into the upper layer.
+	printf 'more\n' >> "$MNT/ovl/merged/base" || fail "$label ovl copy-up"
+	[ "$(cat "$MNT/ovl/merged/base")" = "$(printf 'lower\nmore')" ] || \
+		fail "$label ovl copy-up read"
+	[ -f "$MNT/ovl/upper/base" ] || fail "$label ovl copy-up entry"
 	mkdir "$MNT/ovl/merged/dir" || fail "$label ovl mkdir"
-	mv "$MNT/ovl/merged/base" "$MNT/ovl/merged/moved" || fail "$label ovl rename"
-	[ "$(cat "$MNT/ovl/merged/moved")" = lower ] || fail "$label ovl moved read"
+	mv "$MNT/ovl/merged/new" "$MNT/ovl/merged/renamed" || fail "$label ovl rename"
+	[ -f "$MNT/ovl/upper/renamed" ] || fail "$label ovl rename entry"
 	umount "$MNT/ovl/merged" || fail "$label overlay umount"
 	# Symlinks: pnpm links node_modules entries to its virtual store.
 	stamp "== $label: symlink =="
