@@ -809,7 +809,7 @@ static inline bool tmpdskfs_has_handle(struct inode *inode)
  * only punch its private backing. Failures are best effort; unlink must
  * still succeed.
  */
-static unsigned int tmpdskfs_punch_hole = 1;
+static unsigned int tmpdskfs_punch_hole;
 module_param_named(tmpdskfs_punch_hole, tmpdskfs_punch_hole, uint, 0644);
 MODULE_PARM_DESC(tmpdskfs_punch_hole,
 		 "release backing blocks when the last link to a file is removed");
