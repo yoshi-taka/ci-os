@@ -72,7 +72,7 @@ Core mutex 分割は製品経路に含めていません。
 
 ## FS 本体性能（Action 導入なし・通常 mount）
 
-FS 本体の性能は、GitHub Action・checkpoint・clone を使わない通常の writer mount で、ext4 / tmpfs / tmpdskfs を同一 runner 内で乱順に 5 reps 比較した値です（`final-fs-eval` run `50902762560`、x86_64 / arm64）。全比較表と生データは **[results/final-eval/README.md](results/final-eval/README.md)** にあります。Action の導入時間・CI 全体の性能は次節で分離しています。
+FS 本体の性能は、GitHub Action・checkpoint・clone を使わない通常の writer mount で、ext4 / tmpfs / tmpdskfs を同一 runner 内で乱順に 5 reps 比較した値です（`final-fs-eval` run `50902762560`、x86_64 / arm64）。全比較表と生データは **[results/final-eval/README.md](results/final-eval/README.md)** にあります。Action の導入時間・CI 全体の性能は次節で分離しています。通常 ext4 / ext4_nojrnl / ext4_loop / tmpfs / tmpdskfs の 5 FS 比較（metadata、1k–1M、memory、disk）は **[results/investigation/2026-12-22-performance-investigation.md](results/investigation/2026-12-22-performance-investigation.md)**（run `50999509217`）を参照してください。
 
 ### 4 KiB / 10k files micro ops（median ns/op）
 
@@ -163,20 +163,21 @@ tmpdskfs は ext4 より create/rename/unlink/readdir/read/write が速く、tmp
   `.github/workflows/rust-engine.yml`、Linux kernel module の
   write/read/mmap/truncate/ENOSPC/COW/clone/並行性/sparse 回帰は
   `.github/workflows/vfs-probe.yml` で x86_64 / arm64 を検証します。
-  改名後の最終回帰（2026-12-22、rename commit `7a1f84d`）は `vfs-probe` run
-  `50926000484`（x86_64 / arm64 成功）、`rust-engine` run `50926005425`
-  （成功）、`tmpdskfs-action` run `50926010515`（10/10 成功）で確認済みです。
-  第三者リポジトリ `yoshi-taka/tmpdskfs-action-test` の `use.yml` run `50926015192`
-  （15/15 成功）でも、release host 遮断・rustc/headers なしで bundled module が動作し、
-  `findmnt` FSTYPE `tmpdskfs` を確認しました。
+  最終回帰（2026-12-22、fsync scope 修正 `6912195` / branch `d3f112b`）は `vfs-probe` run
+  `51001617112`（x86_64 / arm64 成功、fsync scope regression 含む）、`rust-engine` run
+  `50926005425`（成功、engine crate は不変）、`module-release` run `50999318399`
+  （3 kernel/arch の署名付き bundle を再生成）、`tmpdskfs-action` run `51001373241`
+  （10/10 成功）で確認済みです。第三者リポジトリ `yoshi-taka/tmpdskfs-action-test` の
+  `use.yml` run `51001377973`（15/15 成功）でも、release host 遮断・rustc/headers なしで
+  bundled module が動作し、`findmnt` FSTYPE `tmpdskfs` を確認しました。
   改名は識別子・パス・名前の変更で、FS 本体のアルゴリズム（product code `3383750`）は
-  変えていません。
+  変えておらず、調査で確認した fsync の対象 extent 外 flush 修正だけを追加しています。
   sparse 回帰には、zero hole、truncate 後の旧データ非復活、1 GiB offset、
   EFBIG/overflow 拒否、interleaved direct span の非重複、dirty mmap coherence
   を含みます。
 - kernel-matched prebuilt module は `.github/workflows/module-release.yml` が
   x86_64 / arm64 でビルドし、SHA-256 と Sigstore attestation を付けて
-  `modules` release に公開します。改名後は `module-release` run `50925424536`
+  `modules` release に公開します。最新は `module-release` run `50999318399`
   で署名付き module を再生成し、3 kernel/arch 分の `.bundle` をリポジトリ内の
   `.github/tmpdskfs-action/modules/` にも反映しています。workspace Action は
   attestation をオフライン検証してから、対応 kernel の bundled module を優先し、
@@ -207,6 +208,12 @@ tmpdskfs は ext4 より create/rename/unlink/readdir/read/write が速く、tmp
 - backing file 自体の disk 領域は host filesystem に残るため、不要になった backing / checkpoint は呼び出し側が削除する必要があります。Action の post は unmount と module unload だけを行い、backing と checkpoint を残します（GitHub-hosted runner では job 終了後に runner ごと破棄されます）。
 - 同一 mount を長時間使うと backing allocation が増え続けます。計測では 5,000 回の 4 KiB create/unlink で **+20.48 MB/cycle**、npm ci 反復で **+83.3 MB/cycle**（live workspace 77.36 MB 一定）でした。8 GiB backing では約 400 cycle（npm は約 96 cycle）で容量に達する目安です。
 - 長く生きる Agent workspace は、irreplaceable なデータを外部に保存し、source / lockfile / cache から再生成できる単位で **workspace を destroy/recreate（Clear）して一括回収**してください。GC、CAS、Lazy Restore、独自キャッシュは実装していません。
+
+### 報告・未対応機能
+
+- **`statfs` / `df` は未実装**: `simple_statfs` のため、`df` は size/used/avail を 0、`stat -f` は type UNKNOWN と表示します。これはデータ消失ではありません（write 後の readback と backing file の実 allocation は一致します）。また cache 中の inode は `i_blocks=0` を返すため `st_blocks`/`du` が reload まで 0 になります。計測では backing file の `stat`/`du` を正とし、README のディスク表も backing allocation で評価しています。既存 CI workload（npm/pnpm/cargo/git/Agent）は `df` に依存せず完走しており、汎用 FS 同等性のための statfs 会計は追加していません。
+- **未対応操作**: `O_DIRECT` read は EINVAL、user xattr は ENOTSUP、`fallocate` の punch hole は ENOTSUP、directory の `fsync` は EINVAL です（directory metadata は元々非永続）。これらはテスト済み CI workload に必要ないため、汎用 POSIX 互換のための追加はしません。
+- 性能差の調査・修正・5 FS（通常 ext4 / ext4_nojrnl / ext4_loop / tmpfs / tmpdskfs）の公式比較は **[results/investigation/2026-12-22-performance-investigation.md](results/investigation/2026-12-22-performance-investigation.md)** にあります（run `50999509217`、`51000629115`、`51001368745` ほか）。
 
 ### 性能上の制約
 

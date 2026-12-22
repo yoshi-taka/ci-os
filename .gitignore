@@ -8,6 +8,8 @@ results/*
 !results/hotpath/**
 !results/final-eval/
 !results/final-eval/**
+!results/investigation/
+!results/investigation/**
 .work/
 *.o
 rust_panic_stubs.c

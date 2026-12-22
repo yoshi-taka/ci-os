@@ -8,12 +8,16 @@
 mount type `tmpdskfs`、GitHub Action `tmpdskfs`、第三者テスト
 `yoshi-taka/tmpdskfs-action-test`。FS 本体のアルゴリズムは clean baseline `86a0bc8`
 + sparse linear direct mapping（product code `3383750`）から変えていない。
-改名後の product branch は `instant-clone-kernel`（rename commit `7a1f84d`）で、
-`vfs-probe` `50926000484`（x86_64/arm64）、`rust-engine` `50926005425`、
-`module-release` `50925424536`（署名付き prebuilt module 再生成）、
-`tmpdskfs-action` `50926010515`（10/10）、第三者 `tmpdskfs-action-test` `50926015192`
-（15/15）が成功。README.md は FS 本体性能と Action 導入性能を分離して掲載し、
-対応環境・耐久性・領域回収の制約を明記した。
+改名後の product branch は `instant-clone-kernel`（最新 `d3f112b`）。2026-12-22 の独立ベンチ調査で
+`4cb28eb` が旧 main snapshot であること、旧 LRU の fsync 非耐久性、最新 tmpdskfs の read/fsync 同等性、
+複数 extent 間の別ファイル dirty data を flush する range fsync バグを確認し、`6912195` で extent ごとの
+`vfs_fsync_range` に修正した。修正後の最終検証: `vfs-probe` `51001617112`（x86_64/arm64、fsync scope
+regression 含む）、`module-release` `50999318399`（新 bundle 3 種）、`tmpdskfs-action` `51001373241`
+（10/10）、第三者 `tmpdskfs-action-test` `51001377973`（15/15）。`rust-engine` `50926005425` は engine crate
+不変のまま成功。通常 ext4 / ext4_nojrnl / ext4_loop / tmpfs / tmpdskfs の 5 FS 公式比較は
+`50999509217`、read/fsync/feature 調査は `51000629115` / `50999711141`、詳細は
+`results/investigation/2026-12-22-performance-investigation.md`。README.md は FS 本体性能と Action 導入性能を
+分離し、対応環境・耐久性・領域回収・statfs/未対応機能の制約を明記した。
 歴史的 baseline は `v0.1.0-rc2`（製品コード `86a0bc8`）。次のセッションは `AGENTS.md`、`REQUIREMENTS.md` §11・§13
 （round 10–13.8）、`research/hotpaths.md`（Round 1–4）、
 `research/fs-body.md` §22、`results/hotpath/` から始める。
