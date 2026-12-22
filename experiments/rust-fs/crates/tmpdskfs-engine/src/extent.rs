@@ -278,11 +278,13 @@ impl<S: ExtentStore> ExtentMap<S> {
 
     /// Remove `[start, end)` from the map. Extents that straddle a boundary
     /// are split; data outside the range keeps its file and backing offsets.
-    /// Does not allocate beyond the split of one extent.
-    pub fn punch_ctx(&mut self, start: u64, end: u64, ctx: &S::Ctx) {
+    /// Reserves the one slot a split can need before mutating, so an
+    /// allocation failure leaves the map unchanged.
+    pub fn punch_ctx(&mut self, start: u64, end: u64, ctx: &S::Ctx) -> Result<(), Error> {
         if start >= end {
-            return;
+            return Ok(());
         }
+        self.extents.try_reserve(1, ctx)?;
         let mut i = self.upper_bound_ctx(|e| e.end() <= start, ctx);
         while i < self.extents.len() {
             let Some(e) = self.extents.get(i, ctx) else {
@@ -325,6 +327,7 @@ impl<S: ExtentStore> ExtentMap<S> {
             }
         }
         debug_assert!(self.invariants_hold_ctx(ctx));
+        Ok(())
     }
 
     /// First index where `pred` is false, assuming a monotone predicate.
@@ -443,7 +446,7 @@ impl<S: ExtentStore<Ctx = ()>> ExtentMap<S> {
         self.truncate_ctx(size, &())
     }
 
-    pub fn punch(&mut self, start: u64, end: u64) {
+    pub fn punch(&mut self, start: u64, end: u64) -> Result<(), Error> {
         self.punch_ctx(start, end, &())
     }
 }
@@ -604,14 +607,14 @@ mod tests {
         map.insert(16384, 9000, 16384).unwrap();
 
         // Split the first extent: head and tail keep their mapping.
-        map.punch(1024, 2048);
+        map.punch(1024, 2048).unwrap();
         assert_eq!(map.lookup(0), Some((1000, 1024)));
         assert_eq!(map.lookup(1024), None);
         assert_eq!(map.lookup(2048), Some((1000 + 2048, 4096 - 2048)));
         assert!(map.invariants_hold_ctx(&()));
 
         // Remove a whole extent plus the head of the next one.
-        map.punch(8192, 20000);
+        map.punch(8192, 20000).unwrap();
         assert_eq!(map.lookup(8192), None);
         assert_eq!(
             map.lookup(20000),
@@ -621,7 +624,7 @@ mod tests {
         assert!(map.invariants_hold_ctx(&()));
 
         // Punching past the end is a no-op.
-        map.punch(1 << 40, 1 << 41);
+        map.punch(1 << 40, 1 << 41).unwrap();
         assert_eq!(map.lookup(0), Some((1000, 1024)));
         assert!(map.invariants_hold_ctx(&()));
     }

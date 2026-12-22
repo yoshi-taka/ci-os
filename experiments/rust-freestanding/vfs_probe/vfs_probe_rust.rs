@@ -1786,7 +1786,8 @@ pub extern "C" fn tmpdskfs_punch_file(
         }
         cut = t;
     }
-    fd.map.punch_ctx(off, if more == 1 { cut } else { end }, &ctx);
+    fd.map.punch_ctx(off, if more == 1 { cut } else { end }, &ctx)
+        .map_err(errno)?;
     unsafe {
         *out_count = n;
         *out_more = more;
