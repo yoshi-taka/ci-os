@@ -1,0 +1,50 @@
+name: feature-probe
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    name: feature-probe-${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: x86_64, rust_target: x86_64-unknown-none }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rust_target: aarch64-unknown-none }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+      - name: build module
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential util-linux procps e2fsprogs
+          sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
+          make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
+      - name: run feature probe
+        id: run
+        continue-on-error: true
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" bash experiments/bench/feature_probe.sh "feature-probe-${{ matrix.arch }}"
+          sudo chown -R "$(id -u):$(id -g)" "feature-probe-${{ matrix.arch }}" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: feature-probe-${{ matrix.arch }}
+          path: feature-probe-${{ matrix.arch }}/
+          retention-days: 30
+          if-no-files-found: error
+      - name: validate
+        if: always()
+        run: |
+          set -euo pipefail
+          test "${{ steps.run.outcome }}" = success
+          OUT="feature-probe-${{ matrix.arch }}"
+          test -s "$OUT/features.csv"
+          grep -q '^complete=true' "$OUT/validation.txt"
+          ( cd "$OUT" && sha256sum -c manifest.sha256 >/dev/null )
