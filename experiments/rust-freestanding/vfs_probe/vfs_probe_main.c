@@ -1390,9 +1390,9 @@ static vm_fault_t tmpdskfs_direct_single(struct vm_fault *vmf)
 	page = tmpdskfs_direct_page(m, doff, true);
 	if (IS_ERR(page))
 		return PTR_ERR(page) == -ENOMEM ? VM_FAULT_OOM : VM_FAULT_SIGBUS;
-	/* The ->fault contract returns the page locked; the core unlocks it
-	 * (read fault) or unlocks and calls page_mkwrite (write fault). */
-	folio_lock(page_folio(page));
+	/* Return unlocked: __do_fault() locks the page when the handler does
+	 * not return VM_FAULT_LOCKED (and unlocks it again before
+	 * page_mkwrite on a write fault). */
 	vmf->page = page;
 	return 0;
 }
