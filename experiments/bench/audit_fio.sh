@@ -11,6 +11,16 @@ f=$dir/fio.bin
 
 dd if=/dev/zero of="$f" bs=1M count=512 status=none || exit 1
 cat "$f" > /dev/null || exit 1
+# Diagnostic: a warm sequential read must be memory speed. If it is disk
+# speed, the page cache did not retain the file and random-read numbers are
+# not comparable to a warm-cache filesystem.
+fio --name=warm --filename="$f" --size=512m --rw=read --bs=1m --numjobs=1 \
+	--ioengine=psync --output-format=json > /tmp/audit-fio.json 2>/dev/null &&
+python3 - "$label" <<'PY'
+import json, sys
+j = json.load(open("/tmp/audit-fio.json"))
+print(f"fio fs={sys.argv[1]} warm_seqread bw_mib={j['jobs'][0]['read']['bw'] / 1024:.1f}")
+PY
 
 for jobs in 1 4; do
 	size=$((512 / jobs))m
