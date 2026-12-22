@@ -460,6 +460,38 @@ impl FileData {
 type FileVec = chunked::ChunkedVec<KernelSource, FileData, FILES_INLINE, FILES_INDEX>;
 type FileFree = chunked::ChunkedVec<KernelSource, u32, 4, 8>;
 
+// ---------------- cold inode metadata ----------------
+//
+// uid/gid/atime/mtime/ctime are VFS inode attributes that the namespace Node
+// (40 B) does not carry. A record exists only while the inode is evicted, so
+// a mount that never evicts pays nothing; records are part of the checkpoint
+// so restore/clone keep them. Keyed by ino, which is stable while the node
+// exists; the entry is removed when the node is deleted.
+#[derive(Clone, Copy)]
+struct Meta {
+    ino: u32, // 0 = empty slot
+    uid: u32,
+    gid: u32,
+    _pad: u32,
+    atime: u64,
+    mtime: u64,
+    ctime: u64,
+}
+
+const _: () = assert!(core::mem::size_of::<Meta>() == 40);
+
+type MetaVec = chunked::ChunkedVec<KernelSource, Meta, 2, 32>;
+
+const META_EMPTY: Meta = Meta {
+    ino: 0,
+    uid: 0,
+    gid: 0,
+    _pad: 0,
+    atime: 0,
+    mtime: 0,
+    ctime: 0,
+};
+
 // ---------------- per-mount contexts ----------------
 
 /// One mount's engine state. The fields used to be module globals; they are
@@ -471,6 +503,8 @@ struct Ctx {
     files: FileVec,
     file_free: FileFree,
     arena: SharedExtents,
+    meta: MetaVec,
+    meta_live: u32,
     ns: Ns,
     data_next: u64,
     clone: bool,
@@ -535,6 +569,16 @@ fn file_free_of(id: u32) -> Option<&'static mut FileFree> {
 
 fn arena_of(id: u32) -> Option<&'static mut SharedExtents> {
     unsafe { ctx_field!(id, arena).map(|p| &mut *p) }
+}
+
+fn meta_of(id: u32) -> Option<&'static mut MetaVec> {
+    // Safety: callers hold the engine lock, so the field is uniquely borrowed.
+    unsafe { ctx_field!(id, meta).map(|p| &mut *p) }
+}
+
+fn meta_live_of(id: u32) -> Option<&'static mut u32> {
+    // Safety: see meta_of; a different field, so no aliasing with it.
+    unsafe { ctx_field!(id, meta_live).map(|p| &mut *p) }
 }
 
 fn arena_ref_of(id: u32) -> Option<&'static SharedExtents> {
@@ -1206,6 +1250,7 @@ pub extern "C" fn tmpdskfs_ctx_create(id: u32, clone: bool) -> bool {
     let files = FileVec::new(src);
     let file_free = FileFree::new(src);
     let arena = SharedExtents::new(src);
+    let meta = MetaVec::new(src);
     unsafe {
         let c = (core::ptr::addr_of_mut!(CTX) as *mut Ctx).add(id as usize);
         // Write fields in place: a full Ctx temporary would be a large
@@ -1213,6 +1258,8 @@ pub extern "C" fn tmpdskfs_ctx_create(id: u32, clone: bool) -> bool {
         core::ptr::addr_of_mut!((*c).files).write(files);
         core::ptr::addr_of_mut!((*c).file_free).write(file_free);
         core::ptr::addr_of_mut!((*c).arena).write(arena);
+        core::ptr::addr_of_mut!((*c).meta).write(meta);
+        core::ptr::addr_of_mut!((*c).meta_live).write(0);
         core::ptr::addr_of_mut!((*c).ns).write(ns);
         core::ptr::addr_of_mut!((*c).data_next).write(0);
         core::ptr::addr_of_mut!((*c).clone).write(clone);
@@ -1353,7 +1400,7 @@ pub extern "C" fn tmpdskfs_file_fsync_ranges(
 
 const CK_MAGIC: u64 = 0x3147_4d49_5346_5252; // "RRFSIMG1"
 const CK_VERSION: u64 = 1;
-const CK_NSEC: usize = 5;
+const CK_NSEC: usize = 6;
 const CK_HDR: usize = 32;
 const CK_SEC: usize = 24;
 const CK_PAYLOAD: usize = CK_HDR + CK_NSEC * CK_SEC;
@@ -1362,6 +1409,7 @@ const CK_FILES: u64 = 2;
 const CK_FILE_FREE: u64 = 3;
 const CK_ARENA: u64 = 4;
 const CK_NAMESPACE: u64 = 5;
+const CK_META: u64 = 6;
 
 fn put64(dst: &mut [u8], off: usize, v: u64) {
     debug_assert!(off + 8 <= dst.len());
@@ -1402,12 +1450,17 @@ pub extern "C" fn tmpdskfs_checkpoint(ctx: u32, dst: *mut u8, cap: usize) -> isi
     let Some(ff) = file_free_of(ctx) else { return -5 };
     let Some(a) = arena_of(ctx) else { return -5 };
     let Some(ns) = ns_of(ctx) else { return -5 };
+    let Some(meta) = meta_of(ctx) else { return -5 };
+    let Some(meta_live) = meta_live_of(ctx) else {
+        return -5;
+    };
 
     let flen = files.image_len();
     let qlen = ff.image_len();
     let alen = arena_image_len(a);
     let nlen = ns.image_len();
-    let need = CK_PAYLOAD + 16 + flen + qlen + alen + nlen;
+    let mlen = meta.image_len();
+    let need = CK_PAYLOAD + 16 + flen + qlen + alen + nlen + mlen;
 
     if dst.is_null() {
         return need as isize;
@@ -1424,7 +1477,7 @@ pub extern "C" fn tmpdskfs_checkpoint(ctx: u32, dst: *mut u8, cap: usize) -> isi
             None => return -5,
         }
     };
-    put64(out, off, 0);
+    put64(out, off, *meta_live as u64);
     put64(out, off + 8, data_next);
     let scalars = off;
     off += 16;
@@ -1460,6 +1513,12 @@ pub extern "C" fn tmpdskfs_checkpoint(ctx: u32, dst: *mut u8, cap: usize) -> isi
     let noff = off;
     off += nlen;
 
+    if meta.image_write(tail(out, off)) != mlen {
+        return -15;
+    }
+    let moff = off;
+    off += mlen;
+
     put64(out, 0, CK_MAGIC);
     put64(out, 8, CK_VERSION);
     put64(out, 16, off as u64);
@@ -1470,6 +1529,7 @@ pub extern "C" fn tmpdskfs_checkpoint(ctx: u32, dst: *mut u8, cap: usize) -> isi
         (CK_FILE_FREE, qoff, qlen),
         (CK_ARENA, aoff, alen),
         (CK_NAMESPACE, noff, nlen),
+        (CK_META, moff, mlen),
     ];
     for (i, (t, o, l)) in secs.iter().enumerate() {
         let b = CK_HDR + i * CK_SEC;
@@ -1504,7 +1564,14 @@ pub extern "C" fn tmpdskfs_restore(ctx: u32, src: *const u8, len: usize) -> u32 
     if get64(head, 24) as usize != CK_NSEC || total > len {
         return 3;
     }
-    let tags = [CK_SCALARS, CK_FILES, CK_FILE_FREE, CK_ARENA, CK_NAMESPACE];
+    let tags = [
+        CK_SCALARS,
+        CK_FILES,
+        CK_FILE_FREE,
+        CK_ARENA,
+        CK_NAMESPACE,
+        CK_META,
+    ];
     let mut sec = [(0usize, 0usize); CK_NSEC];
     let mut i = 0;
     while i < CK_NSEC {
@@ -1530,6 +1597,7 @@ pub extern "C" fn tmpdskfs_restore(ctx: u32, src: *const u8, len: usize) -> u32 
         return 5;
     }
     let scal = meta(so, 16);
+    let meta_live = get64(scal, 0) as u32;
     let data_next = get64(scal, 8);
 
     // Arena tail: the slot image span comes from its own metadata.
@@ -1556,6 +1624,9 @@ pub extern "C" fn tmpdskfs_restore(ctx: u32, src: *const u8, len: usize) -> u32 
     let Some(ff) = file_free_of(ctx) else { return 15 };
     let Some(a) = arena_of(ctx) else { return 15 };
     let Some(ns) = ns_of(ctx) else { return 15 };
+    let Some(meta_store) = meta_of(ctx) else {
+        return 15;
+    };
 
     if files.image_read(base, len, one(1).0).is_err() {
         return 9;
@@ -1565,6 +1636,9 @@ pub extern "C" fn tmpdskfs_restore(ctx: u32, src: *const u8, len: usize) -> u32 
     }
     if a.mem.image_read(base, len, ao).is_err() {
         return 11;
+    }
+    if meta_store.image_read(base, len, one(5).0).is_err() {
+        return 16;
     }
     // The namespace section is not at offset 0: shift the base to it.
     let (no, _nl) = one(4);
@@ -1582,6 +1656,10 @@ pub extern "C" fn tmpdskfs_restore(ctx: u32, src: *const u8, len: usize) -> u32 
         match ctx_field!(ctx, data_next) {
             // A clone's writes start at its own private offset.
             Some(p) => *p = if clone { 0 } else { data_next },
+            None => return 15,
+        }
+        match ctx_field!(ctx, meta_live) {
+            Some(p) => *p = meta_live,
             None => return 15,
         }
     }
@@ -1645,6 +1723,205 @@ pub extern "C" fn tmpdskfs_truncate_file(ctx: u32, h: u32, ino: u64, size: u64) 
     if let Some(ns) = ns_of(ctx) {
         let _ = ns.set_size(ino, size);
     }
+}
+
+// ---------------- cold metadata table ----------------
+
+fn meta_hash(ino: u32) -> usize {
+    ino.wrapping_mul(0x9E37_79B1) as usize
+}
+
+fn meta_find(t: &MetaVec, ino: u32) -> Option<usize> {
+    let n = t.len();
+    if n == 0 {
+        return None;
+    }
+    let mask = n - 1;
+    let mut i = meta_hash(ino) & mask;
+    for _ in 0..n {
+        let m = t.get(i)?;
+        if m.ino == ino {
+            return Some(i);
+        }
+        if m.ino == 0 {
+            return None;
+        }
+        i = (i + 1) & mask;
+    }
+    None
+}
+
+fn meta_grow(t: &mut MetaVec) -> Result<()> {
+    let old = t.len();
+    let new = old * 2;
+    for _ in old..new {
+        t.push(META_EMPTY)?;
+    }
+    let mask = new - 1;
+    for i in 0..old {
+        let m = match t.get(i) {
+            Some(m) if m.ino != 0 => *m,
+            _ => continue,
+        };
+        if let Some(s) = t.get_mut(i) {
+            *s = META_EMPTY;
+        }
+        let mut j = meta_hash(m.ino) & mask;
+        loop {
+            let cur = match t.get(j) {
+                Some(s) => *s,
+                None => return Err(Error::NoMem),
+            };
+            if cur.ino == 0 {
+                if let Some(s) = t.get_mut(j) {
+                    *s = m;
+                }
+                break;
+            }
+            j = (j + 1) & mask;
+        }
+    }
+    Ok(())
+}
+
+fn meta_insert(t: &mut MetaVec, live: &mut u32, m: Meta) -> Result<()> {
+    if let Some(i) = meta_find(t, m.ino) {
+        if let Some(s) = t.get_mut(i) {
+            *s = m;
+        }
+        return Ok(());
+    }
+    if t.len() == 0 {
+        for _ in 0..8 {
+            t.push(META_EMPTY)?;
+        }
+    } else if (*live as usize + 1) * 4 > t.len() * 3 {
+        meta_grow(t)?;
+    }
+    let n = t.len();
+    let mask = n - 1;
+    let mut i = meta_hash(m.ino) & mask;
+    for _ in 0..n {
+        let cur = match t.get(i) {
+            Some(s) => *s,
+            None => return Err(Error::NoMem),
+        };
+        if cur.ino == 0 {
+            if let Some(s) = t.get_mut(i) {
+                *s = m;
+            }
+            *live += 1;
+            return Ok(());
+        }
+        i = (i + 1) & mask;
+    }
+    Err(Error::NoMem)
+}
+
+fn meta_remove(t: &mut MetaVec, live: &mut u32, ino: u32) {
+    let Some(i) = meta_find(t, ino) else { return };
+    let mask = t.len() - 1;
+    let mut hole = i;
+    let mut j = i;
+    loop {
+        j = (j + 1) & mask;
+        let Some(m) = t.get(j).copied() else { break };
+        if m.ino == 0 {
+            break;
+        }
+        let home = meta_hash(m.ino) & mask;
+        // Moving m to `hole` must not break its probe chain.
+        let stays = if hole <= j {
+            hole < home && home <= j
+        } else {
+            hole < home || home <= j
+        };
+        if stays {
+            continue;
+        }
+        if let Some(s) = t.get_mut(hole) {
+            *s = m;
+        }
+        hole = j;
+    }
+    if let Some(s) = t.get_mut(hole) {
+        *s = META_EMPTY;
+    }
+    *live = live.saturating_sub(1);
+}
+
+/// Read the saved VFS attributes of `ino`. Returns -ENOENT when the inode has
+/// never been evicted (or its entry was dropped).
+#[no_mangle]
+pub extern "C" fn tmpdskfs_ns_meta_get(
+    ctx: u32,
+    ino: u64,
+    uid: *mut u32,
+    gid: *mut u32,
+    atime: *mut u64,
+    mtime: *mut u64,
+    ctime: *mut u64,
+) -> i64 {
+    let _g = Guard::new(ctx);
+    if uid.is_null() || gid.is_null() || atime.is_null() || mtime.is_null() || ctime.is_null() {
+        return -22;
+    }
+    let Ok(ino) = u32::try_from(ino) else { return -2 };
+    let Some(t) = meta_of(ctx) else { return -5 };
+    match meta_find(t, ino).and_then(|i| t.get(i)) {
+        Some(m) => {
+            unsafe {
+                *uid = m.uid;
+                *gid = m.gid;
+                *atime = m.atime;
+                *mtime = m.mtime;
+                *ctime = m.ctime;
+            }
+            0
+        }
+        None => -2,
+    }
+}
+
+/// Save the VFS attributes of `ino` before its inode is evicted.
+#[no_mangle]
+pub extern "C" fn tmpdskfs_ns_meta_set(
+    ctx: u32,
+    ino: u64,
+    uid: u32,
+    gid: u32,
+    atime: u64,
+    mtime: u64,
+    ctime: u64,
+) -> i64 {
+    let _g = Guard::new(ctx);
+    let Ok(ino) = u32::try_from(ino) else { return -75 };
+    let Some(t) = meta_of(ctx) else { return -5 };
+    let Some(live) = meta_live_of(ctx) else { return -5 };
+    let m = Meta {
+        ino,
+        uid,
+        gid,
+        _pad: 0,
+        atime,
+        mtime,
+        ctime,
+    };
+    match meta_insert(t, live, m) {
+        Ok(()) => 0,
+        Err(e) => errno(e),
+    }
+}
+
+/// Drop the saved attributes of a deleted inode so a reused ino starts fresh.
+#[no_mangle]
+pub extern "C" fn tmpdskfs_ns_meta_del(ctx: u32, ino: u64) -> i64 {
+    let _g = Guard::new(ctx);
+    let Ok(ino) = u32::try_from(ino) else { return 0 };
+    let Some(t) = meta_of(ctx) else { return -5 };
+    let Some(live) = meta_live_of(ctx) else { return -5 };
+    meta_remove(t, live, ino);
+    0
 }
 
 // ---------------- direct data-path range APIs ----------------

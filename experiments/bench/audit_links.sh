@@ -141,6 +141,12 @@ for method in auto hardlink copy; do
 	done
 done
 
+# Post-eviction install: drop every inode, then let pnpm reload the store.
+# Without preserved owner/timestamps pnpm re-verifies every package file.
+echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true
+run_pnpm "post-evict-r1" "$ws" "$store"
+run_pnpm "post-evict-r2" "$ws" "$store"
+
 # syscall attribution of the default import method
 rm -rf "$ws/node_modules"
 ( cd "$ws" && strace -f -c -o "$dir/strace-pnpm.txt" pnpm install --offline \
