@@ -61,26 +61,25 @@ jobs:
           cat > /tmp/uml-init.sh <<'EOF'
           #!/bin/bash
           set -u
+          p() { echo "$*" >> /tmp/uml-progress; }
+          p "start"
+          exec 2>&1
           export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-          mount -t proc proc /proc || exit 1
-          mount -t sysfs sys /sys || true
-          mount -t devtmpfs dev /dev || true
-          echo 8 > /proc/sys/kernel/printk || true
-          cd __REPO__ || exit 1
+          mount -t proc proc /proc; p "proc rc=$?"
+          mount -t sysfs sys /sys; p "sys rc=$?"
+          mount -t devtmpfs dev /dev; p "dev rc=$?"
+          echo 8 > /proc/sys/kernel/printk; p "printk rc=$?"
+          cd __REPO__; p "cd rc=$?"
           export ARCH=um KDIR=/tmp/linux
           echo "== UML KASAN smoke =="
-          if ! insmod experiments/rust-freestanding/vfs_probe/tmpdskfs.ko; then
-            echo 1 > /tmp/uml-status; poweroff -f; exit 1
-          fi
+          insmod experiments/rust-freestanding/vfs_probe/tmpdskfs.ko; p "insmod rc=$?"
           rm -rf /tmp/kasan-mnt /tmp/kasan-backing.img
           mkdir -p /tmp/kasan-mnt
           truncate -s 256M /tmp/kasan-backing.img
-          if ! mount -t tmpdskfs /tmp/kasan-backing.img /tmp/kasan-mnt; then
-            echo 1 > /tmp/uml-status; poweroff -f; exit 1
-          fi
-          echo hello > /tmp/kasan-mnt/a
-          grep -q hello /tmp/kasan-mnt/a
-          dd if=/dev/zero of=/tmp/kasan-mnt/b bs=1M count=16 status=none
+          mount -t tmpdskfs /tmp/kasan-backing.img /tmp/kasan-mnt; p "mount rc=$?"
+          echo hello > /tmp/kasan-mnt/a; p "write rc=$?"
+          grep -q hello /tmp/kasan-mnt/a; p "read rc=$?"
+          dd if=/dev/zero of=/tmp/kasan-mnt/b bs=1M count=16 status=none; p "dd rc=$?"
           python3 - <<'PY'
           import mmap, os
           fd = os.open("/tmp/kasan-mnt/b", os.O_RDWR)
@@ -90,24 +89,28 @@ jobs:
           assert m[0:4] == b"KASM"
           m.close(); os.close(fd)
           PY
+          p "mmap rc=$?"
           sync
-          umount /tmp/kasan-mnt || true
-          rmmod tmpdskfs || true
+          umount /tmp/kasan-mnt; p "umount rc=$?"
+          rmmod tmpdskfs; p "rmmod rc=$?"
           echo "== UML KASAN run.sh =="
           rm -rf /tmp/vfs-kasan-out
           timeout -k 30 5400 bash experiments/rust-freestanding/vfs_probe/run.sh \
             /tmp/vfs-kasan-out
           rc=$?
-          echo "run.sh rc=$rc"
+          p "run.sh rc=$rc"
           echo "$rc" > /tmp/uml-status
           poweroff -f
           EOF
           sed -i "s|__REPO__|$GITHUB_WORKSPACE|" /tmp/uml-init.sh
           chmod +x /tmp/uml-init.sh
-          rm -f /tmp/uml-status
+          rm -f /tmp/uml-status /tmp/uml-progress /tmp/uml-console.txt
           timeout -k 30 6000 /tmp/linux/linux \
             mem=4G rootfstype=hostfs rootflags=/ rw \
-            init=/tmp/uml-init.sh con0=fd:0,fd:1 kasan_multi_shot || true
+            init=/tmp/uml-init.sh con0=fd:0,fd:1 kasan_multi_shot \
+            2>&1 | tee /tmp/uml-console.txt || true
+          echo "--- init progress ---"
+          cat /tmp/uml-progress 2>/dev/null || echo missing
           echo "uml status: $(cat /tmp/uml-status 2>/dev/null || echo missing)"
           test "$(cat /tmp/uml-status 2>/dev/null)" = 0
 
@@ -116,6 +119,7 @@ jobs:
         run: |
           mkdir -p vfs-kasan-out
           cp -a /tmp/vfs-kasan-out/. vfs-kasan-out/ 2>/dev/null || true
+          cp /tmp/uml-progress /tmp/uml-console.txt vfs-kasan-out/ 2>/dev/null || true
           dmesg > vfs-kasan-out/dmesg-host.txt || true
 
       - name: upload
