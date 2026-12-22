@@ -69,7 +69,7 @@ jobs:
       - name: install tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq build-essential time util-linux python3
+          sudo apt-get install -y -qq build-essential time util-linux python3 gdb
 
       - name: restore UML kernel
         uses: actions/cache@v4
@@ -110,6 +110,7 @@ jobs:
           # tmpdskfs mount bug from a hostfs interaction.
           mount -t tmpfs tmpfs /run; p "tmpfs rc=$?"
           truncate -s 256M /run/backing-tmpfs.img; p "tmpfs-truncate rc=$?"
+          dmesg > /tmp/uml-dmesg-before-mount.txt
           mount -t tmpdskfs /run/backing-tmpfs.img /tmp/kasan-mnt; p "mount-tmpfs-backed rc=$?"
           dmesg > /tmp/uml-dmesg-mount1.txt
           umount /tmp/kasan-mnt; p "umount-tmpfs-backed rc=$?"
@@ -144,7 +145,20 @@ jobs:
           sed -i "s|__REPO__|$GITHUB_WORKSPACE|" /tmp/uml-init.sh
           chmod +x /tmp/uml-init.sh
           rm -f /tmp/uml-status /tmp/uml-progress /tmp/uml-console.txt
-          timeout -k 30 6000 /tmp/linux/linux \
+          # Stop only on the abort: UML uses the other signals for normal
+          # fault handling, so pass them to the inferior.
+          timeout -k 30 6000 gdb -batch \
+            -ex 'set pagination off' \
+            -ex 'handle SIGSEGV nostop noprint pass' \
+            -ex 'handle SIGUSR1 nostop noprint pass' \
+            -ex 'handle SIGUSR2 nostop noprint pass' \
+            -ex 'handle SIGIO nostop noprint pass' \
+            -ex 'handle SIGVTALRM nostop noprint pass' \
+            -ex 'handle SIGALRM nostop noprint pass' \
+            -ex 'handle SIGPIPE nostop noprint pass' \
+            -ex 'handle SIGCHLD nostop noprint pass' \
+            -ex run -ex 'bt 30' \
+            --args /tmp/linux/linux \
             mem=4G rootfstype=hostfs rootflags=/ rw \
             init=/tmp/uml-init.sh con0=fd:0,fd:1 kasan_multi_shot panic=60 \
             2>&1 | tee /tmp/uml-console.txt || true
@@ -159,7 +173,8 @@ jobs:
           mkdir -p vfs-kasan-out
           cp -a /tmp/vfs-kasan-out/. vfs-kasan-out/ 2>/dev/null || true
           cp /tmp/uml-progress /tmp/uml-console.txt vfs-kasan-out/ 2>/dev/null || true
-          cp /tmp/uml-dmesg-after-insmod.txt /tmp/uml-dmesg-mount1.txt \
+          cp /tmp/uml-dmesg-after-insmod.txt /tmp/uml-dmesg-before-mount.txt \
+            /tmp/uml-dmesg-mount1.txt \
             /tmp/uml-dmesg-after-mount.txt vfs-kasan-out/ 2>/dev/null || true
           dmesg > vfs-kasan-out/dmesg-host.txt || true
 
