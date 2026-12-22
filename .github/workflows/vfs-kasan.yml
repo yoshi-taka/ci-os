@@ -84,6 +84,8 @@ jobs:
           make -C experiments/rust-freestanding/vfs_probe \
             KDIR=/tmp/linux ARCH=um -j"$(nproc)"
           modinfo experiments/rust-freestanding/vfs_probe/tmpdskfs.ko
+          nm -n experiments/rust-freestanding/vfs_probe/tmpdskfs.ko \
+            > /tmp/uml-module-symbols.txt
 
       - name: run vfs probe under UML KASAN
         run: |
@@ -102,6 +104,8 @@ jobs:
           export ARCH=um KDIR=/tmp/linux
           echo "== UML KASAN smoke =="
           insmod experiments/rust-freestanding/vfs_probe/tmpdskfs.ko; p "insmod rc=$?"
+          { cat /sys/module/tmpdskfs/sections/.text 2>/dev/null; \
+            cat /proc/modules; } > /tmp/uml-modules.txt
           dmesg > /tmp/uml-dmesg-after-insmod.txt
           p "panic_on_oops=$(cat /proc/sys/kernel/panic_on_oops 2>/dev/null) panic_on_warn=$(cat /proc/sys/kernel/panic_on_warn 2>/dev/null)"
           rm -rf /tmp/kasan-mnt /tmp/kasan-backing.img; p "rm rc=$?"
@@ -176,6 +180,8 @@ jobs:
           cp /tmp/uml-dmesg-after-insmod.txt /tmp/uml-dmesg-before-mount.txt \
             /tmp/uml-dmesg-mount1.txt \
             /tmp/uml-dmesg-after-mount.txt vfs-kasan-out/ 2>/dev/null || true
+          cp /tmp/uml-modules.txt /tmp/uml-module-symbols.txt \
+            vfs-kasan-out/ 2>/dev/null || true
           dmesg > vfs-kasan-out/dmesg-host.txt || true
 
       - name: upload
