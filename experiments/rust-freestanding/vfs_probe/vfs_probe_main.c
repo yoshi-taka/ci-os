@@ -1965,6 +1965,16 @@ static struct dentry *tmpdskfs_instantiate(struct dentry *dentry,
 }
 
 /*
+ * POSIX: adding or removing a directory entry marks the parent directory's
+ * mtime and ctime for update. The removal helpers do this themselves;
+ * creation paths must do it explicitly.
+ */
+static void tmpdskfs_touch_dir(struct inode *dir)
+{
+	inode_set_mtime_to_ts(dir, inode_set_ctime_current(dir));
+}
+
+/*
  * Atomic open fuses VFS lookup and create for a negative dentry: one Core
  * lock covers lookup, stat/aux/open (or create + handle allocation + meta).
  * Existing names return to the normal VFS open path via finish_no_open so
@@ -2021,6 +2031,7 @@ static int tmpdskfs_atomic_open(struct inode *dir, struct dentry *dentry,
 		res = tmpdskfs_instantiate(dentry, inode);
 		if (IS_ERR(res))
 			return PTR_ERR(res);
+		tmpdskfs_touch_dir(dir);
 		return finish_no_open(file, res);
 	}
 	/* Existing name: enforce O_EXCL in the adapter, not Core. */
@@ -2100,6 +2111,7 @@ static int tmpdskfs_create(struct mnt_idmap *idmap, struct inode *dir,
 		return (int)err;
 	}
 	d_instantiate(dentry, inode);
+	tmpdskfs_touch_dir(dir);
 	return 0;
 }
 
@@ -2123,6 +2135,7 @@ static struct dentry *tmpdskfs_mkdir(struct mnt_idmap *idmap, struct inode *dir,
 	}
 	inc_nlink(dir);
 	d_instantiate(dentry, inode);
+	tmpdskfs_touch_dir(dir);
 	return NULL;
 }
 
@@ -2151,6 +2164,9 @@ static int tmpdskfs_link(struct dentry *old_dentry, struct inode *dir,
 			     dentry->d_name.len, inode->i_ino);
 	if (err)
 		return (int)err;
+	inode_set_mtime_to_ts(dir,
+			      inode_set_ctime_to_ts(dir,
+						    inode_set_ctime_current(inode)));
 	inc_nlink(inode);
 	ihold(inode);
 	d_instantiate(dentry, inode);
@@ -2230,6 +2246,7 @@ static int tmpdskfs_symlink(struct mnt_idmap *idmap, struct inode *dir,
 		goto fail;
 	}
 	d_instantiate(dentry, inode);
+	tmpdskfs_touch_dir(dir);
 	return 0;
 fail:
 	tmpdskfs_drop_file(ctx, fh, 0);
@@ -2373,6 +2390,7 @@ static int tmpdskfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
 		loff_t old_size = i_size_read(inode);
 
 		truncate_setsize(inode, size);
+		inode_set_mtime_to_ts(inode, inode_set_ctime_current(inode));
 		if (S_ISREG(inode->i_mode)) {
 			if (tmpdskfs_has_handle(inode))
 				tmpdskfs_truncate_file(ctx,
