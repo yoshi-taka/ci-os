@@ -53,15 +53,13 @@ jobs:
             "$IMMICH_DEV_IMAGE" \
             -uc '
               echo "PATH=$PATH"
-              for c in mise pnpm node git time; do
+              for c in pnpm node npm git time cargo rustc; do
                 printf "%s: " "$c"; command -v "$c" || echo missing
               done
-              mise --version 2>/dev/null || true
-              if command -v pnpm > /dev/null; then
-                bash /repo/experiments/bench/immich_ci.sh /out
-              else
-                echo "pnpm missing, not running the CI"
+              if ! command -v pnpm > /dev/null; then
+                npm install -g pnpm@12.29.0
               fi
+              bash /repo/experiments/bench/immich_ci.sh /out
             '
           cat immich-out/stages.csv 2>/dev/null || true
 
