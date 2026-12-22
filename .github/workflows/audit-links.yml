@@ -1,0 +1,74 @@
+name: audit-links
+
+# Audit-only hardlink and npm/pnpm attribution. Runs on the audit branch.
+on:
+  push:
+    branches: ["audit/release-final"]
+    paths:
+      - ".github/workflows/audit-links.yml"
+      - "experiments/bench/audit_links.sh"
+      - "experiments/bench/link_bench.c"
+
+permissions:
+  contents: read
+
+jobs:
+  links:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+            rust_target: x86_64-unknown-none
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            rust_target: aarch64-unknown-none
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: install tools and headers
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential time strace util-linux "linux-headers-$(uname -r)"
+          sudo env "PATH=$PATH" npm install -g pnpm
+
+      - name: build module and probes
+        run: |
+          make -C experiments/rust-freestanding/vfs_probe
+          cc -O2 -Wall -Wextra -o experiments/bench/link_bench experiments/bench/link_bench.c
+
+      - name: measure
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" bash -euxo pipefail <<'EOF'
+          WORK=/var/tmp/audit-links
+          rm -rf "$WORK"
+          mkdir -p "$WORK/mnt" "$WORK/ext4" "$WORK/tmpfs" "$WORK/nj-mnt"
+          echo "host_fs $(stat -f -c %T "$WORK")"
+          truncate -s 2G "$WORK/backing.img"
+          insmod experiments/rust-freestanding/vfs_probe/tmpdskfs.ko
+          mount -t tmpdskfs "$WORK/backing.img" "$WORK/mnt"
+          bash experiments/bench/audit_links.sh "$WORK/mnt" tmpdskfs \
+            /sys/module/tmpdskfs/parameters "$WORK/backing.img"
+          umount "$WORK/mnt"
+          rmmod tmpdskfs
+          bash experiments/bench/audit_links.sh "$WORK/ext4" ext4
+          mount -t tmpfs -o size=4g tmpfs "$WORK/tmpfs"
+          bash experiments/bench/audit_links.sh "$WORK/tmpfs" tmpfs
+          umount "$WORK/tmpfs"
+          truncate -s 2G "$WORK/nj.img"
+          mkfs.ext4 -F -q -O ^has_journal "$WORK/nj.img"
+          mount -o loop "$WORK/nj.img" "$WORK/nj-mnt"
+          bash experiments/bench/audit_links.sh "$WORK/nj-mnt" ext4_nojrnl
+          umount "$WORK/nj-mnt"
+          EOF
