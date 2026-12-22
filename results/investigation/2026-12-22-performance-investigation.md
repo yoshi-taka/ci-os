@@ -4,6 +4,12 @@
 FS の設計目標・最小構成は変更せず、新機構・新キャッシュ・世代管理・statfs 会計は追加していません。
 調査用ハーネスと、確認された fsync の対象外 flush バグの最小修正のみ行いました。
 
+## -1. 既定ブランチの取り違え（重要な付随原因）
+
+`main` は長らく workflow ファイルだけを同期した別系統で、product のソース・README・`action.yml`・`tmpdskfs` rename が入っていませんでした（`main` と `instant-clone-kernel` は `c9700a9` で分岐し、`main` の最新 product code は旧 `4cb28eb` 相当）。既定ブランチ `main` を参照する独立ベンチマークは、最新 tmpdskfs ではなく旧実装（4 KiB bounce / LRU 経路）をビルド・ロードしていた可能性が高く、read 3.6 GB/s・fsync 260 IOPS の説明と整合します。
+
+2026-12-22 に `instant-clone-kernel`（`a36ed2f`、fsync 修正・新 module bundle・調査レポート含む）を `main` に merge しました（merge commit `4c2c94b`、既定ブランチ `main`）。衝突は `extent-eval.yml` / `hotpath-eval.yml` / `rust-engine.yml` / `ws-eval.yml` の rename 修正 4 件だけで、product 側を採用しました。`main` にのみあった `direct-final-eval.yml` / `namespace-fingerprint-eval.yml` は維持しています。merge 後の `main` で `tmpdskfs-action.yml` run `51002239632` が 10/10 成功しました。
+
 ## 0. 先に結論
 
 1. **`4cb28eb` は最新版ではありません。** `4cb28eb` は main ブランチの古い snapshot（merge-base `c9700a9`、2026-12-19）で、最新 product branch の祖先ではありません。旧 module は `rustfs_probe` / mount type `rustfs` / `rustfs_fs_rev` なしで、今回確認した 7 実装（LRU 削除、range I/O、bounce buffer 削除、range fsync、direct mmap、sparse backing span、最終 extent 簡素化）がいずれも入っていません。
