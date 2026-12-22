@@ -1,0 +1,128 @@
+name: vfs-kasan
+
+# Boot a KASAN + lockdep Linux kernel (UML on x86_64) and run the VFS probe
+# inside it. UML is a real Linux kernel running as a userspace process, so it
+# avoids nested KVM and a cloud image while still exercising kernel memory
+# checking and lockdep. Audit-only; not part of the release-candidate path.
+on:
+  push:
+    branches: ["kasan/**"]
+    paths:
+      - ".github/workflows/vfs-kasan.yml"
+      - "experiments/rust-freestanding/vfs_probe/**"
+      - "experiments/rust-fs/crates/tmpdskfs-engine/**"
+      - "experiments/rust-fs/crates/tmpdskfs-engine-kernel/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  uml-kasan:
+    name: uml-kasan-x86_64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+
+      - name: install tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential bc flex bison \
+            libelf-dev libssl-dev time util-linux python3
+
+      - name: build UML kernel with KASAN and lockdep
+        run: |
+          git clone -q --depth 1 --branch v7.0 \
+            https://github.com/torvalds/linux.git /tmp/linux
+          make -C /tmp/linux ARCH=um defconfig
+          /tmp/linux/scripts/config --file /tmp/linux/.config \
+            -e MODULES -e MODULE_UNLOAD -e HOSTFS -e KASAN -e KASAN_INLINE \
+            -e KASAN_VMALLOC -e PROVE_LOCKING -e DEBUG_ATOMIC_SLEEP \
+            -e DEBUG_SPINLOCK -e DEBUG_MUTEXES -e DEBUG_LIST \
+            -e DEBUG_KERNEL -e BINFMT_SCRIPT -e DEVTMPFS
+          make -C /tmp/linux ARCH=um olddefconfig
+          grep -E 'CONFIG_(KASAN|PROVE_LOCKING|LOCKDEP|MODULES|HOSTFS)=' \
+            /tmp/linux/.config
+          make -C /tmp/linux ARCH=um -j"$(nproc)"
+
+      - name: build tmpdskfs module for UML
+        run: |
+          make -C experiments/rust-freestanding/vfs_probe \
+            KDIR=/tmp/linux ARCH=um -j"$(nproc)"
+          modinfo experiments/rust-freestanding/vfs_probe/tmpdskfs.ko
+
+      - name: run vfs probe under UML KASAN
+        run: |
+          cat > /tmp/uml-init.sh <<'EOF'
+          #!/bin/bash
+          set -u
+          export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+          mount -t proc proc /proc || exit 1
+          mount -t sysfs sys /sys || true
+          mount -t devtmpfs dev /dev || true
+          echo 8 > /proc/sys/kernel/printk || true
+          cd __REPO__ || exit 1
+          export ARCH=um KDIR=/tmp/linux
+          echo "== UML KASAN smoke =="
+          if ! insmod experiments/rust-freestanding/vfs_probe/tmpdskfs.ko; then
+            echo 1 > /tmp/uml-status; poweroff -f; exit 1
+          fi
+          rm -rf /tmp/kasan-mnt /tmp/kasan-backing.img
+          mkdir -p /tmp/kasan-mnt
+          truncate -s 256M /tmp/kasan-backing.img
+          if ! mount -t tmpdskfs /tmp/kasan-backing.img /tmp/kasan-mnt; then
+            echo 1 > /tmp/uml-status; poweroff -f; exit 1
+          fi
+          echo hello > /tmp/kasan-mnt/a
+          grep -q hello /tmp/kasan-mnt/a
+          dd if=/dev/zero of=/tmp/kasan-mnt/b bs=1M count=16 status=none
+          python3 - <<'PY'
+          import mmap, os
+          fd = os.open("/tmp/kasan-mnt/b", os.O_RDWR)
+          m = mmap.mmap(fd, 0)
+          m[0:4] = b"KASM"
+          m.flush()
+          assert m[0:4] == b"KASM"
+          m.close(); os.close(fd)
+          PY
+          sync
+          umount /tmp/kasan-mnt || true
+          rmmod tmpdskfs || true
+          echo "== UML KASAN run.sh =="
+          rm -rf /tmp/vfs-kasan-out
+          timeout -k 30 5400 bash experiments/rust-freestanding/vfs_probe/run.sh \
+            /tmp/vfs-kasan-out
+          rc=$?
+          echo "run.sh rc=$rc"
+          echo "$rc" > /tmp/uml-status
+          poweroff -f
+          EOF
+          sed -i "s|__REPO__|$GITHUB_WORKSPACE|" /tmp/uml-init.sh
+          chmod +x /tmp/uml-init.sh
+          rm -f /tmp/uml-status
+          timeout -k 30 6000 /tmp/linux/linux \
+            mem=4G rootfstype=hostfs rootflags=/ rw \
+            init=/tmp/uml-init.sh con0=fd:0,fd:1 kasan_multi_shot || true
+          echo "uml status: $(cat /tmp/uml-status 2>/dev/null || echo missing)"
+          test "$(cat /tmp/uml-status 2>/dev/null)" = 0
+
+      - name: kernel log
+        if: always()
+        run: |
+          mkdir -p vfs-kasan-out
+          cp -a /tmp/vfs-kasan-out/. vfs-kasan-out/ 2>/dev/null || true
+          dmesg > vfs-kasan-out/dmesg-host.txt || true
+
+      - name: upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vfs-kasan-x86_64
+          path: vfs-kasan-out/
+          retention-days: 30
+          if-no-files-found: warn
