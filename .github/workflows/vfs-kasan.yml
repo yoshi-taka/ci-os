@@ -146,7 +146,7 @@ jobs:
           rm -f /tmp/uml-status /tmp/uml-progress /tmp/uml-console.txt
           timeout -k 30 6000 /tmp/linux/linux \
             mem=4G rootfstype=hostfs rootflags=/ rw \
-            init=/tmp/uml-init.sh con0=fd:0,fd:1 kasan_multi_shot \
+            init=/tmp/uml-init.sh con0=fd:0,fd:1 kasan_multi_shot panic=60 \
             2>&1 | tee /tmp/uml-console.txt || true
           echo "--- init progress ---"
           cat /tmp/uml-progress 2>/dev/null || echo missing
