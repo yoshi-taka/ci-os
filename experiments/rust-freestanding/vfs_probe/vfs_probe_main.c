@@ -1,6 +1,4 @@
-
-	pr_info("tmpdskfs: xattr load ino=%lu h1=%u total=%u\n",
-		inode->i_ino, h1, total);// SPDX-License-Identifier: GPL-2.0
+// SPDX-License-Identifier: GPL-2.0
 // Minimal VFS shim for the freestanding Rust data path.
 //
 // C owns the VFS objects (superblock, inode, dentry, file operations) and the
