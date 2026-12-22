@@ -416,6 +416,37 @@ run_mode() {
 		fail "$label punch mmap dmesg"
 	fi
 
+	# Owner and timestamps survive inode eviction/reload, including through
+	# a hardlink. They come from the cold side table, never from "now" or
+	# the accessing process.
+	stamp "== $label: metadata across eviction =="
+	python3 - "$MNT" <<-'PY' || fail "$label metadata eviction"
+		import os, sys
+		root = sys.argv[1]
+		p, q = f"{root}/meta-keep", f"{root}/meta-hard"
+		with open(p, "wb") as f:
+		    f.write(b"meta\n")
+		os.chown(p, 1234, 5678)
+		os.chmod(p, 0o640)
+		os.utime(p, ns=(946684800123456789, 946684800987654321))
+		os.link(p, q)
+		want = os.stat(p)
+		with open("/proc/sys/vm/drop_caches", "w") as f:
+		    f.write("3\n")
+		for path in (p, q):
+		    got = os.stat(path)
+		    assert (got.st_uid, got.st_gid) == (1234, 5678), (
+		        path, got.st_uid, got.st_gid)
+		    assert got.st_atime_ns == want.st_atime_ns, (
+		        path, got.st_atime_ns, want.st_atime_ns)
+		    assert got.st_mtime_ns == want.st_mtime_ns, (
+		        path, got.st_mtime_ns, want.st_mtime_ns)
+		    assert got.st_ctime_ns == want.st_ctime_ns, (
+		        path, got.st_ctime_ns, want.st_ctime_ns)
+		os.unlink(q)
+		os.unlink(p)
+	PY
+
 	# Pre-sized output: ftruncate before writes reserves a linear sparse
 	# mapping, preserving holes/zero fill, truncate-invalidate semantics and
 	# real backing disk sparsity (only written pages consume blocks).
@@ -599,6 +630,16 @@ mount -t tmpdskfs -o build="$BTAR" "$CKBACK" "$MNT" || fail "checkpoint mount1"
 BIGSUM=$(sha256sum "$MNT/big" | cut -d' ' -f1)
 MMSUM=$(sha256sum "$MNT/mm" | cut -d' ' -f1)
 [ "$(cat "$MNT/s")" = "hello checkpoint" ] || fail "checkpoint pre-read"
+# Fixed owner/timestamps: the checkpoint must carry the cold metadata table.
+python3 - "$MNT/meta" <<'PY' || fail "checkpoint meta create"
+import os, sys
+p = sys.argv[1]
+with open(p, "wb") as f:
+    f.write(b"meta\n")
+os.chown(p, 1234, 5678)
+os.chmod(p, 0o640)
+os.utime(p, ns=(946684800123456789, 946684800987654321))
+PY
 umount "$MNT" || fail "checkpoint umount1"
 rm -rf "$BSRC" "$BTAR"
 [ -s "$CIMG" ] || fail "checkpoint file not written"
@@ -606,6 +647,12 @@ stamp "== checkpoint: mount 2 (clone, private changes) =="
 CKHASH=$(sha256sum "$CIMG" | cut -d' ' -f1)
 mount -t tmpdskfs "$CKBACK" "$MNT" || fail "checkpoint mount2"
 [ "$(cat "$MNT/d/e/f")" = "hello checkpoint" ] || fail "checkpoint restored content"
+python3 - "$MNT/meta" <<'PY' || fail "checkpoint restored metadata"
+import os, sys
+st = os.stat(sys.argv[1])
+assert (st.st_uid, st.st_gid) == (1234, 5678), (st.st_uid, st.st_gid)
+assert st.st_mtime_ns == 946684800987654321, st.st_mtime_ns
+PY
 [ "$(cat "$MNT/s")" = "hello checkpoint" ] || fail "checkpoint restored symlink"
 [ "$(stat -c %a "$MNT/g")" = 640 ] || fail "checkpoint restored mode"
 [ "$(stat -c %h "$MNT/g")" = 2 ] || fail "checkpoint restored nlink"

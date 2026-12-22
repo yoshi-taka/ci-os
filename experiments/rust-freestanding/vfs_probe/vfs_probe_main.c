@@ -98,6 +98,11 @@ extern s64 tmpdskfs_ns_link(u32 ctx, u64 parent, const u8 *name, size_t len,
 			 u64 ino);
 extern s64 tmpdskfs_ns_set_size(u32 ctx, u64 ino, u64 size);
 extern s64 tmpdskfs_ns_close(u32 ctx, u64 ino);
+extern s64 tmpdskfs_ns_meta_get(u32 ctx, u64 ino, u32 *uid, u32 *gid,
+			      u64 *atime, u64 *mtime, u64 *ctime);
+extern s64 tmpdskfs_ns_meta_set(u32 ctx, u64 ino, u32 uid, u32 gid,
+			      u64 atime, u64 mtime, u64 ctime);
+extern s64 tmpdskfs_ns_meta_del(u32 ctx, u64 ino);
 extern s64 tmpdskfs_ns_set_aux(u32 ctx, u64 ino, u64 aux);
 extern s64 tmpdskfs_file_hist(u32 ctx, u64 *counts, u32 n);
 
@@ -1706,6 +1711,60 @@ static const struct address_space_operations tmpdskfs_aops = {
 
 /* ---------------- inode bridge ---------------- */
 
+/* VFS times are timespec64; the cold side table stores exact nanoseconds. */
+static u64 tmpdskfs_ts_pack(struct timespec64 ts)
+{
+	return (u64)ts.tv_sec * 1000000000ull + (u64)ts.tv_nsec;
+}
+
+static struct timespec64 tmpdskfs_ts_unpack(u64 v)
+{
+	struct timespec64 ts;
+	s64 ns = (s64)v;
+
+	ts.tv_sec = ns / 1000000000LL;
+	ts.tv_nsec = ns % 1000000000LL;
+	if (ts.tv_nsec < 0) {
+		ts.tv_nsec += 1000000000LL;
+		ts.tv_sec--;
+	}
+	return ts;
+}
+
+/*
+ * Owner and timestamps are VFS state that the 40 B namespace Node does not
+ * hold. They are saved when an inode is evicted and restored when it is
+ * reloaded; a genuinely fresh inode keeps the creating process's values.
+ * Never replace a stored value with "now" or the accessing process's uid.
+ */
+static void tmpdskfs_apply_meta(struct inode *inode, u32 ctx, u64 ino)
+{
+	u32 uid, gid;
+	u64 at, mt, ct;
+
+	if (tmpdskfs_ns_meta_get(ctx, ino, &uid, &gid, &at, &mt, &ct)) {
+		simple_inode_init_ts(inode);
+		inode->i_uid = current_fsuid();
+		inode->i_gid = current_fsgid();
+		return;
+	}
+	inode->i_uid = make_kuid(&init_user_ns, uid);
+	inode->i_gid = make_kgid(&init_user_ns, gid);
+	inode_set_atime_to_ts(inode, tmpdskfs_ts_unpack(at));
+	inode_set_mtime_to_ts(inode, tmpdskfs_ts_unpack(mt));
+	inode_set_ctime_to_ts(inode, tmpdskfs_ts_unpack(ct));
+}
+
+static void tmpdskfs_save_meta(struct inode *inode, u32 ctx)
+{
+	tmpdskfs_ns_meta_set(ctx, inode->i_ino,
+			     from_kuid(&init_user_ns, inode->i_uid),
+			     from_kgid(&init_user_ns, inode->i_gid),
+			     tmpdskfs_ts_pack(inode_get_atime(inode)),
+			     tmpdskfs_ts_pack(inode_get_mtime(inode)),
+			     tmpdskfs_ts_pack(inode_get_ctime(inode)));
+}
+
 static umode_t tmpdskfs_mode(u32 kind)
 {
 	switch (kind) {
@@ -1731,9 +1790,7 @@ static struct inode *tmpdskfs_iget_fill(struct super_block *sb, struct inode *in
 	set_nlink(inode, nlink);
 	i_size_write(inode, (loff_t)size);
 	inode->i_blocks = (size + 511) >> 9;
-	simple_inode_init_ts(inode);
-	inode->i_uid = current_fsuid();
-	inode->i_gid = current_fsgid();
+	tmpdskfs_apply_meta(inode, ctx, ino);
 	if (kind == TMPDSKFS_KIND_DIR) {
 		inode->i_op = &tmpdskfs_dir_inode_operations;
 		inode->i_fop = &tmpdskfs_dir_operations;
@@ -1797,6 +1854,12 @@ static void tmpdskfs_evict_inode(struct inode *inode)
 			    tmpdskfs_has_handle(inode) && inode->i_nlink == 0;
 		u32 h = drop ? tmpdskfs_handle(inode) : TMPDSKFS_NO_HANDLE;
 
+		/* Owner and timestamps outlive this inode object. A deleted
+		 * inode drops its record so a reused ino starts fresh. */
+		if (inode->i_nlink)
+			tmpdskfs_save_meta(inode, ctx);
+		else
+			tmpdskfs_ns_meta_del(ctx, inode->i_ino);
 		/* Last reference gone: no open file or mapping can still read
 		 * these extents, so their backing blocks can be released
 		 * before the extent map itself is dropped. */
@@ -1960,9 +2023,7 @@ static struct inode *tmpdskfs_new_file_inode(struct super_block *sb, u64 ino,
 	set_nlink(inode, 1);
 	i_size_write(inode, 0);
 	inode->i_blocks = 0;
-	simple_inode_init_ts(inode);
-	inode->i_uid = current_fsuid();
-	inode->i_gid = current_fsgid();
+	tmpdskfs_apply_meta(inode, tmpdskfs_ctx(sb), ino);
 	inode->i_op = &tmpdskfs_file_inode_operations;
 	inode->i_fop = &tmpdskfs_file_operations;
 	inode->i_mapping->a_ops = &tmpdskfs_aops;
