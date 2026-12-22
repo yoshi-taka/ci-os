@@ -1,0 +1,8 @@
+rustfs-action: hash_ms=3.2
+rustfs-action: modinfo_ms=2.6
+rustfs-action: sigstore_verify_ms=4.5
+rustfs-action: verify_ms=21.7
+Using bundled module rustfs_probe-7.0.0-1020-azure-arm64-r1.ko (91b5753526ede13c1da6827e1fba39dbc24837a9d5247f5a9a89d196672a0917)
+rustfs-action: insmod_ms=9
+rustfs-action: mount_ms=8
+RustFS workspace mounted at /home/runner/work/_temp/install-eval-work/runs/diag-action-local-r2-3267/ws (module-source=prebuilt, module-origin=bundled, verify_ms=21.7;insmod_ms=9;mount_ms=8;total_ms=50.4)

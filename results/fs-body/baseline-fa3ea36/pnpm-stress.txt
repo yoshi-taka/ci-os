@@ -1,0 +1,17 @@
+pnpmprobe stress summary (run 50633605467, commit fa3ea36)
+10 repetitions per filesystem, each rep = clean + strace run, 3 filesystems.
+Command: fs_body_eval.sh pnpmprobe (PNPMPROBE_REPS=10) after workloads prepared
+the shared WORK store/template.
+
+fs      run     runs  failures  elapsed_s_median  user_s  sys_s
+ext4    clean   10    0         0.155             0.080   0.305
+ext4    strace  10    0         1.125             0.240   1.810
+tmpfs   clean   10    0         0.110             0.080   0.200
+tmpfs   strace  10    0         1.100             0.265   1.670
+rustfs  clean   10    0         0.150             0.075   0.290
+rustfs  strace  10    0         1.110             0.260   1.690
+
+All 60 runs returned rc=0 (0 failures). An earlier stress run reproduced a
+same-directory rename-rehash bug that corrupted the hash table and left a
+name-arena free-list cycle (hung in NameArena::alloc); fixed in fa3ea36 with
+a deterministic regression test. See research/fs-body.md §12.10.

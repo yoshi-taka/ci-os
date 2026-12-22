@@ -1,5 +1,15 @@
 probe-*.log
-results/
+results/*
+!results/phase1/
+!results/phase1/**
+!results/fs-body/
+!results/fs-body/**
+!results/hotpath/
+!results/hotpath/**
+!results/final-eval/
+!results/final-eval/**
+!results/investigation/
+!results/investigation/**
 .work/
 *.o
 rust_panic_stubs.c

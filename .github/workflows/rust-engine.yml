@@ -5,7 +5,7 @@ on:
   push:
     paths:
       - "experiments/rust-fs/crates/tmpdskfs-engine/**"
-      - "experiments/rust-fs/crates/tmpdstmpdskfs-engine-kernel/**"
+      - "experiments/rust-fs/crates/tmpdskfs-engine-kernel/**"
       - "experiments/rust-fs/Cargo.toml"
       - "experiments/rust-fs/Cargo.lock"
       - ".github/workflows/rust-engine.yml"
@@ -25,16 +25,16 @@ jobs:
 
       - name: test (property + allocation failure)
         working-directory: experiments/rust-fs
-        run: cargo test -p tmpdskfs-engine -p tmpdstmpdskfs-engine-kernel -- --test-threads=1
+        run: cargo test -p tmpdskfs-engine -p tmpdskfs-engine-kernel -- --test-threads=1
 
       - name: core no_std bare-target check (OS/CPU independence)
         working-directory: experiments/rust-fs
         run: |
           rustup target add x86_64-unknown-none aarch64-unknown-none
-          cargo check -p tmpdskfs-engine -p tmpdstmpdskfs-engine-kernel --lib --target x86_64-unknown-none
-          cargo check -p tmpdskfs-engine -p tmpdstmpdskfs-engine-kernel --lib --target aarch64-unknown-none
+          cargo check -p tmpdskfs-engine -p tmpdskfs-engine-kernel --lib --target x86_64-unknown-none
+          cargo check -p tmpdskfs-engine -p tmpdskfs-engine-kernel --lib --target aarch64-unknown-none
           if grep -RInE 'target_os|target_arch|cfg\((unix|linux|windows)|core::arch|asm!' \
-              crates/tmpdskfs-engine/src crates/tmpdstmpdskfs-engine-kernel/src; then
+              crates/tmpdskfs-engine/src crates/tmpdskfs-engine-kernel/src; then
             echo "OS/CPU-specific code found in Core Engine crates"; exit 1
           fi
 
@@ -56,7 +56,7 @@ jobs:
         working-directory: experiments/rust-fs
         run: |
           rustup toolchain install nightly --component miri
-          cargo +nightly miri test -p tmpdskfs-engine -p tmpdstmpdskfs-engine-kernel
+          cargo +nightly miri test -p tmpdskfs-engine -p tmpdskfs-engine-kernel
 
       - name: fuzz smoke
         working-directory: experiments/rust-fs/crates/tmpdskfs-engine

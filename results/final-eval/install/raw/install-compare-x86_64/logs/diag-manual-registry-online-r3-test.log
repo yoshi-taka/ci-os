@@ -1,0 +1,5 @@
+
+> ci-os-dep-fixture@1.0.0 test
+> node tools/test.mjs
+
+ok 600 4.17.21 1.2.3

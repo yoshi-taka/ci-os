@@ -1,0 +1,76 @@
+date=Sun Dec 20 17:28:10 UTC 2026
+Linux runnervm0bzw9 7.0.0-1020-azure #21~24.04.2-Ubuntu SMP PREEMPT Tue Nov 10 01:19:17 UTC 2026 aarch64 aarch64 aarch64 GNU/Linux
+Architecture:                            aarch64
+CPU op-mode(s):                          64-bit
+Byte Order:                              Little Endian
+CPU(s):                                  4
+On-line CPU(s) list:                     0-3
+Vendor ID:                               ARM
+BIOS Vendor ID:                          MICROSOFT CORPORATION
+Model name:                              Neoverse-V3
+BIOS Model name:                         Cobalt 200 None CPU @ 2.0GHz
+BIOS CPU family:                         280
+Model:                                   1
+Thread(s) per core:                      1
+Core(s) per socket:                      4
+Socket(s):                               1
+Stepping:                                r0p1
+BogoMIPS:                                2000.00
+Flags:                                   fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm jscvt fcma lrcpc dcpop sha3 sm3 sm4 asimddp sha512 sve asimdfhm uscat ilrcpc flagm sb paca pacg dcpodp sve2 sveaes svebitperm svesha3 svesm4 flagm2 frint svei8mm svebf16 i8mm bf16 rng ecv afp
+L1d cache:                               256 KiB (4 instances)
+L1i cache:                               256 KiB (4 instances)
+L2 cache:                                12 MiB (4 instances)
+L3 cache:                                96 MiB (1 instance)
+NUMA node(s):                            1
+NUMA node0 CPU(s):                       0-3
+Vulnerability Gather data sampling:      Not affected
+Vulnerability Ghostwrite:                Not affected
+Vulnerability Indirect target selection: Not affected
+Vulnerability Itlb multihit:             Not affected
+Vulnerability L1tf:                      Not affected
+Vulnerability Mds:                       Not affected
+Vulnerability Meltdown:                  Not affected
+Vulnerability Mmio stale data:           Not affected
+Vulnerability Old microcode:             Not affected
+Vulnerability Reg file data sampling:    Not affected
+Vulnerability Retbleed:                  Not affected
+Vulnerability Spec rstack overflow:      Not affected
+Vulnerability Spec store bypass:         Mitigation; Speculative Store Bypass disabled via prctl
+Vulnerability Spectre v1:                Mitigation; __user pointer sanitization
+Vulnerability Spectre v2:                Mitigation; CSV2, but not BHB
+Vulnerability Srbds:                     Not affected
+Vulnerability Tsa:                       Not affected
+Vulnerability Tsx async abort:           Not affected
+Vulnerability Vmscape:                   Not affected
+paranoid=4
+--- event_source devices ---
+armv8_pmuv3_0
+breakpoint
+kprobe
+software
+tracepoint
+uprobe
+--- armv8_pmuv3_0 type ---
+10
+/usr/bin/perf
+perf version 7.0.14
+OK cycles
+OK instructions
+OK cache-references
+OK cache-misses
+OK L1-dcache-loads
+OK L1-dcache-load-misses
+OK L1-icache-load-misses
+OK LLC-loads
+OK LLC-load-misses
+OK dTLB-loads
+OK dTLB-load-misses
+OK branch-instructions
+OK branch-misses
+OK page-faults
+OK context-switches
+OK task-clock
+--- sample cycles,instructions ---
+479686,,cycles,156816,100.00,,
+716206,,instructions,156816,100.00,,
+5595,,cache-misses,156816,100.00,,

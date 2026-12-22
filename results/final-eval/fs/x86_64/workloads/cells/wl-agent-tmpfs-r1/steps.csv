@@ -1,0 +1,6 @@
+fs,workload,rep,step,rc,elapsed_ms,elapsed_s,user_s,sys_s,maxrss_kb,fs_in_blocks,fs_out_blocks
+tmpfs,agent,1,agent-copy,0,90,0.08,0.00,0.08,2320,0,0
+tmpfs,agent,1,agent-list,0,7,0.00,0.00,0.00,5760,0,0
+tmpfs,agent,1,agent-grep,0,15,0.01,0.00,0.02,6784,0,0
+tmpfs,agent,1,agent-read,0,35,0.03,0.00,0.03,3508,0,8
+tmpfs,agent,1,agent-edit,0,35,0.03,0.01,0.01,12248,0,0

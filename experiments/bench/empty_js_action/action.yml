@@ -1,0 +1,5 @@
+name: Empty JS Action
+description: Minimal node24 action for measuring GitHub Actions step fixed cost.
+runs:
+  using: node24
+  main: main.js

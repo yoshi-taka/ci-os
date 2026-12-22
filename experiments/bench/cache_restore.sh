@@ -3,7 +3,7 @@
 # lifecycle costs. Must run as root.
 # Usage: bash cache_restore.sh [outdir]
 # Env: SRC (prepared tree), N_FILES, MEM_LIMIT (per method cgroup limit),
-#      METHODS, RUSTFS_KO.
+#      METHODS, TMPDSKFS_KO.
 set -uo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -14,7 +14,7 @@ MNT=${MNT:-/tmp/cache-mnt}
 WORK=${WORK:-/tmp/cache-work}
 MEM_LIMIT=${MEM_LIMIT:-4G}
 N_FILES=${N_FILES:-10000}
-RUSTFS_KO=${RUSTFS_KO:-$ROOT/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko}
+TMPDSKFS_KO=${TMPDSKFS_KO:-$ROOT/experiments/rust-freestanding/vfs_probe/tmpdskfs.ko}
 
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
 
@@ -160,15 +160,15 @@ PY
 		finish
 		umount "$WORK/lower"
 		;;
-	rustfs-checkpoint)
-		CKPT=$WORK/rustfs.ckpt
-		BACK=$WORK/rustfs.backing
-		insmod "$RUSTFS_KO" rustfs_mem_blocks=0 rustfs_checkpoint="$CKPT" || exit 1
+	tmpdskfs-checkpoint)
+		CKPT=$WORK/tmpdskfs.ckpt
+		BACK=$WORK/tmpdskfs.backing
+		insmod "$TMPDSKFS_KO" tmpdskfs_checkpoint="$CKPT" || exit 1
 		if [ ! -s "$CKPT" ]; then
 			p0=$(now)
 			rm -f "$BACK"
 			truncate -s 3G "$BACK"
-			mount -t rustfs "$BACK" "$MNT" || exit 1
+			mount -t tmpdskfs "$BACK" "$MNT" || exit 1
 			tar -cf - -C "$SRC" . | tar -xf - -C "$MNT"
 			sync
 			umount "$MNT"
@@ -181,14 +181,14 @@ PY
 		metric image_bytes "$(stat -c %s "$CKPT")"
 		metric backing_bytes "$(du -s --block-size=1 "$BACK" | cut -f1)"
 		t0=$(now)
-		mount -t rustfs "$BACK" "$MNT" || exit 1
+		mount -t tmpdskfs "$BACK" "$MNT" || exit 1
 		t1=$(now)
 		metric mount_ready_ms "$(ms "$t0" "$t1")"
 		time_step first_access cat "$(first_file "$MNT")"
 		time_step scan bash -c "find '$MNT' -type f -print0 | xargs -0 -r cat > /dev/null"
 		time_step update bash -c "f=\$(find '$MNT' -type f | head -1); echo update >> \$f; mkdir -p '$MNT/newdir'; for i in \$(seq 1 100); do echo x > '$MNT/newdir/n\$i'; done"
 		finish
-		rmmod rustfs_probe
+		rmmod tmpdskfs
 		;;
 	*)
 		echo "unknown method $method" >&2
@@ -199,7 +199,7 @@ PY
 fi
 
 mkdir -p "$OUT"
-METHODS=${METHODS:-ext4-tar ext4-zstd erofs erofs-overlay rustfs-checkpoint}
+METHODS=${METHODS:-ext4-tar ext4-zstd erofs erofs-overlay tmpdskfs-checkpoint}
 {
 	echo "date=$(date -u)"
 	uname -a

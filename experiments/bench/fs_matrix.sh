@@ -5,7 +5,7 @@
 # Must run as root.
 # Usage: bash fs_matrix.sh [outdir]
 # Env: FS_LIST MEM_LIST REPS IMG_MB SEED OSS_REPO OSS_COMMIT OSS_REF
-#      KFS_KO RUSTFS_KO WORK_TIMEOUT
+#      KFS_KO TMPDSKFS_KO WORK_TIMEOUT
 set -uo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -14,7 +14,7 @@ MNT=${MNT:-/tmp/fs-matrix-mnt}
 IMG=${IMG:-/tmp/fs-matrix.img}
 EXT4_IMG=${EXT4_IMG:-/tmp/fs-matrix-ext4.img}
 OUT=${1:-$HERE/fs-matrix-results}
-FS_LIST=${FS_LIST:-ext4 tmpfs rustfs kfs}
+FS_LIST=${FS_LIST:-ext4 tmpfs tmpdskfs kfs}
 MEM_LIST=${MEM_LIST:-512M 1G 2G 4G}
 REPS=${REPS:-5}
 IMG_MB=${IMG_MB:-4096}

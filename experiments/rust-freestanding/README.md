@@ -4,7 +4,7 @@ A `no_std` Rust object linked into a minimal C kernel module, with no
 dependency on Rust for Linux and no `CONFIG_RUST` requirement. The C side is
 only the connection layer: module registration, VFS inode/dentry glue, and
 the backing-file callbacks. The namespace, extent maps and block store are
-Rust (`kfs-engine`), including a growable hash for directory entries.
+Rust (`tmpdskfs-engine`), including a growable hash for directory entries.
 
 Stages covered by `probe.sh`:
 

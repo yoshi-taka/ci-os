@@ -1,0 +1,15 @@
+cfg,label,op,reps,files,size,pages,ns_per_page,errors
+anon,anon,anon_read_fault,1,128,65536,2048,674.99,0
+anon,anon,anon_write_fault,1,128,65536,2048,1615.39,0
+ext4,cold,read,1,128,65536,16,121.62,0
+ext4,warm,read,1,128,65536,16,119.46,0
+ext4,write,write_msync,1,128,65536,16,71929.12,0
+ext4,write,write_touch,1,128,65536,16,429.66,0
+single,cold,read,1,128,65536,16,246.22,0
+single,warm,read,1,128,65536,16,239.99,0
+single,write,write_msync,1,128,65536,16,23446.43,0
+single,write,write_touch,1,128,65536,16,1409.67,0
+tmpfs,cold,read,1,128,65536,16,256.84,0
+tmpfs,warm,read,1,128,65536,16,219.81,0
+tmpfs,write,write_msync,1,128,65536,16,25.59,0
+tmpfs,write,write_touch,1,128,65536,16,1041.13,0

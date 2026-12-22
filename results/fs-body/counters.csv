@@ -1,0 +1,4 @@
+op,fs,reps,locks,extents,backing_calls,copy_events,copy_bytes,bounce_bytes,temp_alloc_bytes
+create,rustfs,2,12,2,1,1,1048576,0,0
+read,rustfs,2,1,1,1,1,1048576,0,0
+write,rustfs,2,1,1,1,1,1048576,0,0

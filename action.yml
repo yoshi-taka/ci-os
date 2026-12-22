@@ -1,0 +1,42 @@
+name: tmpdskfs
+description: Mount a short-lived tmpdskfs (Temporary Disk File System) workspace on a GitHub-hosted Linux runner
+inputs:
+  mount-point:
+    description: Empty directory to mount the workspace on
+    required: true
+  source:
+    description: Backing file (created if absent, never truncated)
+    required: false
+  checkpoint:
+    description: Checkpoint image to restore (clone) instead of a fresh workspace
+    required: false
+  reuse-backing:
+    description: Explicitly allow appending to an existing non-empty backing file
+    required: false
+    default: "false"
+  prebuilt-module:
+    description: Prebuilt tmpdskfs.ko to use instead of building
+    required: false
+  prebuilt-sha256:
+    description: Required SHA-256 pin for prebuilt-module
+    required: false
+  fallback:
+    description: Skip mounting with a warning when the environment is unsupported
+    required: false
+    default: "true"
+outputs:
+  mounted:
+    description: "true when a workspace was mounted"
+  fallback:
+    description: "true when the environment check skipped the mount"
+  module-source:
+    description: "prebuilt (bundled/release/pinned module), build, or fallback"
+  module-origin:
+    description: "bundled, release, explicit, build, or none"
+  timings:
+    description: "download_ms, verify_ms, build_ms, insmod_ms, mount_ms, total_ms (only measured steps)"
+runs:
+  using: node24
+  main: .github/tmpdskfs-action/main.js
+  post: .github/tmpdskfs-action/post.js
+  post-if: always()

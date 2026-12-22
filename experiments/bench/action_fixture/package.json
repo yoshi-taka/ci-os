@@ -1,0 +1,13 @@
+{
+  "name": "ci-os-action-fixture",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "build": "node tools/build.mjs",
+    "test": "node tools/test.mjs"
+  },
+  "dependencies": {
+    "lib-alpha": "file:packages/lib-alpha",
+    "lib-beta": "file:packages/lib-beta"
+  }
+}

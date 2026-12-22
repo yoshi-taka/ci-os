@@ -1,0 +1,20 @@
+date=Mon Dec 21 22:09:23 UTC 2026
+arch=x86_64
+release=7.0.0-1018-aws
+module_bundle=/home/runner/work/ci-os/ci-os/.github/rustfs-action/modules/rustfs_probe-7.0.0-1018-aws-x86_64-r1.bundle
+module_sha256=24732db55cb9767b50efc45c79bc3cee6ff13afe735be3cd1fcf7bdb1ae7dd4d
+module_rustfs_fs_rev=1
+module_vermagic=7.0.0-1018-aws SMP preempt mod_unload modversions 
+repo_head=c2a8abee4086d892f3958fc6672430468d3c405b
+node=v22.23.5
+npm=10.9.9
+work=/home/runner/work/_temp/install-eval-work
+Linux ip-10-0-132-117 7.0.0-1018-aws #19~24.04.1-Ubuntu SMP PREEMPT Thu Nov 12 17:17:32 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux
+4
+               total        used        free      shared  buff/cache   available
+Mem:     16464269312   995680256 14421741568    47546368  1390825472 15468589056
+Swap:     3221221376           0  3221221376
+Filesystem           Type    1B-blocks        Used   Available Use% Mounted on
+/dev/mapper/cow-root ext4 154894188544 60182245376 94695165952  39% /
+/dev/mapper/cow-root ext4 154894188544 60182245376 94695165952  39% /
+/      ext4   /dev/mapper/cow-root

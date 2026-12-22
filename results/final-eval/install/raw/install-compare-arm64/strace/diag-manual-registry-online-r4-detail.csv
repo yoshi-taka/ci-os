@@ -1,0 +1,12 @@
+category,calls,ms,read_bytes,write_bytes
+TOTAL,19330,372.297,4512396,497791
+file_cache,22,0.752,0,0
+file_other,1274,20.472,0,0
+file_workspace,9570,182.809,0,0
+link_symlink,1,0.030,0,0
+mmap,945,17.676,0,0
+network,103,2.272,0,0
+read_write_cache,50,1.425,0,28413
+read_write_other,1308,19.679,299471,0
+read_write_workspace,2711,46.164,4212925,469378
+wait_sched,3346,81.018,0,0

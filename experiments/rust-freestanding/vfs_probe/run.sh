@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Two data cache paths through the VFS: direct pass-through and bounded LRU.
+# Minimal VFS filesystem: one direct dense data path.
 # Must run as root (insmod/mount). Usage: sudo bash run.sh [outdir]
 set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 OUT="${1:-$HERE/vfs-probe-results}"
-MNT="${MNT:-/tmp/rustfs-mnt}"
-RIMG=/tmp/rustfs-backing.img
+MNT="${MNT:-/tmp/tmpdskfs-mnt}"
+RIMG=/tmp/tmpdskfs-backing.img
 
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
 dmesg -c > /dev/null 2>&1 || true
@@ -47,7 +47,7 @@ run_mode() {
 	local pid t0 t1 w r
 	shift
 	stamp "== $label: insmod =="
-	insmod "$HERE/rustfs_probe.ko" "$@" &
+	insmod "$HERE/tmpdskfs.ko" "$@" &
 	pid=$!
 	for _ in $(seq 1 90); do
 		kill -0 "$pid" 2>/dev/null || break
@@ -64,8 +64,8 @@ run_mode() {
 	stamp "== $label: mount =="
 	rm -f "$RIMG"
 	truncate -s 256M "$RIMG"
-	timeout 60 mount -t rustfs "$RIMG" "$MNT" || {
-		rmmod rustfs_probe
+	timeout 60 mount -t tmpdskfs "$RIMG" "$MNT" || {
+		rmmod tmpdskfs
 		fail "mount $label"
 	}
 
@@ -77,6 +77,29 @@ run_mode() {
 	mv "$MNT/sub/f" "$MNT/sub/g" || fail "$label rename"
 	[ "$(cat "$MNT/sub/g")" = nested ] || fail "$label read renamed"
 	ls "$MNT" > /dev/null || fail "$label readdir"
+	# atomic_open: create, O_EXCL EEXIST, existing O_CREAT without truncation,
+	# and O_CREAT|O_TRUNC must all keep their VFS-level semantics.
+	python3 - "$MNT/atomic" <<-'PY' || fail "$label atomic_open"
+		import os, sys
+		p = sys.argv[1]
+		fd = os.open(p, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o644)
+		os.write(fd, b"keep")
+		os.close(fd)
+		try:
+		    os.open(p, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o644)
+		    raise AssertionError("O_EXCL succeeded for existing file")
+		except FileExistsError:
+		    pass
+		assert open(p, "rb").read() == b"keep"
+		fd = os.open(p, os.O_CREAT | os.O_WRONLY, 0o644)
+		os.write(fd, b"xy")
+		os.close(fd)
+		assert open(p, "rb").read() == b"xyep"
+		fd = os.open(p, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o644)
+		os.write(fd, b"new")
+		os.close(fd)
+		assert open(p, "rb").read() == b"new"
+	PY
 	python3 - "$MNT/a" "$MNT/sub/g" <<-'PY' || fail "$label mmap"
 		import mmap, sys
 		def mapped(path):
@@ -117,6 +140,12 @@ run_mode() {
 		fd = os.open(path, os.O_RDWR)
 		m = mmap.mmap(fd, 0, prot=mmap.PROT_READ | mmap.PROT_WRITE)
 		m[100:110] = b"ABCDEFGHIJ"
+		# A fresh read-only mapping must observe dirty fallback folios too,
+		# before read()/msync forces writeback to the backing extent.
+		with open(path, "rb") as f:
+		    with mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ) as r:
+		        assert r[90:120] == b"0123456789ABCDEFGHIJ0123456789", \
+		            r[90:120]
 		# no msync: read() must flush the dirty page first
 		with open(path, "rb") as f:
 		    data = f.read()
@@ -145,7 +174,7 @@ run_mode() {
 		with open(path, "r+b") as f:
 		    f.truncate(8192 + 3)
 		    with mmap.mmap(f.fileno(), 0,
-				   prot=mmap.PROT_READ | mmap.PROT_WRITE) as m2:
+		           prot=mmap.PROT_READ | mmap.PROT_WRITE) as m2:
 		        m2[8000:8010] = b"tail-page!"
 		        m2[8192:8195] = b"end"
 		got = open(path, "rb").read()
@@ -199,20 +228,207 @@ run_mode() {
 	cmp /tmp/wm-expected "$MNT/wm" || fail "$label mmap file after drop"
 	rm -f /tmp/wm-expected
 	stamp "== $label: big file =="
-	dd if=/dev/urandom of=/tmp/rustfs-big bs=4096 count=256 status=none
+	dd if=/dev/urandom of=/tmp/tmpdskfs-big bs=4096 count=256 status=none
 	t0=$(date +%s%N)
-	cp /tmp/rustfs-big "$MNT/huge" || fail "$label write huge"
+	cp /tmp/tmpdskfs-big "$MNT/huge" || fail "$label write huge"
 	t1=$(date +%s%N)
 	w=$(((t1 - t0) / 1000000))
 	stamp "== $label: cp huge done (${w}ms) =="
 	t0=$(date +%s%N)
-	cmp /tmp/rustfs-big "$MNT/huge" || fail "$label cmp huge"
+	cmp /tmp/tmpdskfs-big "$MNT/huge" || fail "$label cmp huge"
 	t1=$(date +%s%N)
 	r=$(((t1 - t0) / 1000000))
 	stamp "== $label: cmp huge done (${r}ms) =="
 	[ "$(cat "$MNT/a")" = "keep-a" ] || fail "$label cross-file isolation"
+	# Many discontiguous extents: a single write/read spanning more segments
+	# than the range batching buffer must still cover every hole and extent.
+	stamp "== $label: range extents =="
+	python3 - "$MNT/ext" <<-'PY' || fail "$label range extents"
+		import os, sys
+		path = sys.argv[1]
+		fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_TRUNC, 0o644)
+		blocks = []
+		for i in range(80):
+		    b = bytes((i * 7 + j) % 251 for j in range(4096))
+		    assert os.pwrite(fd, b, i * 8192) == len(b)
+		    blocks.append(b)
+		for i, b in enumerate(blocks):
+		    assert os.pread(fd, 4096, i * 8192) == b, i
+		    if i:
+		        assert os.pread(fd, 4096, i * 8192 - 4096) == b"\0" * 4096, i
+		span = 80 * 8192
+		big = bytes((i * 13 + 5) % 251 for i in range(span))
+		assert os.pwrite(fd, big, 0) == len(big)
+		assert os.pread(fd, len(big), 0) == big
+		assert os.pwrite(fd, b"MIDDLE", 1000) == 6
+		assert os.pread(fd, 6, 1000) == b"MIDDLE"
+		os.fsync(fd)
+		assert os.pread(fd, 6, 1000) == b"MIDDLE"
+		assert os.pread(fd, 4096, 10 * 8192) == big[10 * 8192:10 * 8192 + 4096]
+		os.ftruncate(fd, 100000)
+		os.ftruncate(fd, 200000)
+		assert os.fstat(fd).st_size == 200000
+		assert os.pread(fd, 100, 100000) == b"\0" * 100
+		assert os.pwrite(fd, b"TAIL", 199996) == 4
+		assert os.pread(fd, 4, 199996) == b"TAIL"
+		assert os.pread(fd, 100, 150000) == b"\0" * 100
+		os.close(fd)
+	PY
+	# Many out-of-order sparse writes grow one file's sorted extent array past
+	# several 4 KiB arena chunks; overwriting a span removes extents and shifts
+	# later ones left across chunks.
+	stamp "== $label: many extents =="
+	python3 - "$MNT/many" <<-'PY' || fail "$label many extents"
+		import os, sys
+		path = sys.argv[1]
+		n = 800
+		fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_TRUNC, 0o644)
+		for k in range(n):
+		    i = (k * 271) % n
+		    assert os.pwrite(fd, bytes([i & 0xff]) * 8, i * 8192) == 8
+		for i in range(n):
+		    assert os.pread(fd, 8, i * 8192) == bytes([i & 0xff]) * 8, i
+		    if i + 1 < n:
+		        assert os.pread(fd, 16, i * 8192 + 8) == b"\0" * 16, i
+		assert os.fstat(fd).st_size == (n - 1) * 8192 + 8
+		span = b"".join(bytes([(i * 5 + 1) & 0xff]) * 8192 for i in range(200))
+		assert os.pwrite(fd, span, 0) == len(span)
+		assert os.pread(fd, len(span), 0) == span
+		for i in range(n):
+		    if i < 200:
+		        want = bytes([(i * 5 + 1) & 0xff]) * 8
+		    else:
+		        want = bytes([i & 0xff]) * 8
+		    assert os.pread(fd, 8, i * 8192) == want, i
+		os.close(fd)
+	PY
+	# Pre-sized output: ftruncate before writes reserves a linear sparse
+	# mapping, preserving holes/zero fill, truncate-invalidate semantics and
+	# real backing disk sparsity (only written pages consume blocks).
+	stamp "== $label: pre-sized sparse =="
+	python3 - "$MNT/pre" "$RIMG" <<-'PY' || fail "$label pre-sized sparse"
+		import os, sys
+		path, img = sys.argv[1:]
+		fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_TRUNC, 0o644)
+		size = 64 * 1024 * 1024
+		os.ftruncate(fd, size)
+		assert os.fstat(fd).st_size == size
+		blk0 = os.stat(img).st_blocks
+		off = 32 * 1024 * 1024
+		assert os.pwrite(fd, b"X" * 4096, off) == 4096
+		assert os.pread(fd, 4096, off) == b"X" * 4096
+		assert os.pread(fd, 4096, 0) == b"\0" * 4096
+		assert os.pread(fd, 100, size - 100) == b"\0" * 100
+		grow = os.stat(img).st_blocks - blk0
+		assert grow <= 4096, f"sparse ftruncate allocated {grow * 512} bytes"
+		# Shrink drops the written tail; regrow must not resurrect it.
+		os.ftruncate(fd, 16 * 1024 * 1024)
+		os.ftruncate(fd, size)
+		assert os.pread(fd, 4096, off) == b"\0" * 4096
+		# Out-of-order writes within the pre-sized range stay linear.
+		blocks = [bytes([65 + i]) * 4096 for i in range(16)]
+		pos_of = lambda i: (i * 257 + 17) * 4096
+		for i in range(15, -1, -1):
+		    assert os.pwrite(fd, blocks[i], pos_of(i)) == 4096
+		for i in range(16):
+		    pos = pos_of(i)
+		    assert os.pread(fd, 4096, pos) == blocks[i], i
+		    if i + 1 < 16:
+		        assert os.pread(fd, 4096, pos + 4096) == b"\0" * 4096, i
+		os.ftruncate(fd, 8 * 1024 * 1024)
+		os.ftruncate(fd, size)
+		assert os.pread(fd, 4096, pos_of(0)) == blocks[0]
+		assert os.pread(fd, 4096, pos_of(8)) == b"\0" * 4096
+		assert os.pread(fd, 4096, 0) == b"\0" * 4096
+		os.close(fd)
+	PY
+	# Large sparse logical files and offset handling: no huge reservation,
+	# holes read zero, truncate/grow does not resurrect the removed tail.
+	stamp "== $label: large sparse and offset =="
+	python3 - "$MNT/large" <<-'PY' || fail "$label large sparse"
+		import errno, os, sys
+		path = sys.argv[1]
+		size = 1 << 30
+		fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_TRUNC, 0o644)
+		os.ftruncate(fd, size + 8192)
+		assert os.fstat(fd).st_size == size + 8192
+		assert os.pwrite(fd, b"A" * 4096, 0) == 4096
+		assert os.pwrite(fd, b"B" * 4096, size) == 4096
+		assert os.pread(fd, 4096, 4096) == b"\0" * 4096
+		assert os.pread(fd, 4096, size // 2) == b"\0" * 4096
+		assert os.pread(fd, 4096, 0) == b"A" * 4096
+		assert os.pread(fd, 4096, size) == b"B" * 4096
+		os.ftruncate(fd, size // 2)
+		assert os.fstat(fd).st_size == size // 2
+		os.ftruncate(fd, size + 8192)
+		assert os.pread(fd, 4096, size) == b"\0" * 4096
+		assert os.pread(fd, 4096, size // 2) == b"\0" * 4096
+		try:
+		    os.ftruncate(fd, 1 << 40)
+		    raise AssertionError("oversized truncate succeeded")
+		except OSError as e:
+		    assert e.errno == errno.EFBIG, e
+		try:
+		    os.pwrite(fd, b"x", 1 << 62)
+		    raise AssertionError("overflowing write succeeded")
+		except OSError as e:
+		    assert e.errno in (errno.EFBIG, errno.EINVAL, errno.ENOSPC), e
+		os.close(fd)
+	PY
+	# Two files interleave direct reservations: verify no cross-file alias.
+	stamp "== $label: interleaved direct spans =="
+	python3 - "$MNT/int-a" "$MNT/int-b" <<-'PY' || fail "$label interleaved direct spans"
+		import os, sys, random
+		paths = sys.argv[1:3]
+		fds = [os.open(p, os.O_CREAT | os.O_RDWR | os.O_TRUNC, 0o644) for p in paths]
+		n = 512
+		order = list(range(n))
+		random.Random(7).shuffle(order)
+		values = {}
+		for k in order:
+		    for idx, fd in enumerate(fds):
+		        off = k * 16384
+		        block = bytes([(k + idx * 31) & 0xff]) * 4096
+		        assert os.pwrite(fd, block, off) == 4096
+		        values[(idx, k)] = block
+		for fd in fds:
+		    os.ftruncate(fd, n * 16384)
+		for k in range(n):
+		    for idx, fd in enumerate(fds):
+		        off = k * 16384
+		        assert os.pread(fd, 4096, off) == values[(idx, k)], (idx, k)
+		        assert os.pread(fd, 4096, off + 4096) == b"\0" * 4096, (idx, k)
+		for fd in fds:
+		    os.close(fd)
+	PY
+	# sendfile/splice: pnpm copies package files with sendfile when
+	# copy_file_range is unavailable across filesystems.
+	stamp "== $label: sendfile =="
+	python3 - "$MNT/sf-dst" <<-'PY' || fail "$label sendfile"
+		import os, sys
+		src = "/tmp/tmpdskfs-send-src"
+		back = "/tmp/tmpdskfs-send-back"
+		with open(src, "wb") as f:
+		    f.write(bytes((i * 17 + 3) % 251 for i in range(65536)))
+		with open(src, "rb") as s, open(sys.argv[1], "wb") as d:
+		    n = os.sendfile(d.fileno(), s.fileno(), 0, 65536)
+		    assert n == 65536, n
+		with open(src, "rb") as f:
+		    expect = f.read()
+		with open(sys.argv[1], "rb") as f:
+		    got = f.read()
+		assert got == expect, "sendfile into tmpdskfs"
+		with open(sys.argv[1], "rb") as s, open(back, "wb") as d:
+		    n = os.sendfile(d.fileno(), s.fileno(), 4096, 32768)
+		    assert n == 32768, n
+		with open(back, "rb") as f:
+		    got = f.read()
+		assert got == expect[4096:4096 + 32768], "sendfile out of tmpdskfs"
+		os.unlink(src)
+		os.unlink(back)
+	PY
 	printf '%s,%d,%d\n' "$label" "$w" "$r" >> "$CSV"
-	rm -f /tmp/rustfs-big
+	rm -f /tmp/tmpdskfs-big
 	stamp "== $label: unlink =="
 	# Concurrent creates/writes/unlinks in a shared directory.
 	for c in 1 2 3 4 5 6 7 8; do
@@ -230,39 +446,50 @@ run_mode() {
 	stamp "== $label: umount =="
 	timeout 120 umount "$MNT" || fail "$label umount"
 	stamp "== $label: rmmod =="
-	timeout 120 rmmod rustfs_probe || fail "$label rmmod"
+	timeout 120 rmmod tmpdskfs || fail "$label rmmod"
 	rm -f "$RIMG"
 }
 
-for mode in ${MODES:-direct lru4 lru16}; do
-	case $mode in
-	direct) run_mode direct rustfs_mem_blocks=0 ;;
-	lru4) run_mode lru4 rustfs_mem_blocks=4 ;;
-	lru16) run_mode lru16 rustfs_mem_blocks=16 ;;
-	*) fail "unknown mode $mode" ;;
-	esac
-done
+run_mode direct
+# Capture now: later lifecycle churn can rotate the dmesg ring.
 
-# Checkpoint: mount 1 creates and saves, mount 2 restores, mount 3 sees the
-# updates made after the restore.
+# Checkpoint: mount 1 creates and saves. Later mounts are clones: they see the
+# saved state, may change it privately, and never write the base back.
 stamp "== checkpoint: mount 1 (create) =="
-CIMG=/tmp/rustfs-ckpt.img
-CKBACK=/tmp/rustfs-ckpt-backing.img
+CIMG=/tmp/tmpdskfs-ckpt.img
+CKBACK=/tmp/tmpdskfs-ckpt-backing.img
 rm -f "$CIMG" "$CKBACK"
 truncate -s 256M "$CKBACK"
-insmod "$HERE/rustfs_probe.ko" rustfs_mem_blocks=0 rustfs_checkpoint="$CIMG" || fail "checkpoint insmod"
-mount -t rustfs "$CKBACK" "$MNT" || fail "checkpoint mount1"
-mkdir -p "$MNT/d/e" || fail "checkpoint mkdir"
-printf 'hello checkpoint\n' > "$MNT/d/e/f" || fail "checkpoint write f"
-printf 'second\n' > "$MNT/g" || fail "checkpoint write g"
-ln -s d/e/f "$MNT/s" || fail "checkpoint symlink"
-ln "$MNT/g" "$MNT/g2" || fail "checkpoint link"
-chmod 640 "$MNT/g" || fail "checkpoint chmod"
+insmod "$HERE/tmpdskfs.ko" tmpdskfs_checkpoint="$CIMG" || fail "checkpoint insmod"
+# Build the image directly from a directory through a tar stream: no VFS
+# inode/dentry is created per source entry.
+BSRC=/tmp/tmpdskfs-build-src
+BTAR=/tmp/tmpdskfs-build.tar
+rm -rf "$BSRC" "$BTAR"
+mkdir -p "$BSRC/d/e" || fail "checkpoint mkdir"
+printf 'hello checkpoint\n' > "$BSRC/d/e/f" || fail "checkpoint write f"
+printf 'second\n' > "$BSRC/g" || fail "checkpoint write g"
+ln -s d/e/f "$BSRC/s" || fail "checkpoint symlink"
+ln "$BSRC/g" "$BSRC/g2" || fail "checkpoint link"
+chmod 640 "$BSRC/g" || fail "checkpoint chmod"
+python3 - "$BSRC/big" "$BSRC/mm" <<'PY' || fail "checkpoint big"
+import sys
+with open(sys.argv[1], "wb") as f:
+    f.write(bytes(range(256)) * 4096)          # 1 MiB
+with open(sys.argv[2], "wb") as f:
+    f.write(b"mm-base\n" + b"m" * (65536 - 8))
+PY
+tar -cf "$BTAR" -C "$BSRC" . || fail "checkpoint tar"
+mount -t tmpdskfs -o build="$BTAR" "$CKBACK" "$MNT" || fail "checkpoint mount1"
+BIGSUM=$(sha256sum "$MNT/big" | cut -d' ' -f1)
+MMSUM=$(sha256sum "$MNT/mm" | cut -d' ' -f1)
 [ "$(cat "$MNT/s")" = "hello checkpoint" ] || fail "checkpoint pre-read"
 umount "$MNT" || fail "checkpoint umount1"
+rm -rf "$BSRC" "$BTAR"
 [ -s "$CIMG" ] || fail "checkpoint file not written"
-stamp "== checkpoint: mount 2 (restore) =="
-mount -t rustfs "$CKBACK" "$MNT" || fail "checkpoint mount2"
+stamp "== checkpoint: mount 2 (clone, private changes) =="
+CKHASH=$(sha256sum "$CIMG" | cut -d' ' -f1)
+mount -t tmpdskfs "$CKBACK" "$MNT" || fail "checkpoint mount2"
 [ "$(cat "$MNT/d/e/f")" = "hello checkpoint" ] || fail "checkpoint restored content"
 [ "$(cat "$MNT/s")" = "hello checkpoint" ] || fail "checkpoint restored symlink"
 [ "$(stat -c %a "$MNT/g")" = 640 ] || fail "checkpoint restored mode"
@@ -270,22 +497,634 @@ mount -t rustfs "$CKBACK" "$MNT" || fail "checkpoint mount2"
 printf 'updated\n' >> "$MNT/d/e/f" || fail "checkpoint update"
 rm "$MNT/g2" || fail "checkpoint unlink"
 printf 'new\n' > "$MNT/new" || fail "checkpoint create"
+[ "$(cat "$MNT/d/e/f")" = "$(printf 'hello checkpoint\nupdated')" ] || fail "checkpoint private update visible"
+[ ! -e "$MNT/g2" ] || fail "checkpoint private unlink visible"
 umount "$MNT" || fail "checkpoint umount2"
-stamp "== checkpoint: mount 3 (verify) =="
-mount -t rustfs "$CKBACK" "$MNT" || fail "checkpoint mount3"
-[ "$(cat "$MNT/d/e/f")" = "$(printf 'hello checkpoint\nupdated')" ] || fail "checkpoint updated content"
-[ ! -e "$MNT/g2" ] || fail "checkpoint deleted entry"
-[ "$(cat "$MNT/new")" = new ] || fail "checkpoint new file"
-[ "$(stat -c %h "$MNT/g")" = 1 ] || fail "checkpoint nlink after unlink"
+[ "$(sha256sum "$CIMG" | cut -d' ' -f1)" = "$CKHASH" ] || fail "checkpoint image changed by clone"
+stamp "== checkpoint: mount 3 (verify isolation) =="
+mount -t tmpdskfs "$CKBACK" "$MNT" || fail "checkpoint mount3"
+[ "$(cat "$MNT/d/e/f")" = "hello checkpoint" ] || fail "checkpoint base content changed"
+[ -e "$MNT/g2" ] || fail "checkpoint base entry deleted"
+[ ! -e "$MNT/new" ] || fail "checkpoint clone entry leaked"
+[ "$(stat -c %h "$MNT/g")" = 2 ] || fail "checkpoint nlink changed"
 umount "$MNT" || fail "checkpoint umount3"
-rmmod rustfs_probe || fail "checkpoint rmmod"
+
+# ---- simultaneous clone mounts on one base image ----
+CLONES=${CLONES:-4}
+[ "$CLONES" -ge 4 ] || fail "CLONES must be >= 4"
+CKBACKSUM=$(sha256sum "$CKBACK" | cut -d' ' -f1)
+stamp "== clone: $CLONES simultaneous mounts =="
+CMNT=/tmp/tmpdskfs-clones
+rm -rf "$CMNT"
+mkdir -p "$CMNT"
+for i in $(seq 0 $((CLONES - 1))); do
+	mkdir -p "$CMNT/$i"
+	mount -t tmpdskfs "$CKBACK" "$CMNT/$i" || fail "clone mount $i"
+done
+# The context table is fixed: one past it must fail the mount, not crash.
+if [ "$CLONES" -ge 64 ]; then
+	mkdir -p "$CMNT/overflow"
+	if mount -t tmpdskfs "$CKBACK" "$CMNT/overflow" 2> /dev/null; then
+		umount "$CMNT/overflow"
+		fail "ctx overflow mount succeeded"
+	fi
+fi
+priv_bytes() { stat -c %s "$CKBACK".priv.* 2>/dev/null | awk '{s += $1} END {print s + 0}'; }
+[ "$(priv_bytes)" = 0 ] || fail "clone mount wrote private data"
+
+for i in $(seq 0 $((CLONES - 1))); do
+	[ "$(sha256sum "$CMNT/$i/big" | cut -d' ' -f1)" = "$BIGSUM" ] || fail "clone $i big read"
+	[ "$(sha256sum "$CMNT/$i/mm" | cut -d' ' -f1)" = "$MMSUM" ] || fail "clone $i mm read"
+	[ "$(cat "$CMNT/$i/d/e/f")" = "hello checkpoint" ] || fail "clone $i name read"
+done
+
+# A 4 KiB overwrite in one clone copies 4 KiB, not the 1 MiB file.
+before=$(priv_bytes)
+python3 - "$CMNT/0/big" <<'PY' || fail "clone partial overwrite"
+import sys
+with open(sys.argv[1], "r+b") as f:
+    f.seek(512 * 1024)
+    f.write(b"Z" * 4096)
+PY
+after=$(priv_bytes)
+grow=$((after - before))
+[ "$grow" -gt 0 ] || fail "partial overwrite wrote nothing"
+[ "$grow" -le 8192 ] || fail "partial overwrite copied $grow bytes (file is 1 MiB)"
+for i in $(seq 1 $((CLONES - 1))); do
+	[ "$(sha256sum "$CMNT/$i/big" | cut -d' ' -f1)" = "$BIGSUM" ] || fail "clone $i saw clone 0 write"
+done
+python3 - "$CMNT/0/big" <<'PY' || fail "clone partial overwrite fsync"
+import os, sys
+fd = os.open(sys.argv[1], os.O_RDWR)
+data = os.pread(fd, 4096, 512 * 1024)
+assert len(data) == 4096, len(data)
+assert data == b"Z" * 4096
+os.fsync(fd)
+assert os.pread(fd, 4096, 512 * 1024) == b"Z" * 4096
+os.close(fd)
+PY
+python3 - "$CMNT/0/big" <<'PY' || fail "clone partial read"
+import sys
+with open(sys.argv[1], "rb") as f:
+    data = f.read()
+expect = bytes(range(256)) * 4096
+expect = expect[:512 * 1024] + b"Z" * 4096 + expect[512 * 1024 + 4096:]
+assert data == expect, "partial overwrite corrupted neighbours"
+PY
+
+# Per-clone namespace and data isolation.
+for i in $(seq 0 $((CLONES - 1))); do
+	printf 'own-%d\n' "$i" > "$CMNT/$i/own-$i" || fail "clone $i own file"
+done
+for i in $(seq 0 $((CLONES - 1))); do
+	[ "$(cat "$CMNT/$i/own-$i")" = "own-$i" ] || fail "clone $i own read"
+	for j in $(seq 0 $((CLONES - 1))); do
+		[ "$i" = "$j" ] && continue
+		[ ! -e "$CMNT/$j/own-$i" ] || fail "clone $i file leaked into $j"
+	done
+done
+
+# clone 0: unlink, rename, writable mmap.
+rm "$CMNT/0/g2" || fail "clone 0 unlink"
+mv "$CMNT/0/d/e/f" "$CMNT/0/d/e/renamed" || fail "clone 0 rename"
+python3 - "$CMNT/0/mm" <<'PY' || fail "clone 0 mmap write"
+import mmap, os, sys
+fd = os.open(sys.argv[1], os.O_RDWR)
+m = mmap.mmap(fd, 0)
+m[100:110] = b"MMAP0XXXXX"
+m.flush()
+m.close()
+os.close(fd)
+PY
+[ ! -e "$CMNT/0/g2" ] || fail "clone 0 unlink not visible"
+[ -e "$CMNT/0/d/e/renamed" ] || fail "clone 0 rename not visible"
+[ ! -e "$CMNT/0/d/e/f" ] || fail "clone 0 old name still there"
+
+# clone 1: hardlink and append.
+ln "$CMNT/1/g" "$CMNT/1/g3" || fail "clone 1 hardlink"
+printf 'appended-1\n' >> "$CMNT/1/d/e/f" || fail "clone 1 append"
+
+# clone 2: truncate.
+truncate -s 8 "$CMNT/2/mm" || fail "clone 2 truncate"
+
+# Cross-checks: nothing above is visible in the other clones.
+[ -e "$CMNT/1/g2" ] || fail "clone 0 unlink leaked"
+[ -e "$CMNT/2/d/e/f" ] || fail "clone 0 rename leaked"
+[ "$(cat "$CMNT/1/d/e/f")" = "$(printf 'hello checkpoint\nappended-1')" ] || fail "clone 1 append read"
+[ "$(cat "$CMNT/2/d/e/f")" = "hello checkpoint" ] || fail "clone 1 append leaked"
+[ "$(stat -c %h "$CMNT/1/g")" = 3 ] || fail "clone 1 nlink"
+[ "$(stat -c %h "$CMNT/2/g")" = 2 ] || fail "clone 1 hardlink leaked"
+[ "$(stat -c %s "$CMNT/2/mm")" = 8 ] || fail "clone 2 truncate read"
+[ "$(stat -c %s "$CMNT/3/mm")" = 65536 ] || fail "clone 2 truncate leaked"
+[ "$(sha256sum "$CMNT/3/mm" | cut -d' ' -f1)" = "$MMSUM" ] || fail "clone 3 mm changed"
+[ "$(cat "$CMNT/2/d/e/f")" = "hello checkpoint" ] || fail "clone 2 base changed"
+
+# Unmount in a mixed order; the survivors keep working.
+stamp "== clone: unmount half =="
+for i in $(seq 0 2 $((CLONES - 1))); do
+	umount "$CMNT/$i" || fail "clone umount $i"
+done
+for i in $(seq 1 2 $((CLONES - 1))); do
+	printf 'after-%d\n' "$i" >> "$CMNT/$i/d/e/f" || fail "clone $i after sibling unmount"
+	[ "$(tail -1 "$CMNT/$i/d/e/f")" = "after-$i" ] || fail "clone $i after read"
+done
+for i in $(seq 1 2 $((CLONES - 1))); do
+	umount "$CMNT/$i" || fail "clone umount $i (second)"
+done
+if compgen -G "$CKBACK.priv.*" > /dev/null; then
+	fail "private backing left after unmount"
+fi
+[ "$(sha256sum "$CIMG" | cut -d' ' -f1)" = "$CKHASH" ] || fail "base image changed"
+[ "$(sha256sum "$CKBACK" | cut -d' ' -f1)" = "$CKBACKSUM" ] || fail "base backing changed"
+rm -rf "$CMNT"
+stamp "== lifecycle: deferred clear/release =="
+LP=/sys/module/tmpdskfs/parameters
+echo 1 > "$LP/tmpdskfs_defer_release" || fail "lifecycle defer"
+echo 1000 > "$LP/tmpdskfs_release_delay_ms" || fail "lifecycle delay"
+mkdir -p "$CMNT/l0" "$CMNT/l1"
+t0=$(date +%s%N)
+mount -t tmpdskfs "$CKBACK" "$CMNT/l0" || fail "lifecycle mount0"
+t1=$(date +%s%N)
+echo "from-a" > "$CMNT/l0/secret" || fail "lifecycle write a"
+umount "$CMNT/l0" || fail "lifecycle clear0"
+t2=$(date +%s%N)
+[ "$(cat "$LP/tmpdskfs_release_pending")" -ge 1 ] || fail "lifecycle not pending"
+# A new workspace is usable while the old one is only logically cleared, and
+# the cleared workspace's private data is not visible in it.
+mount -t tmpdskfs "$CKBACK" "$CMNT/l1" || fail "lifecycle mount1"
+[ ! -e "$CMNT/l1/secret" ] || fail "lifecycle data leaked"
+echo "from-b" > "$CMNT/l1/secret" || fail "lifecycle write b"
+[ "$(cat "$CMNT/l1/secret")" = from-b ] || fail "lifecycle data aliased"
+umount "$CMNT/l1" || fail "lifecycle clear1"
+[ "$(cat "$LP/tmpdskfs_release_pending")" -ge 2 ] || fail "lifecycle pending growth"
+sleep 4
+[ "$(cat "$LP/tmpdskfs_release_pending")" = 0 ] || fail "lifecycle release stuck"
+total=$(cat "$LP/tmpdskfs_release_total_ns")
+echo "lifecycle allocate_ms=$(( (t1 - t0) / 1000000 )) clear_ms=$(( (t2 - t1) / 1000000 )) release_total_ns=$total"
+if compgen -G "$CKBACK.priv.*" > /dev/null; then
+	fail "lifecycle private backing left after release"
+fi
+echo 0 > "$LP/tmpdskfs_defer_release"
+echo 0 > "$LP/tmpdskfs_release_delay_ms"
+
+stamp "== lifecycle: repeated allocate/clear =="
+CYCLES=${LIFE_CYCLES:-100}
+CSV=/tmp/tmpdskfs-life.csv
+: > "$CSV"
+echo 1 > "$LP/tmpdskfs_defer_release"
+maxpending=0
+maxpriv=0
+fails=0
+for i in $(seq 1 "$CYCLES"); do
+	d=$CMNT/r$((i % 8))
+	mkdir -p "$d"
+	t0=$(date +%s%N)
+	if ! mount -t tmpdskfs "$CKBACK" "$d" 2> /dev/null; then
+		fails=$((fails + 1))
+		continue
+	fi
+	t1=$(date +%s%N)
+	umount "$d" || fail "lifecycle repeat clear"
+	t2=$(date +%s%N)
+	echo "$(( (t1 - t0) / 1000 )),$(( (t2 - t1) / 1000 ))" >> "$CSV"
+	p=$(cat "$LP/tmpdskfs_release_pending")
+	[ "$p" -gt "$maxpending" ] && maxpending=$p
+	s=$(stat -c %s "$CKBACK".priv.* 2> /dev/null | awk '{s += $1} END {print s + 0}')
+	[ "$s" -gt "$maxpriv" ] && maxpriv=$s
+done
+for _ in $(seq 1 600); do
+	[ "$(cat "$LP/tmpdskfs_release_pending")" = 0 ] && break
+	sleep 0.05
+done
+[ "$(cat "$LP/tmpdskfs_release_pending")" = 0 ] || fail "lifecycle repeat release stuck"
+cut -d, -f1 "$CSV" > /tmp/alloc.us
+cut -d, -f2 "$CSV" > /tmp/clear.us
+pct() { sort -n "$1" | awk -v p="$2" '{v[NR] = $1} END { i = int((NR * p + 99) / 100); if (i < 1) i = 1; if (i > NR) i = NR; print v[i] }'; }
+echo "lifecycle repeat cycles=$CYCLES fails=$fails alloc_p50=$(pct /tmp/alloc.us 50)us alloc_p95=$(pct /tmp/alloc.us 95)us alloc_p99=$(pct /tmp/alloc.us 99)us clear_p50=$(pct /tmp/clear.us 50)us clear_p95=$(pct /tmp/clear.us 95)us clear_p99=$(pct /tmp/clear.us 99)us max_pending=$maxpending max_priv_bytes=$maxpriv"
+per_sec=$(( 1000000 / ($(pct /tmp/alloc.us 50) + $(pct /tmp/clear.us 50) + 1) ))
+echo "lifecycle sustainable workspaces/sec ~ $per_sec"
+
+# Allocate faster than Release: deferred slots are bounded by the ctx table,
+# so the excess shows up as mount failures, not unbounded memory.
+stamp "== lifecycle: backlog beyond release capacity =="
+echo 50 > "$LP/tmpdskfs_release_delay_ms"
+backfails=0
+for i in $(seq 1 200); do
+	d=$CMNT/b$((i % 8))
+	mkdir -p "$d"
+	if ! mount -t tmpdskfs "$CKBACK" "$d" 2> /dev/null; then
+		backfails=$((backfails + 1))
+		continue
+	fi
+	umount "$d" || fail "lifecycle backlog clear"
+done
+bp=$(cat "$LP/tmpdskfs_release_pending")
+echo "lifecycle backlog mounts=200 fails=$backfails pending=$bp"
+echo 0 > "$LP/tmpdskfs_release_delay_ms"
+for _ in $(seq 1 600); do
+	[ "$(cat "$LP/tmpdskfs_release_pending")" = 0 ] && break
+	sleep 0.05
+done
+[ "$(cat "$LP/tmpdskfs_release_pending")" = 0 ] || fail "lifecycle backlog stuck"
+echo 0 > "$LP/tmpdskfs_defer_release"
+rmmod tmpdskfs || fail "checkpoint rmmod"
 rm -f "$CIMG" "$CKBACK"
 
-ev=$(dmesg | grep -o 'evictions=[0-9]*' | tail -1 | cut -d= -f2)
-[ "${ev:-0}" -gt 0 ] || fail "no cache evictions in LRU mode"
-cat "$CSV"
+stamp "== direct mmap (default): write/truncate/COW clone consistency =="
+DCK=/tmp/tmpdskfs-direct-ckpt.img
+DBACK=/tmp/tmpdskfs-direct-backing.img
+DCL=/tmp/tmpdskfs-direct-clone2
+rm -rf "$DCL"; mkdir -p "$DCL"
+rm -f "$DCK" "$DBACK" "$DBACK".priv.*
+truncate -s 128M "$DBACK"
+insmod "$HERE/tmpdskfs.ko" tmpdskfs_checkpoint="$DCK" || fail "direct ckpt insmod"
+mount -t tmpdskfs "$DBACK" "$MNT" || fail "direct base mount"
+python3 - "$MNT/data" <<'PY' || fail "direct base io"
+import mmap, os, sys
+p = sys.argv[1]
+data = bytes((i * 13 + 7) & 255 for i in range(65536))
+with open(p, "wb") as f:
+    f.write(data)
+with open(p, "r+b") as f:
+    fd = f.fileno()
+    with mmap.mmap(fd, 0, prot=mmap.PROT_READ | mmap.PROT_WRITE) as m:
+        assert bytes(m[:4096]) == data[:4096]
+        m[8192:8196] = b"WRT1"
+        m.flush()
+        os.pwrite(fd, b"ENGN", 8192)
+        os.fsync(fd)
+        assert m[8192:8196] == b"ENGN", bytes(m[8192:8196])
+        os.ftruncate(fd, 32768)
+        assert os.fstat(fd).st_size == 32768
+    os.ftruncate(fd, 65536)
+got = open(p, "rb").read()
+assert got[8192:8196] == b"ENGN"
+assert got[32768:] == b"\0" * (65536 - 32768)
+PY
+umount "$MNT" || fail "direct base umount"
+DBACKSUM=$(sha256sum "$DBACK" | cut -d' ' -f1)
+mount -t tmpdskfs "$DBACK" "$MNT" || fail "direct clone1 mount"
+mount -t tmpdskfs "$DBACK" "$DCL" || fail "direct clone2 mount"
+python3 - "$MNT/data" "$DCL/data" <<'PY' || fail "direct clone cow"
+import mmap, os, sys
+p1, p2 = sys.argv[1:]
+base = open(p1, "rb").read()
+assert len(base) == 65536
+# Read-only direct mmap on clone maps the shared base page.
+with open(p2, "rb") as f:
+    with mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ) as m:
+        assert bytes(m[:4096]) == base[:4096]
+# Writable shared mmap on clone must COW (fallback), never touch base.
+with open(p1, "r+b") as f:
+    fd = f.fileno()
+    with mmap.mmap(fd, 0, prot=mmap.PROT_READ | mmap.PROT_WRITE) as m:
+        m[0:4] = b"COW!"
+        m.flush()
+        os.pwrite(fd, b"TRUN", 100)
+        os.fsync(fd)
+        assert m[100:104] == b"TRUN"
+with open(p1, "rb") as f:
+    assert f.read(4) == b"COW!"
+# Sibling clone stays on the original base data.
+with open(p2, "rb") as f:
+    other = f.read()
+    assert other[:4] == base[:4]
+    assert other[100:104] == base[100:104]
+# Sibling write/truncate stays private too.
+with open(p2, "r+b") as f:
+    f.seek(0)
+    f.write(b"NEW2")
+    f.truncate(4096)
+with open(p1, "rb") as f:
+    assert f.read(4) == b"COW!"
+    assert os.fstat(f.fileno()).st_size == 65536
+PY
+[ "$(sha256sum "$DBACK" | cut -d' ' -f1)" = "$DBACKSUM" ] || fail "direct clone modified base backing"
+umount "$DCL" || fail "direct clone2 umount"
+umount "$MNT" || fail "direct clone1 umount"
+rmmod tmpdskfs || fail "direct ckpt rmmod"
+rm -f "$DCK" "$DBACK" "$DBACK".priv.*
+rm -rf "$DCL"
 
-dmesg | grep -E "rustfs" | tee "$OUT/dmesg.txt"
+# COW allocation failure: with the private backing full, one overwrite must
+# fail and the old base data must still read back unchanged.
+stamp "== COW failure: private backing full =="
+SMALL=/tmp/tmpdskfs-small
+umount "$SMALL" 2>/dev/null || true
+rm -rf "$SMALL"
+mkdir -p "$SMALL"
+mount -t tmpfs -o size=2m tmpfs "$SMALL" || fail "small tmpfs mount"
+SMBACK=$SMALL/backing.img
+SMCKPT=$SMALL/ckpt.img
+insmod "$HERE/tmpdskfs.ko" tmpdskfs_checkpoint="$SMCKPT" || fail "small insmod"
+mount -t tmpdskfs "$SMBACK" "$MNT" || fail "small mount1"
+python3 - "$MNT/keep" <<'PY' || fail "small keep write"
+import sys
+with open(sys.argv[1], "wb") as f:
+    f.write(bytes(range(256)) * 256)	# 64 KiB
+PY
+KEEPSUM=$(sha256sum "$MNT/keep" | cut -d' ' -f1)
+umount "$MNT" || fail "small umount1"
+mount -t tmpdskfs "$SMBACK" "$MNT" || fail "small clone mount"
+# Fill the private backing (how far it gets is not the point).
+dd if=/dev/zero of="$MNT/fill" bs=64k count=64 status=none 2> /dev/null || true
+if python3 - "$MNT/keep" <<'PY'
+import sys
+with open(sys.argv[1], "r+b") as f:
+    f.seek(4096)
+    f.write(b"Q" * 4096)
+PY
+then
+	fail "overwrite succeeded with a full private backing"
+fi
+[ "$(sha256sum "$MNT/keep" | cut -d' ' -f1)" = "$KEEPSUM" ] || fail "COW failure lost data"
+umount "$MNT" || fail "small umount2"
+rmmod tmpdskfs || fail "small rmmod"
+umount "$SMALL" || fail "small tmpfs umount"
+
+# Normal writer ENOSPC: a small host tmpfs is the physical upper bound for
+# the single backing file. Once it is full, writes must fail/partially fail
+# with ENOSPC without corrupting committed data, and workspace destroy/delete
+# (unmount + remove backing) must reclaim the space so a fresh mount works.
+stamp "== normal writer ENOSPC and bulk reclaim =="
+NORM=/tmp/tmpdskfs-enospc-host
+umount "$NORM" 2>/dev/null || true
+rm -rf "$NORM"
+mkdir -p "$NORM"
+mount -t tmpfs -o size=4m tmpfs "$NORM" || fail "enospc tmpfs mount"
+insmod "$HERE/tmpdskfs.ko" || fail "enospc insmod"
+mount -t tmpdskfs "$NORM/backing.img" "$MNT" || fail "enospc mount"
+python3 - "$MNT" "$NORM" <<'PY' || fail "normal writer ENOSPC"
+import errno, hashlib, os, sys
+root, host = sys.argv[1], sys.argv[2]
+keep = os.path.join(root, "keep")
+data = bytes((i * 29 + 7) & 255 for i in range(512 * 1024))
+with open(keep, "wb") as f:
+    f.write(data)
+keep_sum = hashlib.sha256(data).hexdigest()
+
+fill = os.path.join(root, "fill")
+fd = os.open(fill, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+expected = bytearray()
+chunk_size = 64 * 1024
+err = None
+for i in range(256):
+    remaining = bytes([i & 255]) * chunk_size
+    while remaining:
+        try:
+            n = os.write(fd, remaining)
+        except OSError as e:
+            if e.errno == errno.ENOSPC:
+                err = e
+                break
+            raise
+        assert n > 0, "write returned 0 without ENOSPC"
+        expected.extend(remaining[:n])
+        remaining = remaining[n:]
+    if err is not None:
+        break
+os.close(fd)
+assert err is not None, "fill write never hit ENOSPC"
+assert len(expected) >= 1024 * 1024, f"only wrote {len(expected)} bytes"
+assert os.path.getsize(fill) == len(expected), (
+    os.path.getsize(fill), len(expected))
+with open(fill, "rb") as f:
+    assert f.read() == expected, "fill content mismatch after ENOSPC"
+with open(keep, "rb") as f:
+    assert hashlib.sha256(f.read()).hexdigest() == keep_sum, "keep changed"
+
+# An append to an already committed file must fail without altering it.
+try:
+    fd = os.open(keep, os.O_WRONLY | os.O_APPEND)
+    try:
+        n = os.write(fd, b"X" * 4096)
+        raise AssertionError(f"append wrote {n} bytes on a full host")
+    except OSError as e:
+        assert e.errno == errno.ENOSPC, e
+    finally:
+        os.close(fd)
+except AssertionError:
+    raise
+with open(keep, "rb") as f:
+    assert hashlib.sha256(f.read()).hexdigest() == keep_sum, "failed append changed keep"
+
+# The backing file's physical/logical size stays within the host tmpfs limit.
+cap = os.statvfs(host)
+limit = cap.f_blocks * cap.f_frsize
+backing = os.stat(os.path.join(host, "backing.img"))
+assert backing.st_size <= limit, (backing.st_size, limit)
+PY
+umount "$MNT" || fail "enospc umount"
+rm -f "$NORM/backing.img"
+mount -t tmpdskfs "$NORM/backing.img" "$MNT" || fail "enospc recreate mount"
+python3 - "$MNT" <<'PY' || fail "normal writer forward progress after reclaim"
+import os, sys
+root = sys.argv[1]
+assert not os.path.exists(os.path.join(root, "fill"))
+payload = bytes((i * 47 + 3) & 255 for i in range(1024 * 1024))
+with open(os.path.join(root, "fresh"), "wb") as f:
+    f.write(payload)
+with open(os.path.join(root, "fresh"), "rb") as f:
+    assert f.read() == payload
+PY
+umount "$MNT" || fail "enospc remount umount"
+rmmod tmpdskfs || fail "enospc rmmod"
+umount "$NORM" || fail "enospc host tmpfs umount"
+rm -rf "$NORM"
+
+stamp "== storage backends: multi/cpu/mem/block =="
+be_check() { # label
+	local label=$1 dir
+	dir=/tmp/tmpdskfs-be-work
+	rm -rf "$dir"; mkdir -p "$dir"
+	python3 - "$MNT" <<'PY' || fail "backend $label io"
+import mmap, os, sys
+root = sys.argv[1]
+a = os.path.join(root, "a.bin")
+data = bytes((i * 37 + 11) & 255 for i in range(200000))
+with open(a, "wb") as f:
+    f.write(data)
+assert open(a, "rb").read() == data
+with open(a, "r+b") as f:
+    f.seek(70000)
+    f.write(b"Z" * 5000)
+with open(a, "rb") as f:
+    got = f.read()
+assert got[70000:75000] == b"Z" * 5000 and len(got) == len(data)
+with open(a, "rb") as f:
+    with mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ) as m:
+        assert bytes(m[:4096]) == data[:4096]
+with open(a, "r+b") as f:
+    fd = f.fileno()
+    with mmap.mmap(fd, 0,
+                   prot=mmap.PROT_READ | mmap.PROT_WRITE) as m:
+        m[4096:4100] = b"WXYZ"
+        m.flush()
+        # Engine write while writable mapping is open must be visible.
+        os.pwrite(fd, b"ENGN", 4096)
+        os.fsync(fd)
+        assert m[4096:4100] == b"ENGN", bytes(m[4096:4100])
+        m[4096:4100] = b"BACK"
+        m.flush()
+with open(a, "rb") as f:
+    assert f.read()[4096:4100] == b"BACK"
+# same-file fsync plus a second dirty file: both stay coherent.
+b2 = os.path.join(root, "other.bin")
+with open(b2, "wb") as f:
+    f.write(b"other" * 5000)
+    f.flush()
+    os.fsync(f.fileno())
+with open(a, "r+b") as f:
+    f.seek(8192)
+    f.write(b"F" * 64)
+    f.flush()
+    os.fsync(f.fileno())
+with open(a, "rb") as f:
+    assert f.read()[8192:8256] == b"F" * 64
+with open(b2, "rb") as f:
+    assert f.read() == b"other" * 5000
+os.unlink(b2)
+# A read-only direct mapping must be coherent after an engine write.
+with open(a, "r+b") as f:
+    fd = f.fileno()
+    with mmap.mmap(fd, 0, prot=mmap.PROT_READ) as m:
+        assert m[0:4] == data[0:4]
+        os.pwrite(fd, b"COH1", 0)
+        os.fsync(fd)
+        assert m[0:4] == b"COH1", bytes(m[0:4])
+        os.pwrite(fd, b"ABCD" * 4096, 65536 - 16384)
+        assert m[65536 - 16384:65536 - 16380] == b"ABCD"
+# Truncate while a mapping is still open, then grow again.
+with open(a, "r+b") as f:
+    fd = f.fileno()
+    m = mmap.mmap(fd, 0, prot=mmap.PROT_READ | mmap.PROT_WRITE)
+    os.ftruncate(fd, 70000)
+    os.ftruncate(fd, 100000)
+    m.close()
+with open(a, "r+b") as f:
+    f.truncate(100000)
+assert os.path.getsize(a) == 100000
+with open(a, "ab") as f:
+    f.write(b"tail")
+assert os.path.getsize(a) == 100004
+os.rename(a, os.path.join(root, "b.bin"))
+assert sorted(os.listdir(root)) == ["b.bin"]
+os.unlink(os.path.join(root, "b.bin"))
+PY
+	rm -rf "$dir"
+}
+rm -f /tmp/tmpdskfs-be.img /tmp/tmpdskfs-be.img.b*
+insmod "$HERE/tmpdskfs.ko" || fail "be insmod"
+truncate -s 64M /tmp/tmpdskfs-be.img
+mount -t tmpdskfs /tmp/tmpdskfs-be.img "$MNT" || fail "be mount"
+be_check single
+python3 - "$MNT" <<'PY' || fail "mmap direct isolation/concurrency"
+import mmap, os, sys, threading
+root = sys.argv[1]
+def write_file(path, data):
+    with open(path, "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+def read_file(path):
+    with open(path, "rb") as f:
+        return f.read()
+a_path = os.path.join(root, "iso-a.bin")
+b_path = os.path.join(root, "iso-b.bin")
+c_path = os.path.join(root, "iso-c.bin")
+A = bytes((i * 13 + 1) & 255 for i in range(65536))
+B = bytes((i * 29 + 7) & 255 for i in range(65536))
+C = bytes((i * 53 + 11) & 255 for i in range(65536))
+for pth, data in ((a_path, A), (b_path, B), (c_path, C)):
+    write_file(pth, data)
+fa = open(a_path, "r+b")
+fb = open(b_path, "r+b")
+fc = open(c_path, "r+b")
+ma = mmap.mmap(fa.fileno(), 0, prot=mmap.PROT_READ | mmap.PROT_WRITE)
+mb = mmap.mmap(fb.fileno(), 0, prot=mmap.PROT_READ | mmap.PROT_WRITE)
+mc = mmap.mmap(fc.fileno(), 0, prot=mmap.PROT_READ | mmap.PROT_WRITE)
+# Adjacent dense files: writes through one mapping must not touch neighbors.
+B_mod = B
+ma[4096:8192] = b"A" * 4096
+os.pwrite(fa.fileno(), b"ENGINE-A", 12288)
+os.fsync(fa.fileno())
+assert ma[12288:12296] == b"ENGINE-A"
+assert bytes(mb[:]) == B_mod and bytes(mc[:]) == C, "mmap neighbor changed"
+mb[0:4096] = b"B" * 4096
+B_mod = b"B" * 4096 + B[4096:]
+assert bytes(mb[:]) == B_mod
+assert bytes(ma[4096:8192]) == b"A" * 4096 and bytes(mc[:]) == C
+# Truncate one file while its mapping is open; neighbors stay intact.
+os.ftruncate(fa.fileno(), 32768)
+assert os.fstat(fa.fileno()).st_size == 32768
+assert bytes(mb[:]) == B_mod and bytes(mc[:]) == C
+os.ftruncate(fa.fileno(), 65536)
+# Unlink b while mapped; create a new file at the same name. Old mapping
+# keeps its own shared pages until unmap; new file has independent data.
+old_fd = fb.fileno()
+os.unlink(b_path)
+mb[4096:8192] = b"U" * 4096
+os.pwrite(old_fd, b"UNL", 20480)
+os.fsync(old_fd)
+B_mod = b"B" * 4096 + b"U" * 4096 + B[8192:20480] + b"UNL" + B[20483:]
+assert bytes(mb[:]) == B_mod
+B2 = bytes((i * 67 + 19) & 255 for i in range(32768))
+write_file(b_path, B2)
+assert read_file(b_path) == B2
+assert bytes(mb[:]) == B_mod, "old unlinked mapping aliased new file"
+# Concurrent engine writes to c while mmap reads and neighbor a is checked.
+page_pat = [bytes([i]) * 4096 for i in range(16)]
+c_fd = fc.fileno()
+for i in range(16):
+    os.pwrite(c_fd, page_pat[i], i * 4096)
+os.fsync(c_fd)
+stop = threading.Event()
+errs = []
+lock = threading.Lock()
+def worker(idx):
+    try:
+        n = 0
+        while not stop.is_set() and n < 250:
+            pg = idx + (n % 4) * 4
+            os.pwrite(c_fd, page_pat[pg], pg * 4096)
+            if n % 25 == 0:
+                os.fsync(c_fd)
+            n += 1
+    except Exception as exc:
+        with lock:
+            errs.append(exc)
+threads = [threading.Thread(target=worker, args=(i,)) for i in range(4)]
+for t in threads:
+    t.start()
+try:
+    for _ in range(150):
+        got = bytes(mc[:])
+        if len(got) != 65536:
+            raise AssertionError(len(got))
+        for i in range(16):
+            if got[i * 4096:(i + 1) * 4096] != page_pat[i]:
+                raise AssertionError(f"page {i} corrupted")
+        if bytes(ma[:4096]) != A[:4096]:
+            raise AssertionError("neighbor a changed during c writes")
+finally:
+    stop.set()
+    for t in threads:
+        t.join()
+if errs:
+    raise AssertionError(errs)
+assert read_file(c_path) == b"".join(page_pat)
+mb.close(); fb.close()
+ma.close(); fa.close()
+mc.close(); fc.close()
+os.unlink(a_path)
+os.unlink(b_path)
+os.unlink(c_path)
+PY
+umount "$MNT" || fail "be umount"
+rmmod tmpdskfs || fail "be rmmod"
+rm -f /tmp/tmpdskfs-be.img /tmp/tmpdskfs-be.img.b*
+
+dmesg | grep -E "tmpdskfs" | tee "$OUT/dmesg.txt"
 grep -E 'WARNING:|BUG:|Oops|general protection|Unable to handle' "$OUT/dmesg.txt" \
 	> "$OUT/kernel-errors.txt" || true
 if [ -s "$OUT/kernel-errors.txt" ]; then
@@ -293,4 +1132,4 @@ if [ -s "$OUT/kernel-errors.txt" ]; then
 	cat "$OUT/kernel-errors.txt"
 	exit 1
 fi
-echo "RUSTFS_VFS_OK"
+echo "TMPDSKFS_VFS_OK"

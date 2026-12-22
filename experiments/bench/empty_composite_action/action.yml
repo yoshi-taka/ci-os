@@ -1,0 +1,10 @@
+name: Empty Composite Action
+description: Minimal composite action for measuring GitHub Actions step fixed cost.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        start=$(date +%s%N)
+        echo "empty-composite: start"
+        echo "empty-composite: end internal_us=$(( ($(date +%s%N) - start) / 1000 ))"

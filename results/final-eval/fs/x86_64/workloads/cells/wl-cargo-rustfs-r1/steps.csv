@@ -1,0 +1,7 @@
+fs,workload,rep,step,rc,elapsed_ms,elapsed_s,user_s,sys_s,maxrss_kb,fs_in_blocks,fs_out_blocks
+rustfs,cargo,1,oss-clone,0,60,0.05,0.07,0.01,12732,0,8600
+rustfs,cargo,1,oss-status,0,12,0.01,0.00,0.00,5616,0,56
+rustfs,cargo,1,oss-checkout,0,17,0.01,0.01,0.00,5636,0,56
+rustfs,cargo,1,oss-clean-build,0,7898,7.89,20.26,4.42,348512,0,981200
+rustfs,cargo,1,oss-incremental-build,0,508,0.50,0.38,0.34,270000,0,170160
+rustfs,cargo,1,oss-test,0,3960,3.95,6.60,1.32,331008,0,362032

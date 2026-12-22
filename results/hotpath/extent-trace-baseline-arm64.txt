@@ -1,0 +1,45 @@
+variant=baseline commit=0d22690 source=3e85c6c arch=arm64
+files=1449 pre_trunc_files=0 pre_trunc_exact=0 write_only=1449 trunc_only=0 writes=51028 write_bytes=400722428 overwrite_bytes=1120 new_bytes=400721308 allocs=50923 alloc_bytes=400721308 interleave_events=3008 interleave_allocs=25049 extents=36401 mapped_bytes=400721308 holes_bytes=544563 phys_gap_pairs=34824 logical_gap_pairs=128 files_gt1=196 files_gt8=55 max_extents=18954 pre_trunc_size_sum=0 pre_trunc_mapped_sum=0
+ wsize=14238,7691,7869,17518,504,481,505,1047,1029,424,55,0 offset=1666,7356,42123,216 align=11612,15578,24171
+files=388 pre_trunc_files=0 pre_trunc_exact=0 write_only=388 trunc_only=0 writes=35726 write_bytes=171832537 overwrite_bytes=128 new_bytes=171832409 allocs=35714 alloc_bytes=171832409 interleave_events=13849 interleave_allocs=26234 extents=31076 mapped_bytes=171832409 holes_bytes=113575 phys_gap_pairs=30639 logical_gap_pairs=49 files_gt1=43 files_gt8=12 max_extents=13480 pre_trunc_size_sum=0 pre_trunc_mapped_sum=0
+ wsize=9267,6390,6336,11902,224,248,250,499,580,150,4,0 offset=455,3004,32323,68 align=7571,8964,19315
+--- build top
+ino,extents,trace_size,trace_mapped,stat_size,path
+2026,18954,52137144,52106920,52137144,oss/target/debug/build/ripgrep/dee0600721c844c1/out/rg
+576,1523,4873976,4814216,4873976,oss/target/debug/build/libc/c0967435fe00f4ae/out/build_script_build
+566,1435,4783800,4746866,4783800,oss/target/debug/build/rustversion/10410799e9554da2/out/build_script_build
+620,1193,6201224,6164283,6201224,oss/target/debug/build/rustversion/b74d15a80d9660f5/out/librustversion-b74d15a80d9660f5.so
+1218,1033,4700704,4697030,4700704,oss/target/debug/build/ripgrep/b05a59eb5ab12af4/out/build_script_build
+1115,959,4777928,4733757,4777928,oss/target/debug/build/anyhow/fe39cd3e70ea97c3/out/build_script_build
+602,938,4768928,4715440,4768928,oss/target/debug/build/serde_core/e67d8febe8785334/out/build_script_build
+742,924,4767680,4712089,4767680,oss/target/debug/build/serde/33cbb515b5d6e234/out/build_script_build
+--- test top
+ino,extents,trace_size,trace_mapped,stat_size,path
+2321,13480,39343704,39312931,39343704,oss/target/debug/build/ripgrep/3cfdc80cf05d6746/out/rg-3cfdc80cf05d6746
+2466,10514,27055640,27025899,27055640,oss/target/debug/build/ripgrep/977ef281f7801282/out/integration-977ef281f7801282
+2154,3961,9319520,9318313,9319520,oss/target/debug/build/serde_derive/cfb60184cff4deb3/out/libserde_derive-cfb60184cff4deb3.so
+2094,965,4779520,4738144,4779520,oss/target/debug/build/proc-macro2/7437b68defe9b482/out/build_script_build
+2089,907,4687944,4677466,4687944,oss/target/debug/build/quote/20ed865c3e629bc1/out/build_script_build
+2142,246,16136818,16136818,16136818,oss/target/debug/incremental/rg-1j7dqmipywiu6/s-hpao27y6c1-0ff03i5-7eslodpir84v1eo536d9enp3a/dep-graph.bin
+2145,232,15153680,15153680,15153680,oss/target/debug/incremental/integration-3g1wyunky6v9h/s-hpao27y5t4-0d1ri1c-0an13d1aqwyrwm5aumxqonpxj/dep-graph.bin
+2460,176,12084105,12084105,12084105,oss/target/debug/incremental/integration-3g1wyunky6v9h/s-hpao27y5t4-0d1ri1c-0an13d1aqwyrwm5aumxqonpxj/query-cache.bin
+--- build detail
+ino=2026 path=oss/target/debug/build/ripgrep/dee0600721c844c1/out/rg top_extents=18954 top_size=52137144 top_mapped=52106920
+found=1 ino=2026 size=52137144 extents=18954 mapped=52106920 holes=30224 writes=25400 write_bytes=52106920 overwrite_bytes=0 new_bytes=52106920 allocs=25400 interleave_events=0 interleave_allocs=0 flags=9 pre_trunc_size=0 phys_gap_pairs=18943 logical_gap_pairs=10 first_write_off=64 first_write_len=560
+ino=576 path=oss/target/debug/build/libc/c0967435fe00f4ae/out/build_script_build top_extents=1523 top_size=4873976 top_mapped=4814216
+found=1 ino=576 size=4873976 extents=1523 mapped=4814216 holes=59760 writes=1595 write_bytes=4814216 overwrite_bytes=0 new_bytes=4814216 allocs=1595 interleave_events=1111 interleave_allocs=1512 flags=9 pre_trunc_size=0 phys_gap_pairs=1512 logical_gap_pairs=10 first_write_off=64 first_write_len=560
+ino=566 path=oss/target/debug/build/rustversion/10410799e9554da2/out/build_script_build top_extents=1435 top_size=4783800 top_mapped=4746866
+found=1 ino=566 size=4783800 extents=1435 mapped=4746866 holes=36934 writes=1503 write_bytes=4746866 overwrite_bytes=0 new_bytes=4746866 allocs=1503 interleave_events=1113 interleave_allocs=1603 flags=9 pre_trunc_size=0 phys_gap_pairs=1426 logical_gap_pairs=8 first_write_off=64 first_write_len=560
+ino=620 path=oss/target/debug/build/rustversion/b74d15a80d9660f5/out/librustversion-b74d15a80d9660f5.so top_extents=1193 top_size=6201224 top_mapped=6164283
+found=1 ino=620 size=6201224 extents=1193 mapped=6164283 holes=36941 writes=1873 write_bytes=6164283 overwrite_bytes=0 new_bytes=6164283 allocs=1873 interleave_events=5 interleave_allocs=6 flags=9 pre_trunc_size=0 phys_gap_pairs=1184 logical_gap_pairs=8 first_write_off=64 first_write_len=448
+--- test detail
+ino=2321 path=oss/target/debug/build/ripgrep/3cfdc80cf05d6746/out/rg-3cfdc80cf05d6746 top_extents=13480 top_size=39343704 top_mapped=39312931
+found=1 ino=2321 size=39343704 extents=13480 mapped=39312931 holes=30773 writes=15150 write_bytes=39312931 overwrite_bytes=0 new_bytes=39312931 allocs=15150 interleave_events=6728 interleave_allocs=10416 flags=9 pre_trunc_size=0 phys_gap_pairs=13467 logical_gap_pairs=12 first_write_off=64 first_write_len=560
+ino=2466 path=oss/target/debug/build/ripgrep/977ef281f7801282/out/integration-977ef281f7801282 top_extents=10514 top_size=27055640 top_mapped=27025899
+found=1 ino=2466 size=27055640 extents=10514 mapped=27025899 holes=29741 writes=10967 write_bytes=27025899 overwrite_bytes=0 new_bytes=27025899 allocs=10967 interleave_events=6727 interleave_allocs=13432 flags=9 pre_trunc_size=0 phys_gap_pairs=10502 logical_gap_pairs=11 first_write_off=64 first_write_len=560
+ino=2154 path=oss/target/debug/build/serde_derive/cfb60184cff4deb3/out/libserde_derive-cfb60184cff4deb3.so top_extents=3961 top_size=9319520 top_mapped=9318313
+found=1 ino=2154 size=9319520 extents=3961 mapped=9318313 holes=1207 writes=5088 write_bytes=9318313 overwrite_bytes=0 new_bytes=9318313 allocs=5088 interleave_events=0 interleave_allocs=0 flags=9 pre_trunc_size=0 phys_gap_pairs=3953 logical_gap_pairs=7 first_write_off=64 first_write_len=448
+ino=2094 path=oss/target/debug/build/proc-macro2/7437b68defe9b482/out/build_script_build top_extents=965 top_size=4779520 top_mapped=4738144
+found=1 ino=2094 size=4779520 extents=965 mapped=4738144 holes=41376 writes=1510 write_bytes=4738144 overwrite_bytes=0 new_bytes=4738144 allocs=1510 interleave_events=36 interleave_allocs=65 flags=9 pre_trunc_size=0 phys_gap_pairs=954 logical_gap_pairs=10 first_write_off=64 first_write_len=560
+timing build (s,user,sys,maxrss_kb): 12.23,24.69,5.01,373760
+timing test  (s,user,sys,maxrss_kb): 6.85,10.16,2.23,339508

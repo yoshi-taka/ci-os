@@ -1,0 +1,48 @@
+variant=direct rep=r1 arch=x86_64 source=3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f
+files=1452 pre_trunc_files=15 pre_trunc_exact=15 write_only=1437 trunc_only=0 writes=34812 write_bytes=404656225 overwrite_bytes=281847313 new_bytes=122808912 allocs=1542 alloc_bytes=63230650 interleave_events=1 interleave_allocs=1 extents=1776 mapped_bytes=621531834 holes_bytes=0 phys_gap_pairs=324 logical_gap_pairs=0 files_gt1=177 files_gt8=1 max_extents=9 pre_trunc_size_sum=120897976 pre_trunc_mapped_sum=121085952 extent_inserts=2098 extent_removes=93 extent_moved_bytes=10368 direct_maps=1464 direct_bytes=649863168 live_chunks=209 live_chunk_bytes=857736 ctx_size=5136
+ wsize=798,148,363,30626,298,309,311,943,960,339,58,0 offset=1674,3903,29561,15 align=30467,1687,2999
+files=389 pre_trunc_files=5 pre_trunc_exact=5 write_only=384 trunc_only=0 writes=22700 write_bytes=172520345 overwrite_bytes=141983222 new_bytes=30537123 allocs=403 alloc_bytes=24200973 interleave_events=0 interleave_allocs=0 extents=454 mapped_bytes=218334989 holes_bytes=0 phys_gap_pairs=65 logical_gap_pairs=0 files_gt1=31 files_gt8=0 max_extents=8 pre_trunc_size_sum=86526160 pre_trunc_mapped_sum=86585344 extent_inserts=560 extent_removes=34 extent_moved_bytes=3792 direct_maps=453 direct_bytes=206417920 live_chunks=240 live_chunk_bytes=984960 ctx_size=5136
+ wsize=96,35,96,21454,48,47,57,380,514,93,4,0 offset=456,1243,21120,5 align=21449,440,935
+--- metrics build
+phase=build
+wall_ns=9924839401
+logical_files=1716
+logical_bytes=464727805
+backing_apparent_bytes=4294967296
+backing_alloc_bytes=505634816
+physical_write_bytes=731140096
+extent_hist=1683,0,1506,103,41,8,16,6,1,1,1,0,0,0,0,0,0
+alloc_stats=allocs=0 frees=0
+--- metrics test
+phase=test
+wall_ns=4285833542
+logical_files=2109
+logical_bytes=637288982
+backing_apparent_bytes=4294967296
+backing_alloc_bytes=690855936
+physical_write_bytes=290525184
+extent_hist=2072,0,1864,122,44,10,20,7,2,2,1,0,0,0,0,0,0
+alloc_stats=allocs=0 frees=0
+--- status
+rc=0 wall_ns=9924839401
+rc=0 wall_ns=4285833542
+--- top build
+ino,extents,trace_size,trace_mapped,stat_size,path
+1489,9,9576938,16711732,9576938,oss/target/debug/incremental/ignore-25qupcvt1wdig/s-hpapclka17-0yjapap-ao2c7i3d0nu0d3q4pvyeppyts/dep-graph.bin
+803,8,4838683,8323152,4838683,oss/target/debug/incremental/globset-3a0iu6mm1ywbm/s-hpapckd6uq-1pxa264-1505gqaaxt15eibwoh8q0txlo/dep-graph.bin
+1113,7,5518589,8323124,5518589,oss/target/debug/incremental/grep_printer-3ewx47z0dj377/s-hpapcl6g6p-11c9jit-ehocup87kkb0054n6cevvmcej/dep-graph.bin
+1768,6,19562568,33488957,19562568,oss/target/debug/incremental/rg-1q1v9xdrmm5kc/s-hpapcm3ubg-04k5dbd-8vp9si8islye9f4a6v0giufhd/dep-graph.bin
+769,6,4853701,8388607,4853701,oss/target/debug/build/serde_core/53990ab79f2239db/out/libserde_core-53990ab79f2239db.rmeta
+716,6,4324076,8388604,4324076,oss/target/debug/build/regex-automata/9aeacd8564c8e5d1/out/libregex_automata-9aeacd8564c8e5d1.rmeta
+1129,6,3281099,4128821,3281099,oss/target/debug/incremental/grep_cli-3bfjfnxyp49lz/s-hpapcl8zlx-0q0n6la-5bu8rc4uwobodk39jnov85v72/dep-graph.bin
+1140,6,2950701,4128832,2950701,oss/target/debug/incremental/grep_regex-2sp4nfzj6vvkm/s-hpapcl9h4p-08orgr5-6dmhtp2rgycs7veko6znoid4v/dep-graph.bin
+--- top test
+ino,extents,trace_size,trace_mapped,stat_size,path
+2149,8,16153385,16711741,16153385,oss/target/debug/incremental/rg-0u09qe1vbt41o/s-hpapcq5y7v-175dbhg-ehhvu9t54wfr82ruuuejoejad/dep-graph.bin
+2152,7,15148589,16711762,15148589,oss/target/debug/incremental/integration-2pk7d7dq5u4qt/s-hpapcq5xsk-0xgvz3y-0f6viut63w8iz5l001u9hz6v2/dep-graph.bin
+2369,6,39881688,39895040,39881688,oss/target/debug/build/ripgrep/3320e614cb1800bf/out/rg-3320e614cb1800bf
+2473,5,28088096,28098560,28088096,oss/target/debug/build/ripgrep/f43e7eaab7db57cd/out/integration-f43e7eaab7db57cd
+2161,5,9290720,9302016,9290720,oss/target/debug/build/serde_derive/037838a5fdb99693/out/libserde_derive-037838a5fdb99693.so
+2087,5,4661304,4673536,4661304,oss/target/debug/build/proc-macro2/34d23cece63dbdfb/out/build_script_build
+2100,5,4604352,4616192,4604352,oss/target/debug/build/quote/82c948f3dc162331/out/build_script_build
+2467,4,12084493,16777204,12084493,oss/target/debug/incremental/integration-2pk7d7dq5u4qt/s-hpapcq5xsk-0xgvz3y-0f6viut63w8iz5l001u9hz6v2/query-cache.bin

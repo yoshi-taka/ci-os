@@ -1,0 +1,48 @@
+variant=base rep=r1 arch=x86_64 source=3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f
+files=1452 pre_trunc_files=15 pre_trunc_exact=15 write_only=1437 trunc_only=0 writes=34809 write_bytes=404636980 overwrite_bytes=1152 new_bytes=404635828 allocs=34701 alloc_bytes=404635828 interleave_events=529 interleave_allocs=198609 extents=3954 mapped_bytes=404635828 holes_bytes=106496 phys_gap_pairs=2501 logical_gap_pairs=1 files_gt1=185 files_gt8=41 max_extents=298 pre_trunc_size_sum=120896800 pre_trunc_mapped_sum=120790304 extent_inserts=33580 extent_removes=29399 extent_moved_bytes=2759856 direct_maps=0 direct_bytes=0 live_chunks=229 live_chunk_bytes=939816 ctx_size=5136
+ wsize=796,147,363,30628,297,309,311,943,960,339,58,0 offset=1674,3903,29559,15 align=30466,1687,2998
+files=389 pre_trunc_files=5 pre_trunc_exact=5 write_only=384 trunc_only=0 writes=22700 write_bytes=172516993 overwrite_bytes=128 new_bytes=172516865 allocs=22688 alloc_bytes=172516865 interleave_events=336 interleave_allocs=35291 extents=1275 mapped_bytes=172516865 holes_bytes=40960 phys_gap_pairs=883 logical_gap_pairs=3 files_gt1=41 files_gt8=6 max_extents=246 pre_trunc_size_sum=86525088 pre_trunc_mapped_sum=86484128 extent_inserts=22427 extent_removes=21078 extent_moved_bytes=1985760 direct_maps=0 direct_bytes=0 live_chunks=265 live_chunk_bytes=1087560 ctx_size=5136
+ wsize=96,35,96,21454,48,47,57,380,514,93,4,0 offset=456,1244,21119,5 align=21449,442,933
+--- metrics build
+phase=build
+wall_ns=7883668427
+logical_files=1716
+logical_bytes=464711340
+backing_apparent_bytes=4294967296
+backing_alloc_bytes=509509632
+physical_write_bytes=704172032
+extent_hist=1683,0,1498,82,14,7,24,9,1,7,1,1,1,1,3,3,31
+alloc_stats=allocs=0 frees=0
+--- metrics test
+phase=test
+wall_ns=3964918119
+logical_files=2109
+logical_bytes=637269165
+backing_apparent_bytes=4294967296
+backing_alloc_bytes=696549376
+physical_write_bytes=288079872
+extent_hist=2072,0,1846,106,15,9,26,10,5,8,1,1,1,1,3,3,37
+alloc_stats=allocs=0 frees=0
+--- status
+rc=0 wall_ns=7883668427
+rc=0 wall_ns=3964918119
+--- top build
+ino,extents,trace_size,trace_mapped,stat_size,path
+1768,298,19562568,19562568,19562568,oss/target/debug/incremental/rg-1q1v9xdrmm5kc/s-hpapcx5916-12ep4mo-d3jw4wllej7rylono9rg78vsl/dep-graph.bin
+1765,190,16671998,16671998,16671998,oss/target/debug/build/ignore/4b291a7594dd9834/out/libignore-4b291a7594dd9834.rlib
+1472,147,9576938,9576938,9576938,oss/target/debug/incremental/ignore-25qupcvt1wdig/s-hpapcwl47u-101ejwa-ciggl6q5mj0zlr9xaqgb10ora/dep-graph.bin
+1138,128,5575056,5575056,5575056,oss/target/debug/build/globset/5615116424fc121e/out/libglobset-5615116424fc121e.rlib
+1384,111,3183814,3183814,3183814,oss/target/debug/build/grep-cli/d2dbbc07ab23d2f6/out/libgrep_cli-d2dbbc07ab23d2f6.rlib
+2027,107,7284929,7284929,7284929,oss/target/debug/incremental/rg-1q1v9xdrmm5kc/s-hpapcx5916-12ep4mo-d3jw4wllej7rylono9rg78vsl/query-cache.bin
+1038,85,5518589,5518589,5518589,oss/target/debug/incremental/grep_printer-3ewx47z0dj377/s-hpapcw2z7d-0akuoxu-866ls5fmxqoxetfp7m95r6j8x/dep-graph.bin
+1451,85,2959612,2959612,2959612,oss/target/debug/build/grep-printer/b3e9dcd144ae5fc8/out/libgrep_printer-b3e9dcd144ae5fc8.rlib
+--- top test
+ino,extents,trace_size,trace_mapped,stat_size,path
+2149,246,16153385,16153385,16153385,oss/target/debug/incremental/rg-0u09qe1vbt41o/s-hpapd10pbp-0agfjlh-1g0bd87ia5ve44bj3l1t7kpm3/dep-graph.bin
+2152,232,15148589,15148589,15148589,oss/target/debug/incremental/integration-2pk7d7dq5u4qt/s-hpapd10owj-0nfdmr3-4lhg3ywl8ydua90x0r4yfm1gl/dep-graph.bin
+2467,178,12084495,12084495,12084495,oss/target/debug/incremental/integration-2pk7d7dq5u4qt/s-hpapd10owj-0nfdmr3-4lhg3ywl8ydua90x0r4yfm1gl/query-cache.bin
+2317,108,7353178,7353178,7353178,oss/target/debug/incremental/rg-0u09qe1vbt41o/s-hpapd10pbp-0agfjlh-1g0bd87ia5ve44bj3l1t7kpm3/query-cache.bin
+2130,32,2301219,2301219,2301219,oss/target/debug/build/syn/6bdb14ef650fb4b2/out/libsyn-6bdb14ef650fb4b2.rmeta
+2151,20,6409782,6409782,6409782,oss/target/debug/build/syn/6bdb14ef650fb4b2/out/libsyn-6bdb14ef650fb4b2.rlib
+2127,8,1251676,1251676,1251676,oss/target/debug/build/proc-macro2/737264d98c76bba8/out/libproc_macro2-737264d98c76bba8.rlib
+2339,7,39881040,39868752,39881040,oss/target/debug/build/ripgrep/3320e614cb1800bf/out/rg-3320e614cb1800bf

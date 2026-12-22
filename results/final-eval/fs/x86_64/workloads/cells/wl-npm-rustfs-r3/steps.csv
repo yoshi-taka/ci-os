@@ -1,0 +1,2 @@
+fs,workload,rep,step,rc,elapsed_ms,elapsed_s,user_s,sys_s,maxrss_kb,fs_in_blocks,fs_out_blocks
+rustfs,npm,3,npm-ci,0,808,0.80,0.94,0.46,230816,0,158864

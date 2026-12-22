@@ -1,0 +1,23 @@
+phase=after-test
+condition=rustfs
+timestamp_ns=1797888220308741563
+workspace=/home/runner/work/ci-os/ci-os
+cgroup=/sys/fs/cgroup/system.slice/hosted-compute-agent.service
+workspace_files=3156
+workspace_du_apparent=8020085
+workspace_du_allocated=1024
+backing_apparent=4294967296
+backing_allocated=8519680
+root_df_used=0
+root_df_avail=0
+cg_memory_current=481214464
+cg_memory_peak=575270912
+cg_memory_max=max
+cg_memory_events=low 0;high 0;max 0;oom 0;oom_kill 0;oom_group_kill 0;sock_throttled 0;
+MemTotal:       16078388 kB
+MemAvailable:   15127656 kB
+Cached:           781620 kB
+SwapCached:            0 kB
+Dirty:             17692 kB
+Writeback:             0 kB
+WritebackTmp:          0 kB

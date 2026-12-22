@@ -1,0 +1,4 @@
+workload,fs,reps,locks,extents,backing_calls,copy_events,copy_bytes,bounce_bytes,temp_alloc_bytes
+cargo,rustfs,3,224480,197727,127366,127366,995247859,0,0
+npm,rustfs,3,34517,16210,8122,8122,77486543,0,0
+pnpm,rustfs,3,32538,9284,4899,4899,77550278,0,0

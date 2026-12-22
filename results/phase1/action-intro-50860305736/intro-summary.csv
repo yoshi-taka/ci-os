@@ -1,0 +1,5 @@
+variant,arch,samples,download_min_ms,download_median_ms,download_max_ms,local_min_ms,local_median_ms,local_max_ms,total_min_ms,total_median_ms,total_max_ms,additional_target_ms,total_target_ms,additional_meets_target,total_meets_target
+bundled,arm64,3,0.0,0.0,0.0,38.3,42.6,43.5,51.2,56.6,58.5,100,1000,true,true
+bundled,x86_64,3,0.0,0.0,0.0,53.3,56.4,64.1,67.6,70.9,86.8,100,1000,true,true
+fetch,arm64,3,299.1,414.5,482.8,23.6,37.1,38.2,352.3,469.9,516.1,100,1000,true,true
+fetch,x86_64,3,275.5,338.4,735.7,38.9,45.5,93.4,339.3,393.3,846.9,100,1000,true,true

@@ -1,0 +1,29 @@
+date=Sun Dec 20 15:38:04 UTC 2026
+paranoid=4
+/usr/bin/perf
+perf version 7.0.14
+breakpoint
+kprobe
+msr
+software
+tracepoint
+uprobe
+FAIL cycles
+FAIL instructions
+FAIL cache-references
+FAIL cache-misses
+FAIL L1-dcache-loads
+FAIL L1-dcache-load-misses
+FAIL L1-icache-load-misses
+FAIL LLC-loads
+FAIL LLC-load-misses
+FAIL dTLB-loads
+FAIL dTLB-load-misses
+FAIL branch-instructions
+FAIL branch-misses
+OK page-faults
+OK minor-faults
+OK major-faults
+OK context-switches
+OK cpu-clock
+OK task-clock

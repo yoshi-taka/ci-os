@@ -1,0 +1,6 @@
+fs,workload,rep,step,rc,elapsed_ms,elapsed_s,user_s,sys_s,maxrss_kb,fs_in_blocks,fs_out_blocks
+tmpfs,git,4,git-clone,0,296,0.29,0.04,0.24,6764,0,0
+tmpfs,git,4,git-status,0,159,0.15,0.12,0.04,6308,0,0
+tmpfs,git,4,git-checkout,0,306,0.30,0.21,0.09,6512,0,0
+tmpfs,git,4,git-worktree,0,187,0.18,0.05,0.12,6608,0,0
+tmpfs,git,4,git-worktree-remove,0,63,0.06,0.00,0.05,4316,0,0

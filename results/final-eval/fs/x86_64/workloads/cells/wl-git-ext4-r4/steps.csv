@@ -1,0 +1,6 @@
+fs,workload,rep,step,rc,elapsed_ms,elapsed_s,user_s,sys_s,maxrss_kb,fs_in_blocks,fs_out_blocks
+ext4,git,4,git-clone,0,394,0.39,0.06,0.33,6608,0,229112
+ext4,git,4,git-status,0,97,0.09,0.06,0.03,6636,0,1008
+ext4,git,4,git-checkout,0,173,0.17,0.13,0.04,6288,0,1008
+ext4,git,4,git-worktree,0,230,0.22,0.04,0.18,6564,0,185528
+ext4,git,4,git-worktree-remove,0,105,0.10,0.00,0.09,4380,0,0

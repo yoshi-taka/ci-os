@@ -1,0 +1,1540 @@
+isolation-rustfs-only-x86_64-r1	Set up job	﻿2026-12-21T22:30:01.4345946Z Current runner version: '2.338.2'
+isolation-rustfs-only-x86_64-r1	Set up job	2026-12-21T22:30:01.4375573Z ##[group]Runner Image Provisioner
+isolation-rustfs-only-x86_64-r1	Set up job	2026-12-21T22:30:01.4376440Z Hosted Compute Agent
+isolation-rustfs-only-x86_64-r1	Set up job	2026-12-21T22:30:01.4377064Z Version: 20261111.635
+isolation-rustfs-only-x86_64-r1	Set up job	2026-12-21T22:30:01.4377642Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+isolation-rustfs-only-x86_64-r1	Set up job	2026-12-21T22:30:01.4378355Z Build Date: 2026-11-11T01:49:01Z
+isolation-rustfs-only-x86_64-r1	Set up job	2026-12-21T22:30:01.4378988Z Worker ID: {2300ea8a-7c26-40d1-a479-91c793ffe9df}
+isolation-rustfs-only-x86_64-r1	Set up job	2026-12-21T22:30:01.4379905Z Region: eastus
+isolation-rustfs-only-x86_64-r1	Set up job	2026-12-21T22:30:01.4380576Z Cloud: Azure
+isolation-rustfs-only-x86_64-r1	Set up job	2026-12-21T22:30:01.4381075Z ##[endgroup]
+isolation-rustfs-only-x86_64-r1	Set up job	2026-12-21T22:30:01.4382591Z ##[group]Operating System
+isolation-rustfs-only-x86_64-r1	Set up job	2026-12-21T22:30:01.4383174Z Ubuntu
+isolation-rustfs-only-x86_64-r1	Set up job	2026-12-21T22:30:01.4383597Z 24.04.5
+isolation-rustfs-only-x86_64-r1	Set up job	2026-12-21T22:30:01.4384087Z LTS
+isolation-rustfs-only-x86_64-r1	Set up job	2026-12-21T22:30:01.4384552Z ##[endgroup]
+isolation-rustfs-only-x86_64-r1	Set up job	2026-12-21T22:30:01.4385036Z ##[group]Runner Image
+isolation-rustfs-only-x86_64-r1	Set up job	2026-12-21T22:30:01.4385629Z Image: ubuntu-24.04
+isolation-rustfs-only-x86_64-r1	Set up job	2026-12-21T22:30:01.4386151Z Version: 20261129.29.1
+isolation-rustfs-only-x86_64-r1	Set up job	2026-12-21T22:30:01.4387147Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24/20261129.29/images/ubuntu/Ubuntu2404-Readme.md
+isolation-rustfs-only-x86_64-r1	Set up job	2026-12-21T22:30:01.4388896Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24%2F20261129.29
+isolation-rustfs-only-x86_64-r1	Set up job	2026-12-21T22:30:01.4390100Z ##[endgroup]
+isolation-rustfs-only-x86_64-r1	Set up job	2026-12-21T22:30:01.4391145Z ##[group]GITHUB_TOKEN Permissions
+isolation-rustfs-only-x86_64-r1	Set up job	2026-12-21T22:30:01.4393471Z Contents: read
+isolation-rustfs-only-x86_64-r1	Set up job	2026-12-21T22:30:01.4394071Z Metadata: read
+isolation-rustfs-only-x86_64-r1	Set up job	2026-12-21T22:30:01.4394673Z ##[endgroup]
+isolation-rustfs-only-x86_64-r1	Set up job	2026-12-21T22:30:01.4396708Z Secret source: Actions
+isolation-rustfs-only-x86_64-r1	Set up job	2026-12-21T22:30:01.4398117Z Cache mode: write
+isolation-rustfs-only-x86_64-r1	Set up job	2026-12-21T22:30:01.4399120Z Prepare workflow directory
+isolation-rustfs-only-x86_64-r1	Set up job	2026-12-21T22:30:01.4733326Z Prepare all required actions
+isolation-rustfs-only-x86_64-r1	Set up job	2026-12-21T22:30:01.4809830Z Getting action download info
+isolation-rustfs-only-x86_64-r1	Set up job	2026-12-21T22:30:01.7362644Z Download action repository 'yoshi-taka/ci-os@instant-clone-kernel' (SHA:7a5277d022e83899444481e00d9052bda2d0d5f9)
+isolation-rustfs-only-x86_64-r1	Set up job	2026-12-21T22:30:02.1639849Z Complete job name: isolation-rustfs-only-x86_64-r1
+isolation-rustfs-only-x86_64-r1	tmpdskfs-only	﻿2026-12-21T22:30:02.2341690Z ##[group]Run yoshi-taka/ci-os@instant-clone-kernel
+isolation-rustfs-only-x86_64-r1	tmpdskfs-only	2026-12-21T22:30:02.2342495Z with:
+isolation-rustfs-only-x86_64-r1	tmpdskfs-only	2026-12-21T22:30:02.2343033Z   mount-point: /home/runner/work/_temp/ws
+isolation-rustfs-only-x86_64-r1	tmpdskfs-only	2026-12-21T22:30:02.2343642Z   fallback: false
+isolation-rustfs-only-x86_64-r1	tmpdskfs-only	2026-12-21T22:30:02.2344078Z   reuse-backing: false
+isolation-rustfs-only-x86_64-r1	tmpdskfs-only	2026-12-21T22:30:02.2344616Z ##[endgroup]
+isolation-rustfs-only-x86_64-r1	tmpdskfs-only	2026-12-21T22:30:02.4383449Z rustfs-action: hash_ms=4.3
+isolation-rustfs-only-x86_64-r1	tmpdskfs-only	2026-12-21T22:30:02.4395887Z rustfs-action: modinfo_ms=2.8
+isolation-rustfs-only-x86_64-r1	tmpdskfs-only	2026-12-21T22:30:02.4512339Z rustfs-action: sigstore_verify_ms=9.9
+isolation-rustfs-only-x86_64-r1	tmpdskfs-only	2026-12-21T22:30:02.4513341Z rustfs-action: verify_ms=32.7
+isolation-rustfs-only-x86_64-r1	tmpdskfs-only	2026-12-21T22:30:02.4514828Z Using bundled module rustfs_probe-7.0.0-1020-azure-x86_64-r1.ko (a31695a1ce232df416760dd918fca22122c471ce0b61aea4d07a96df68c8e64c)
+isolation-rustfs-only-x86_64-r1	tmpdskfs-only	2026-12-21T22:30:02.4609355Z rustfs-action: insmod_ms=9.5
+isolation-rustfs-only-x86_64-r1	tmpdskfs-only	2026-12-21T22:30:02.4693551Z rustfs-action: mount_ms=7.2
+isolation-rustfs-only-x86_64-r1	tmpdskfs-only	2026-12-21T22:30:02.4763448Z RustFS workspace mounted at /home/runner/work/_temp/ws (module-source=prebuilt, module-origin=bundled, verify_ms=32.7;insmod_ms=9.5;mount_ms=7.2;total_ms=63.6)
+isolation-rustfs-only-x86_64-r1	record rustfs outputs	﻿2026-12-21T22:30:02.4945541Z ##[group]Run echo "variant=rustfs-only arch=x86_64 rep=1"
+isolation-rustfs-only-x86_64-r1	record rustfs outputs	2026-12-21T22:30:02.4946301Z ^[[36;1mecho "variant=rustfs-only arch=x86_64 rep=1"^[[0m
+isolation-rustfs-only-x86_64-r1	record rustfs outputs	2026-12-21T22:30:02.4947315Z ^[[36;1mecho "mounted=true source=prebuilt origin=bundled timings=verify_ms=32.7;insmod_ms=9.5;mount_ms=7.2;total_ms=63.5"^[[0m
+isolation-rustfs-only-x86_64-r1	record rustfs outputs	2026-12-21T22:30:02.4981022Z shell: /usr/bin/bash -e {0}
+isolation-rustfs-only-x86_64-r1	record rustfs outputs	2026-12-21T22:30:02.4981585Z ##[endgroup]
+isolation-rustfs-only-x86_64-r1	record rustfs outputs	2026-12-21T22:30:02.5050561Z variant=rustfs-only arch=x86_64 rep=1
+isolation-rustfs-only-x86_64-r1	record rustfs outputs	2026-12-21T22:30:02.5051989Z mounted=true source=prebuilt origin=bundled timings=verify_ms=32.7;insmod_ms=9.5;mount_ms=7.2;total_ms=63.5
+isolation-rustfs-only-x86_64-r1	normal-shell-after-rustfs	﻿2026-12-21T22:30:02.5094599Z ##[group]Run echo normal-shell-after-rustfs
+isolation-rustfs-only-x86_64-r1	normal-shell-after-rustfs	2026-12-21T22:30:02.5095377Z ^[[36;1mecho normal-shell-after-rustfs^[[0m
+isolation-rustfs-only-x86_64-r1	normal-shell-after-rustfs	2026-12-21T22:30:02.5121325Z shell: /usr/bin/bash -e {0}
+isolation-rustfs-only-x86_64-r1	normal-shell-after-rustfs	2026-12-21T22:30:02.5121821Z ##[endgroup]
+isolation-rustfs-only-x86_64-r1	normal-shell-after-rustfs	2026-12-21T22:30:02.5167539Z normal-shell-after-rustfs
+isolation-rustfs-only-x86_64-r1	Post tmpdskfs-only	﻿2026-12-21T22:30:02.5253278Z Post job cleanup.
+isolation-rustfs-only-x86_64-r1	Complete job	﻿2026-12-21T22:30:02.5975441Z Cleaning up orphan processes
+isolation-rustfs-only-x86_64-r3	Set up job	﻿2026-12-21T22:30:02.6601062Z Current runner version: '2.338.2'
+isolation-rustfs-only-x86_64-r3	Set up job	2026-12-21T22:30:02.6621684Z ##[group]Runner Image Provisioner
+isolation-rustfs-only-x86_64-r3	Set up job	2026-12-21T22:30:02.6622479Z Hosted Compute Agent
+isolation-rustfs-only-x86_64-r3	Set up job	2026-12-21T22:30:02.6622920Z Version: 20261111.635
+isolation-rustfs-only-x86_64-r3	Set up job	2026-12-21T22:30:02.6623379Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+isolation-rustfs-only-x86_64-r3	Set up job	2026-12-21T22:30:02.6623953Z Build Date: 2026-11-11T01:49:01Z
+isolation-rustfs-only-x86_64-r3	Set up job	2026-12-21T22:30:02.6624458Z Worker ID: {82bdeb23-b2dc-4c5c-9fba-b39c7aa68624}
+isolation-rustfs-only-x86_64-r3	Set up job	2026-12-21T22:30:02.6625011Z Region: us-west-2
+isolation-rustfs-only-x86_64-r3	Set up job	2026-12-21T22:30:02.6625681Z Cloud: AWS
+isolation-rustfs-only-x86_64-r3	Set up job	2026-12-21T22:30:02.6626080Z ##[endgroup]
+isolation-rustfs-only-x86_64-r3	Set up job	2026-12-21T22:30:02.6627107Z ##[group]Operating System
+isolation-rustfs-only-x86_64-r3	Set up job	2026-12-21T22:30:02.6627557Z Ubuntu
+isolation-rustfs-only-x86_64-r3	Set up job	2026-12-21T22:30:02.6627989Z 24.04.5
+isolation-rustfs-only-x86_64-r3	Set up job	2026-12-21T22:30:02.6628382Z LTS
+isolation-rustfs-only-x86_64-r3	Set up job	2026-12-21T22:30:02.6628752Z ##[endgroup]
+isolation-rustfs-only-x86_64-r3	Set up job	2026-12-21T22:30:02.6629163Z ##[group]Runner Image
+isolation-rustfs-only-x86_64-r3	Set up job	2026-12-21T22:30:02.6629598Z Image: ubuntu-24.04
+isolation-rustfs-only-x86_64-r3	Set up job	2026-12-21T22:30:02.6630020Z Version: 20261129.29.1
+isolation-rustfs-only-x86_64-r3	Set up job	2026-12-21T22:30:02.6630856Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24/20261129.29/images/ubuntu/Ubuntu2404-Readme.md
+isolation-rustfs-only-x86_64-r3	Set up job	2026-12-21T22:30:02.6632140Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24%2F20261129.29
+isolation-rustfs-only-x86_64-r3	Set up job	2026-12-21T22:30:02.6632843Z ##[endgroup]
+isolation-rustfs-only-x86_64-r3	Set up job	2026-12-21T22:30:02.6633658Z ##[group]GITHUB_TOKEN Permissions
+isolation-rustfs-only-x86_64-r3	Set up job	2026-12-21T22:30:02.6635487Z Contents: read
+isolation-rustfs-only-x86_64-r3	Set up job	2026-12-21T22:30:02.6635954Z Metadata: read
+isolation-rustfs-only-x86_64-r3	Set up job	2026-12-21T22:30:02.6636406Z ##[endgroup]
+isolation-rustfs-only-x86_64-r3	Set up job	2026-12-21T22:30:02.6637993Z Secret source: Actions
+isolation-rustfs-only-x86_64-r3	Set up job	2026-12-21T22:30:02.6638664Z Cache mode: write
+isolation-rustfs-only-x86_64-r3	Set up job	2026-12-21T22:30:02.6639442Z Prepare workflow directory
+isolation-rustfs-only-x86_64-r3	Set up job	2026-12-21T22:30:02.6874571Z Prepare all required actions
+isolation-rustfs-only-x86_64-r3	Set up job	2026-12-21T22:30:02.6928833Z Getting action download info
+isolation-rustfs-only-x86_64-r3	Set up job	2026-12-21T22:30:03.1296371Z Download action repository 'yoshi-taka/ci-os@instant-clone-kernel' (SHA:7a5277d022e83899444481e00d9052bda2d0d5f9)
+isolation-rustfs-only-x86_64-r3	Set up job	2026-12-21T22:30:04.6770283Z Complete job name: isolation-rustfs-only-x86_64-r3
+isolation-rustfs-only-x86_64-r3	tmpdskfs-only	﻿2026-12-21T22:30:04.7417867Z ##[group]Run yoshi-taka/ci-os@instant-clone-kernel
+isolation-rustfs-only-x86_64-r3	tmpdskfs-only	2026-12-21T22:30:04.7418722Z with:
+isolation-rustfs-only-x86_64-r3	tmpdskfs-only	2026-12-21T22:30:04.7419375Z   mount-point: /home/runner/work/_temp/ws
+isolation-rustfs-only-x86_64-r3	tmpdskfs-only	2026-12-21T22:30:04.7420001Z   fallback: false
+isolation-rustfs-only-x86_64-r3	tmpdskfs-only	2026-12-21T22:30:04.7420452Z   reuse-backing: false
+isolation-rustfs-only-x86_64-r3	tmpdskfs-only	2026-12-21T22:30:04.7421057Z ##[endgroup]
+isolation-rustfs-only-x86_64-r3	tmpdskfs-only	2026-12-21T22:30:06.7637884Z rustfs-action: hash_ms=5.1
+isolation-rustfs-only-x86_64-r3	tmpdskfs-only	2026-12-21T22:30:06.7644704Z rustfs-action: modinfo_ms=2.2
+isolation-rustfs-only-x86_64-r3	tmpdskfs-only	2026-12-21T22:30:06.7830829Z rustfs-action: sigstore_verify_ms=16.7
+isolation-rustfs-only-x86_64-r3	tmpdskfs-only	2026-12-21T22:30:06.7831622Z rustfs-action: verify_ms=42.8
+isolation-rustfs-only-x86_64-r3	tmpdskfs-only	2026-12-21T22:30:06.7832351Z Using bundled module rustfs_probe-7.0.0-1018-aws-x86_64-r1.ko (24732db55cb9767b50efc45c79bc3cee6ff13afe735be3cd1fcf7bdb1ae7dd4d)
+isolation-rustfs-only-x86_64-r3	tmpdskfs-only	2026-12-21T22:30:06.7928049Z rustfs-action: insmod_ms=9.8
+isolation-rustfs-only-x86_64-r3	tmpdskfs-only	2026-12-21T22:30:06.8005189Z rustfs-action: mount_ms=7.5
+isolation-rustfs-only-x86_64-r3	tmpdskfs-only	2026-12-21T22:30:06.8084047Z RustFS workspace mounted at /home/runner/work/_temp/ws (module-source=prebuilt, module-origin=bundled, verify_ms=42.8;insmod_ms=9.8;mount_ms=7.5;total_ms=75.6)
+isolation-rustfs-only-x86_64-r3	record rustfs outputs	﻿2026-12-21T22:30:06.8253725Z ##[group]Run echo "variant=rustfs-only arch=x86_64 rep=3"
+isolation-rustfs-only-x86_64-r3	record rustfs outputs	2026-12-21T22:30:06.8254254Z ^[[36;1mecho "variant=rustfs-only arch=x86_64 rep=3"^[[0m
+isolation-rustfs-only-x86_64-r3	record rustfs outputs	2026-12-21T22:30:06.8254866Z ^[[36;1mecho "mounted=true source=prebuilt origin=bundled timings=verify_ms=42.8;insmod_ms=9.8;mount_ms=7.5;total_ms=75.6"^[[0m
+isolation-rustfs-only-x86_64-r3	record rustfs outputs	2026-12-21T22:30:07.2294578Z shell: /usr/bin/bash -e {0}
+isolation-rustfs-only-x86_64-r3	record rustfs outputs	2026-12-21T22:30:07.2295102Z ##[endgroup]
+isolation-rustfs-only-x86_64-r3	record rustfs outputs	2026-12-21T22:30:07.2367308Z variant=rustfs-only arch=x86_64 rep=3
+isolation-rustfs-only-x86_64-r3	record rustfs outputs	2026-12-21T22:30:07.2369063Z mounted=true source=prebuilt origin=bundled timings=verify_ms=42.8;insmod_ms=9.8;mount_ms=7.5;total_ms=75.6
+isolation-rustfs-only-x86_64-r3	normal-shell-after-rustfs	﻿2026-12-21T22:30:07.2401776Z ##[group]Run echo normal-shell-after-rustfs
+isolation-rustfs-only-x86_64-r3	normal-shell-after-rustfs	2026-12-21T22:30:07.2402162Z ^[[36;1mecho normal-shell-after-rustfs^[[0m
+isolation-rustfs-only-x86_64-r3	normal-shell-after-rustfs	2026-12-21T22:30:07.2431692Z shell: /usr/bin/bash -e {0}
+isolation-rustfs-only-x86_64-r3	normal-shell-after-rustfs	2026-12-21T22:30:07.2432019Z ##[endgroup]
+isolation-rustfs-only-x86_64-r3	normal-shell-after-rustfs	2026-12-21T22:30:07.2476337Z normal-shell-after-rustfs
+isolation-rustfs-only-x86_64-r3	Post tmpdskfs-only	﻿2026-12-21T22:30:07.2542389Z Post job cleanup.
+isolation-rustfs-only-x86_64-r3	Complete job	﻿2026-12-21T22:30:07.3224996Z Cleaning up orphan processes
+isolation-runner-only-x86_64-r2	Set up job	﻿2026-12-21T22:30:02.1146385Z Current runner version: '2.338.2'
+isolation-runner-only-x86_64-r2	Set up job	2026-12-21T22:30:02.1175569Z ##[group]Runner Image Provisioner
+isolation-runner-only-x86_64-r2	Set up job	2026-12-21T22:30:02.1176618Z Hosted Compute Agent
+isolation-runner-only-x86_64-r2	Set up job	2026-12-21T22:30:02.1177203Z Version: 20261111.635
+isolation-runner-only-x86_64-r2	Set up job	2026-12-21T22:30:02.1177906Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+isolation-runner-only-x86_64-r2	Set up job	2026-12-21T22:30:02.1178620Z Build Date: 2026-11-11T01:49:01Z
+isolation-runner-only-x86_64-r2	Set up job	2026-12-21T22:30:02.1179436Z Worker ID: {6f000f85-baa0-4b74-93e7-19552cda18a7}
+isolation-runner-only-x86_64-r2	Set up job	2026-12-21T22:30:02.1180551Z Region: southcentralus
+isolation-runner-only-x86_64-r2	Set up job	2026-12-21T22:30:02.1181314Z Cloud: Azure
+isolation-runner-only-x86_64-r2	Set up job	2026-12-21T22:30:02.1182059Z ##[endgroup]
+isolation-runner-only-x86_64-r2	Set up job	2026-12-21T22:30:02.1184000Z ##[group]Operating System
+isolation-runner-only-x86_64-r2	Set up job	2026-12-21T22:30:02.1184848Z Ubuntu
+isolation-runner-only-x86_64-r2	Set up job	2026-12-21T22:30:02.1185617Z 24.04.5
+isolation-runner-only-x86_64-r2	Set up job	2026-12-21T22:30:02.1186263Z LTS
+isolation-runner-only-x86_64-r2	Set up job	2026-12-21T22:30:02.1187067Z ##[endgroup]
+isolation-runner-only-x86_64-r2	Set up job	2026-12-21T22:30:02.1187858Z ##[group]Runner Image
+isolation-runner-only-x86_64-r2	Set up job	2026-12-21T22:30:02.1188721Z Image: ubuntu-24.04
+isolation-runner-only-x86_64-r2	Set up job	2026-12-21T22:30:02.1189566Z Version: 20261129.29.1
+isolation-runner-only-x86_64-r2	Set up job	2026-12-21T22:30:02.1191226Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24/20261129.29/images/ubuntu/Ubuntu2404-Readme.md
+isolation-runner-only-x86_64-r2	Set up job	2026-12-21T22:30:02.1193515Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24%2F20261129.29
+isolation-runner-only-x86_64-r2	Set up job	2026-12-21T22:30:02.1194429Z ##[endgroup]
+isolation-runner-only-x86_64-r2	Set up job	2026-12-21T22:30:02.1195544Z ##[group]GITHUB_TOKEN Permissions
+isolation-runner-only-x86_64-r2	Set up job	2026-12-21T22:30:02.1199574Z Contents: read
+isolation-runner-only-x86_64-r2	Set up job	2026-12-21T22:30:02.1200657Z Metadata: read
+isolation-runner-only-x86_64-r2	Set up job	2026-12-21T22:30:02.1201296Z ##[endgroup]
+isolation-runner-only-x86_64-r2	Set up job	2026-12-21T22:30:02.1203788Z Secret source: Actions
+isolation-runner-only-x86_64-r2	Set up job	2026-12-21T22:30:02.1204733Z Cache mode: write
+isolation-runner-only-x86_64-r2	Set up job	2026-12-21T22:30:02.1205808Z Prepare workflow directory
+isolation-runner-only-x86_64-r2	Set up job	2026-12-21T22:30:02.1544683Z Prepare all required actions
+isolation-runner-only-x86_64-r2	Set up job	2026-12-21T22:30:02.1665125Z Complete job name: isolation-runner-only-x86_64-r2
+isolation-runner-only-x86_64-r2	normal-shell-1	﻿2026-12-21T22:30:02.2725560Z ##[group]Run echo normal-shell-1
+isolation-runner-only-x86_64-r2	normal-shell-1	2026-12-21T22:30:02.2726367Z ^[[36;1mecho normal-shell-1^[[0m
+isolation-runner-only-x86_64-r2	normal-shell-1	2026-12-21T22:30:02.3338382Z shell: /usr/bin/bash -e {0}
+isolation-runner-only-x86_64-r2	normal-shell-1	2026-12-21T22:30:02.3339324Z ##[endgroup]
+isolation-runner-only-x86_64-r2	normal-shell-1	2026-12-21T22:30:02.3658624Z normal-shell-1
+isolation-runner-only-x86_64-r2	node-inline-1	﻿2026-12-21T22:30:02.3843163Z ##[group]Run node -e 'const t0=process.hrtime.bigint(); console.log(`node-inline: start node=${process.version} uptime_ms=${Math.round(process.uptime()*1000)}`); console.log(`node-inline: end internal_ms=${(Number(process.hrtime.bigint()-t0)/1e6).toFixed(2)}`)'
+isolation-runner-only-x86_64-r2	node-inline-1	2026-12-21T22:30:02.3846169Z ^[[36;1mnode -e 'const t0=process.hrtime.bigint(); console.log(`node-inline: start node=${process.version} uptime_ms=${Math.round(process.uptime()*1000)}`); console.log(`node-inline: end internal_ms=${(Number(process.hrtime.bigint()-t0)/1e6).toFixed(2)}`)'^[[0m
+isolation-runner-only-x86_64-r2	node-inline-1	2026-12-21T22:30:02.3875711Z shell: /usr/bin/bash -e {0}
+isolation-runner-only-x86_64-r2	node-inline-1	2026-12-21T22:30:02.3876428Z ##[endgroup]
+isolation-runner-only-x86_64-r2	node-inline-1	2026-12-21T22:30:02.5822119Z node-inline: start node=v22.23.5 uptime_ms=129
+isolation-runner-only-x86_64-r2	node-inline-1	2026-12-21T22:30:02.5823540Z node-inline: end internal_ms=10.10
+isolation-runner-only-x86_64-r2	normal-shell-2	﻿2026-12-21T22:30:02.5932638Z ##[group]Run echo normal-shell-2
+isolation-runner-only-x86_64-r2	normal-shell-2	2026-12-21T22:30:02.5933440Z ^[[36;1mecho normal-shell-2^[[0m
+isolation-runner-only-x86_64-r2	normal-shell-2	2026-12-21T22:30:02.5963520Z shell: /usr/bin/bash -e {0}
+isolation-runner-only-x86_64-r2	normal-shell-2	2026-12-21T22:30:02.5964362Z ##[endgroup]
+isolation-runner-only-x86_64-r2	normal-shell-2	2026-12-21T22:30:02.6021622Z normal-shell-2
+isolation-runner-only-x86_64-r2	normal-shell-3	﻿2026-12-21T22:30:02.6119998Z ##[group]Run echo normal-shell-3
+isolation-runner-only-x86_64-r2	normal-shell-3	2026-12-21T22:30:02.6121216Z ^[[36;1mecho normal-shell-3^[[0m
+isolation-runner-only-x86_64-r2	normal-shell-3	2026-12-21T22:30:02.6161956Z shell: /usr/bin/bash -e {0}
+isolation-runner-only-x86_64-r2	normal-shell-3	2026-12-21T22:30:02.6162991Z ##[endgroup]
+isolation-runner-only-x86_64-r2	normal-shell-3	2026-12-21T22:30:02.6229393Z normal-shell-3
+isolation-runner-only-x86_64-r2	Complete job	﻿2026-12-21T22:30:02.6338299Z Cleaning up orphan processes
+isolation-empty-js-only-x86_64-r3	Set up job	﻿2026-12-21T22:30:02.0508464Z Current runner version: '2.338.2'
+isolation-empty-js-only-x86_64-r3	Set up job	2026-12-21T22:30:02.0546895Z ##[group]Runner Image Provisioner
+isolation-empty-js-only-x86_64-r3	Set up job	2026-12-21T22:30:02.0548235Z Hosted Compute Agent
+isolation-empty-js-only-x86_64-r3	Set up job	2026-12-21T22:30:02.0549213Z Version: 20261111.635
+isolation-empty-js-only-x86_64-r3	Set up job	2026-12-21T22:30:02.0550161Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+isolation-empty-js-only-x86_64-r3	Set up job	2026-12-21T22:30:02.0551373Z Build Date: 2026-11-11T01:49:01Z
+isolation-empty-js-only-x86_64-r3	Set up job	2026-12-21T22:30:02.0552358Z Worker ID: {20924b08-37ff-4f5e-aecc-77654ee26d08}
+isolation-empty-js-only-x86_64-r3	Set up job	2026-12-21T22:30:02.0553379Z Region: eastus2
+isolation-empty-js-only-x86_64-r3	Set up job	2026-12-21T22:30:02.0554091Z Cloud: Azure
+isolation-empty-js-only-x86_64-r3	Set up job	2026-12-21T22:30:02.0554934Z ##[endgroup]
+isolation-empty-js-only-x86_64-r3	Set up job	2026-12-21T22:30:02.0556906Z ##[group]Operating System
+isolation-empty-js-only-x86_64-r3	Set up job	2026-12-21T22:30:02.0557775Z Ubuntu
+isolation-empty-js-only-x86_64-r3	Set up job	2026-12-21T22:30:02.0558518Z 24.04.5
+isolation-empty-js-only-x86_64-r3	Set up job	2026-12-21T22:30:02.0559204Z LTS
+isolation-empty-js-only-x86_64-r3	Set up job	2026-12-21T22:30:02.0559958Z ##[endgroup]
+isolation-empty-js-only-x86_64-r3	Set up job	2026-12-21T22:30:02.0560897Z ##[group]Runner Image
+isolation-empty-js-only-x86_64-r3	Set up job	2026-12-21T22:30:02.0561783Z Image: ubuntu-24.04
+isolation-empty-js-only-x86_64-r3	Set up job	2026-12-21T22:30:02.0562617Z Version: 20261129.29.1
+isolation-empty-js-only-x86_64-r3	Set up job	2026-12-21T22:30:02.0564074Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24/20261129.29/images/ubuntu/Ubuntu2404-Readme.md
+isolation-empty-js-only-x86_64-r3	Set up job	2026-12-21T22:30:02.0566442Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24%2F20261129.29
+isolation-empty-js-only-x86_64-r3	Set up job	2026-12-21T22:30:02.0567785Z ##[endgroup]
+isolation-empty-js-only-x86_64-r3	Set up job	2026-12-21T22:30:02.0569373Z ##[group]GITHUB_TOKEN Permissions
+isolation-empty-js-only-x86_64-r3	Set up job	2026-12-21T22:30:02.0572745Z Contents: read
+isolation-empty-js-only-x86_64-r3	Set up job	2026-12-21T22:30:02.0573641Z Metadata: read
+isolation-empty-js-only-x86_64-r3	Set up job	2026-12-21T22:30:02.0574362Z ##[endgroup]
+isolation-empty-js-only-x86_64-r3	Set up job	2026-12-21T22:30:02.0577182Z Secret source: Actions
+isolation-empty-js-only-x86_64-r3	Set up job	2026-12-21T22:30:02.0578543Z Cache mode: write
+isolation-empty-js-only-x86_64-r3	Set up job	2026-12-21T22:30:02.0580135Z Prepare workflow directory
+isolation-empty-js-only-x86_64-r3	Set up job	2026-12-21T22:30:02.0932082Z Prepare all required actions
+isolation-empty-js-only-x86_64-r3	Set up job	2026-12-21T22:30:02.1002241Z Getting action download info
+isolation-empty-js-only-x86_64-r3	Set up job	2026-12-21T22:30:02.4131123Z Download action repository 'yoshi-taka/ci-os@action-overhead' (SHA:7395b6c843eb1539b12a7f9a7e8ff7446e028d47)
+isolation-empty-js-only-x86_64-r3	Set up job	2026-12-21T22:30:03.2275922Z Complete job name: isolation-empty-js-only-x86_64-r3
+isolation-empty-js-only-x86_64-r3	remote-empty-js-only	﻿2026-12-21T22:30:03.2981659Z ##[group]Run yoshi-taka/ci-os/experiments/bench/empty_js_action@action-overhead
+isolation-empty-js-only-x86_64-r3	remote-empty-js-only	2026-12-21T22:30:03.2982939Z ##[endgroup]
+isolation-empty-js-only-x86_64-r3	remote-empty-js-only	2026-12-21T22:30:03.4629689Z empty-js: start node=v24.22.1 exec=/opt/runner-cache/externals/node24/bin/node uptime_ms=109
+isolation-empty-js-only-x86_64-r3	remote-empty-js-only	2026-12-21T22:30:03.4632171Z empty-js: end internal_ms=10.65
+isolation-empty-js-only-x86_64-r3	normal-shell-after-empty-js	﻿2026-12-21T22:30:03.4783213Z ##[group]Run echo normal-shell-after-empty-js
+isolation-empty-js-only-x86_64-r3	normal-shell-after-empty-js	2026-12-21T22:30:03.4784339Z ^[[36;1mecho normal-shell-after-empty-js^[[0m
+isolation-empty-js-only-x86_64-r3	normal-shell-after-empty-js	2026-12-21T22:30:03.4817880Z shell: /usr/bin/bash -e {0}
+isolation-empty-js-only-x86_64-r3	normal-shell-after-empty-js	2026-12-21T22:30:03.4818620Z ##[endgroup]
+isolation-empty-js-only-x86_64-r3	normal-shell-after-empty-js	2026-12-21T22:30:03.4896326Z normal-shell-after-empty-js
+isolation-empty-js-only-x86_64-r3	Complete job	﻿2026-12-21T22:30:03.4997554Z Cleaning up orphan processes
+isolation-empty-js-only-arm64-r2	Set up job	﻿2026-12-21T22:30:05.2240537Z Current runner version: '2.338.2'
+isolation-empty-js-only-arm64-r2	Set up job	2026-12-21T22:30:05.2271211Z ##[group]Runner Image Provisioner
+isolation-empty-js-only-arm64-r2	Set up job	2026-12-21T22:30:05.2272790Z Hosted Compute Agent
+isolation-empty-js-only-arm64-r2	Set up job	2026-12-21T22:30:05.2273437Z Version: 20261207.648
+isolation-empty-js-only-arm64-r2	Set up job	2026-12-21T22:30:05.2274246Z Commit: 28fb6ac5947595b6550f32bd231881ac121b6eb5
+isolation-empty-js-only-arm64-r2	Set up job	2026-12-21T22:30:05.2274994Z Build Date: 2026-12-07T12:11:09Z
+isolation-empty-js-only-arm64-r2	Set up job	2026-12-21T22:30:05.2275782Z Worker ID: {1286d677-08db-421b-9707-adbdfa3eaf3e}
+isolation-empty-js-only-arm64-r2	Set up job	2026-12-21T22:30:05.2276760Z Region: westus2
+isolation-empty-js-only-arm64-r2	Set up job	2026-12-21T22:30:05.2277382Z Cloud: Azure
+isolation-empty-js-only-arm64-r2	Set up job	2026-12-21T22:30:05.2278033Z ##[endgroup]
+isolation-empty-js-only-arm64-r2	Set up job	2026-12-21T22:30:05.2280158Z ##[group]Operating System
+isolation-empty-js-only-arm64-r2	Set up job	2026-12-21T22:30:05.2280855Z Ubuntu
+isolation-empty-js-only-arm64-r2	Set up job	2026-12-21T22:30:05.2282031Z 24.04.5
+isolation-empty-js-only-arm64-r2	Set up job	2026-12-21T22:30:05.2282564Z LTS
+isolation-empty-js-only-arm64-r2	Set up job	2026-12-21T22:30:05.2283181Z ##[endgroup]
+isolation-empty-js-only-arm64-r2	Set up job	2026-12-21T22:30:05.2283821Z ##[group]Runner Image
+isolation-empty-js-only-arm64-r2	Set up job	2026-12-21T22:30:05.2284485Z Image: ubuntu-24.04-arm
+isolation-empty-js-only-arm64-r2	Set up job	2026-12-21T22:30:05.2285232Z Version: 20261213.212.1
+isolation-empty-js-only-arm64-r2	Set up job	2026-12-21T22:30:05.2286394Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24-arm64/20261213.212/images/ubuntu/Ubuntu2404-Arm64-Readme.md
+isolation-empty-js-only-arm64-r2	Set up job	2026-12-21T22:30:05.2288471Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24-arm64%2F20261213.212
+isolation-empty-js-only-arm64-r2	Set up job	2026-12-21T22:30:05.2289429Z ##[endgroup]
+isolation-empty-js-only-arm64-r2	Set up job	2026-12-21T22:30:05.2290691Z ##[group]GITHUB_TOKEN Permissions
+isolation-empty-js-only-arm64-r2	Set up job	2026-12-21T22:30:05.2294592Z Contents: read
+isolation-empty-js-only-arm64-r2	Set up job	2026-12-21T22:30:05.2295456Z Metadata: read
+isolation-empty-js-only-arm64-r2	Set up job	2026-12-21T22:30:05.2296031Z ##[endgroup]
+isolation-empty-js-only-arm64-r2	Set up job	2026-12-21T22:30:05.2299766Z Secret source: Actions
+isolation-empty-js-only-arm64-r2	Set up job	2026-12-21T22:30:05.2300852Z Cache mode: write
+isolation-empty-js-only-arm64-r2	Set up job	2026-12-21T22:30:05.2302343Z Prepare workflow directory
+isolation-empty-js-only-arm64-r2	Set up job	2026-12-21T22:30:05.2703852Z Prepare all required actions
+isolation-empty-js-only-arm64-r2	Set up job	2026-12-21T22:30:05.2778755Z Getting action download info
+isolation-empty-js-only-arm64-r2	Set up job	2026-12-21T22:30:05.6859613Z Download action repository 'yoshi-taka/ci-os@action-overhead' (SHA:7395b6c843eb1539b12a7f9a7e8ff7446e028d47)
+isolation-empty-js-only-arm64-r2	Set up job	2026-12-21T22:30:06.3989288Z Complete job name: isolation-empty-js-only-arm64-r2
+isolation-empty-js-only-arm64-r2	remote-empty-js-only	﻿2026-12-21T22:30:06.4865564Z ##[group]Run yoshi-taka/ci-os/experiments/bench/empty_js_action@action-overhead
+isolation-empty-js-only-arm64-r2	remote-empty-js-only	2026-12-21T22:30:06.4867462Z ##[endgroup]
+isolation-empty-js-only-arm64-r2	remote-empty-js-only	2026-12-21T22:30:06.5165056Z empty-js: start node=v24.22.1 exec=/home/runner/extracted/externals/node24/bin/node uptime_ms=14
+isolation-empty-js-only-arm64-r2	remote-empty-js-only	2026-12-21T22:30:06.5178761Z empty-js: end internal_ms=3.36
+isolation-empty-js-only-arm64-r2	normal-shell-after-empty-js	﻿2026-12-21T22:30:06.5335026Z ##[group]Run echo normal-shell-after-empty-js
+isolation-empty-js-only-arm64-r2	normal-shell-after-empty-js	2026-12-21T22:30:06.5336280Z ^[[36;1mecho normal-shell-after-empty-js^[[0m
+isolation-empty-js-only-arm64-r2	normal-shell-after-empty-js	2026-12-21T22:30:06.5374648Z shell: /usr/bin/bash -e {0}
+isolation-empty-js-only-arm64-r2	normal-shell-after-empty-js	2026-12-21T22:30:06.5375481Z ##[endgroup]
+isolation-empty-js-only-arm64-r2	normal-shell-after-empty-js	2026-12-21T22:30:06.5456365Z normal-shell-after-empty-js
+isolation-empty-js-only-arm64-r2	Complete job	﻿2026-12-21T22:30:06.5558550Z Cleaning up orphan processes
+isolation-rustfs-only-x86_64-r5	Set up job	﻿2026-12-21T22:30:02.6370645Z Current runner version: '2.338.2'
+isolation-rustfs-only-x86_64-r5	Set up job	2026-12-21T22:30:02.6396004Z ##[group]Runner Image Provisioner
+isolation-rustfs-only-x86_64-r5	Set up job	2026-12-21T22:30:02.6396976Z Hosted Compute Agent
+isolation-rustfs-only-x86_64-r5	Set up job	2026-12-21T22:30:02.6397569Z Version: 20261111.635
+isolation-rustfs-only-x86_64-r5	Set up job	2026-12-21T22:30:02.6398294Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+isolation-rustfs-only-x86_64-r5	Set up job	2026-12-21T22:30:02.6399032Z Build Date: 2026-11-11T01:49:01Z
+isolation-rustfs-only-x86_64-r5	Set up job	2026-12-21T22:30:02.6399748Z Worker ID: {81b2d279-50b3-4b11-b302-9abe7d329216}
+isolation-rustfs-only-x86_64-r5	Set up job	2026-12-21T22:30:02.6400505Z Region: westus
+isolation-rustfs-only-x86_64-r5	Set up job	2026-12-21T22:30:02.6401046Z Cloud: Azure
+isolation-rustfs-only-x86_64-r5	Set up job	2026-12-21T22:30:02.6401659Z ##[endgroup]
+isolation-rustfs-only-x86_64-r5	Set up job	2026-12-21T22:30:02.6403089Z ##[group]Operating System
+isolation-rustfs-only-x86_64-r5	Set up job	2026-12-21T22:30:02.6404236Z Ubuntu
+isolation-rustfs-only-x86_64-r5	Set up job	2026-12-21T22:30:02.6404842Z 24.04.5
+isolation-rustfs-only-x86_64-r5	Set up job	2026-12-21T22:30:02.6405352Z LTS
+isolation-rustfs-only-x86_64-r5	Set up job	2026-12-21T22:30:02.6405911Z ##[endgroup]
+isolation-rustfs-only-x86_64-r5	Set up job	2026-12-21T22:30:02.6406519Z ##[group]Runner Image
+isolation-rustfs-only-x86_64-r5	Set up job	2026-12-21T22:30:02.6407089Z Image: ubuntu-24.04
+isolation-rustfs-only-x86_64-r5	Set up job	2026-12-21T22:30:02.6407755Z Version: 20261129.29.1
+isolation-rustfs-only-x86_64-r5	Set up job	2026-12-21T22:30:02.6408819Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24/20261129.29/images/ubuntu/Ubuntu2404-Readme.md
+isolation-rustfs-only-x86_64-r5	Set up job	2026-12-21T22:30:02.6410651Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24%2F20261129.29
+isolation-rustfs-only-x86_64-r5	Set up job	2026-12-21T22:30:02.6411602Z ##[endgroup]
+isolation-rustfs-only-x86_64-r5	Set up job	2026-12-21T22:30:02.6412812Z ##[group]GITHUB_TOKEN Permissions
+isolation-rustfs-only-x86_64-r5	Set up job	2026-12-21T22:30:02.6414880Z Contents: read
+isolation-rustfs-only-x86_64-r5	Set up job	2026-12-21T22:30:02.6415679Z Metadata: read
+isolation-rustfs-only-x86_64-r5	Set up job	2026-12-21T22:30:02.6416241Z ##[endgroup]
+isolation-rustfs-only-x86_64-r5	Set up job	2026-12-21T22:30:02.6418354Z Secret source: Actions
+isolation-rustfs-only-x86_64-r5	Set up job	2026-12-21T22:30:02.6419307Z Cache mode: write
+isolation-rustfs-only-x86_64-r5	Set up job	2026-12-21T22:30:02.6420404Z Prepare workflow directory
+isolation-rustfs-only-x86_64-r5	Set up job	2026-12-21T22:30:02.6755541Z Prepare all required actions
+isolation-rustfs-only-x86_64-r5	Set up job	2026-12-21T22:30:02.6825644Z Getting action download info
+isolation-rustfs-only-x86_64-r5	Set up job	2026-12-21T22:30:03.1372697Z Download action repository 'yoshi-taka/ci-os@instant-clone-kernel' (SHA:7a5277d022e83899444481e00d9052bda2d0d5f9)
+isolation-rustfs-only-x86_64-r5	Set up job	2026-12-21T22:30:03.9036177Z Complete job name: isolation-rustfs-only-x86_64-r5
+isolation-rustfs-only-x86_64-r5	tmpdskfs-only	﻿2026-12-21T22:30:04.0009057Z ##[group]Run yoshi-taka/ci-os@instant-clone-kernel
+isolation-rustfs-only-x86_64-r5	tmpdskfs-only	2026-12-21T22:30:04.0010494Z with:
+isolation-rustfs-only-x86_64-r5	tmpdskfs-only	2026-12-21T22:30:04.0010989Z   mount-point: /home/runner/work/_temp/ws
+isolation-rustfs-only-x86_64-r5	tmpdskfs-only	2026-12-21T22:30:04.0011580Z   fallback: false
+isolation-rustfs-only-x86_64-r5	tmpdskfs-only	2026-12-21T22:30:04.0012032Z   reuse-backing: false
+isolation-rustfs-only-x86_64-r5	tmpdskfs-only	2026-12-21T22:30:04.0012690Z ##[endgroup]
+isolation-rustfs-only-x86_64-r5	tmpdskfs-only	2026-12-21T22:30:04.2185654Z rustfs-action: hash_ms=4.5
+isolation-rustfs-only-x86_64-r5	tmpdskfs-only	2026-12-21T22:30:04.2205409Z rustfs-action: modinfo_ms=3.1
+isolation-rustfs-only-x86_64-r5	tmpdskfs-only	2026-12-21T22:30:04.2341203Z rustfs-action: sigstore_verify_ms=11.4
+isolation-rustfs-only-x86_64-r5	tmpdskfs-only	2026-12-21T22:30:04.2342265Z rustfs-action: verify_ms=36
+isolation-rustfs-only-x86_64-r5	tmpdskfs-only	2026-12-21T22:30:04.2344190Z Using bundled module rustfs_probe-7.0.0-1020-azure-x86_64-r1.ko (a31695a1ce232df416760dd918fca22122c471ce0b61aea4d07a96df68c8e64c)
+isolation-rustfs-only-x86_64-r5	tmpdskfs-only	2026-12-21T22:30:04.2456894Z rustfs-action: insmod_ms=11.4
+isolation-rustfs-only-x86_64-r5	tmpdskfs-only	2026-12-21T22:30:04.2574592Z rustfs-action: mount_ms=11.5
+isolation-rustfs-only-x86_64-r5	tmpdskfs-only	2026-12-21T22:30:04.2672329Z RustFS workspace mounted at /home/runner/work/_temp/ws (module-source=prebuilt, module-origin=bundled, verify_ms=36;insmod_ms=11.4;mount_ms=11.5;total_ms=74.9)
+isolation-rustfs-only-x86_64-r5	record rustfs outputs	﻿2026-12-21T22:30:04.2876497Z ##[group]Run echo "variant=rustfs-only arch=x86_64 rep=5"
+isolation-rustfs-only-x86_64-r5	record rustfs outputs	2026-12-21T22:30:04.2877349Z ^[[36;1mecho "variant=rustfs-only arch=x86_64 rep=5"^[[0m
+isolation-rustfs-only-x86_64-r5	record rustfs outputs	2026-12-21T22:30:04.2878465Z ^[[36;1mecho "mounted=true source=prebuilt origin=bundled timings=verify_ms=36;insmod_ms=11.4;mount_ms=11.5;total_ms=74.9"^[[0m
+isolation-rustfs-only-x86_64-r5	record rustfs outputs	2026-12-21T22:30:04.2925175Z shell: /usr/bin/bash -e {0}
+isolation-rustfs-only-x86_64-r5	record rustfs outputs	2026-12-21T22:30:04.2925740Z ##[endgroup]
+isolation-rustfs-only-x86_64-r5	record rustfs outputs	2026-12-21T22:30:04.3009121Z variant=rustfs-only arch=x86_64 rep=5
+isolation-rustfs-only-x86_64-r5	record rustfs outputs	2026-12-21T22:30:04.3010321Z mounted=true source=prebuilt origin=bundled timings=verify_ms=36;insmod_ms=11.4;mount_ms=11.5;total_ms=74.9
+isolation-rustfs-only-x86_64-r5	normal-shell-after-rustfs	﻿2026-12-21T22:30:04.3055110Z ##[group]Run echo normal-shell-after-rustfs
+isolation-rustfs-only-x86_64-r5	normal-shell-after-rustfs	2026-12-21T22:30:04.3055810Z ^[[36;1mecho normal-shell-after-rustfs^[[0m
+isolation-rustfs-only-x86_64-r5	normal-shell-after-rustfs	2026-12-21T22:30:04.3095338Z shell: /usr/bin/bash -e {0}
+isolation-rustfs-only-x86_64-r5	normal-shell-after-rustfs	2026-12-21T22:30:04.3095852Z ##[endgroup]
+isolation-rustfs-only-x86_64-r5	normal-shell-after-rustfs	2026-12-21T22:30:04.3156267Z normal-shell-after-rustfs
+isolation-rustfs-only-x86_64-r5	Post tmpdskfs-only	﻿2026-12-21T22:30:04.3251840Z Post job cleanup.
+isolation-rustfs-only-x86_64-r5	Complete job	﻿2026-12-21T22:30:04.3942334Z Cleaning up orphan processes
+isolation-runner-only-x86_64-r4	Set up job	﻿2026-12-21T22:30:02.6527802Z Current runner version: '2.338.2'
+isolation-runner-only-x86_64-r4	Set up job	2026-12-21T22:30:02.6554969Z ##[group]Runner Image Provisioner
+isolation-runner-only-x86_64-r4	Set up job	2026-12-21T22:30:02.6555857Z Hosted Compute Agent
+isolation-runner-only-x86_64-r4	Set up job	2026-12-21T22:30:02.6556450Z Version: 20261111.635
+isolation-runner-only-x86_64-r4	Set up job	2026-12-21T22:30:02.6557149Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+isolation-runner-only-x86_64-r4	Set up job	2026-12-21T22:30:02.6557849Z Build Date: 2026-11-11T01:49:01Z
+isolation-runner-only-x86_64-r4	Set up job	2026-12-21T22:30:02.6558815Z Worker ID: {7abfed99-96b5-454b-856c-4d72dbcc1671}
+isolation-runner-only-x86_64-r4	Set up job	2026-12-21T22:30:02.6559765Z Region: westus2
+isolation-runner-only-x86_64-r4	Set up job	2026-12-21T22:30:02.6560431Z Cloud: Azure
+isolation-runner-only-x86_64-r4	Set up job	2026-12-21T22:30:02.6561393Z ##[endgroup]
+isolation-runner-only-x86_64-r4	Set up job	2026-12-21T22:30:02.6563400Z ##[group]Operating System
+isolation-runner-only-x86_64-r4	Set up job	2026-12-21T22:30:02.6564268Z Ubuntu
+isolation-runner-only-x86_64-r4	Set up job	2026-12-21T22:30:02.6565163Z 24.04.5
+isolation-runner-only-x86_64-r4	Set up job	2026-12-21T22:30:02.6565832Z LTS
+isolation-runner-only-x86_64-r4	Set up job	2026-12-21T22:30:02.6566525Z ##[endgroup]
+isolation-runner-only-x86_64-r4	Set up job	2026-12-21T22:30:02.6567266Z ##[group]Runner Image
+isolation-runner-only-x86_64-r4	Set up job	2026-12-21T22:30:02.6568002Z Image: ubuntu-24.04
+isolation-runner-only-x86_64-r4	Set up job	2026-12-21T22:30:02.6568760Z Version: 20261129.29.1
+isolation-runner-only-x86_64-r4	Set up job	2026-12-21T22:30:02.6570118Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24/20261129.29/images/ubuntu/Ubuntu2404-Readme.md
+isolation-runner-only-x86_64-r4	Set up job	2026-12-21T22:30:02.6572530Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24%2F20261129.29
+isolation-runner-only-x86_64-r4	Set up job	2026-12-21T22:30:02.6573767Z ##[endgroup]
+isolation-runner-only-x86_64-r4	Set up job	2026-12-21T22:30:02.6575148Z ##[group]GITHUB_TOKEN Permissions
+isolation-runner-only-x86_64-r4	Set up job	2026-12-21T22:30:02.6577475Z Contents: read
+isolation-runner-only-x86_64-r4	Set up job	2026-12-21T22:30:02.6578277Z Metadata: read
+isolation-runner-only-x86_64-r4	Set up job	2026-12-21T22:30:02.6579047Z ##[endgroup]
+isolation-runner-only-x86_64-r4	Set up job	2026-12-21T22:30:02.6581829Z Secret source: Actions
+isolation-runner-only-x86_64-r4	Set up job	2026-12-21T22:30:02.6582985Z Cache mode: write
+isolation-runner-only-x86_64-r4	Set up job	2026-12-21T22:30:02.6584043Z Prepare workflow directory
+isolation-runner-only-x86_64-r4	Set up job	2026-12-21T22:30:02.6858084Z Prepare all required actions
+isolation-runner-only-x86_64-r4	Set up job	2026-12-21T22:30:02.6953985Z Complete job name: isolation-runner-only-x86_64-r4
+isolation-runner-only-x86_64-r4	normal-shell-1	﻿2026-12-21T22:30:02.7806523Z ##[group]Run echo normal-shell-1
+isolation-runner-only-x86_64-r4	normal-shell-1	2026-12-21T22:30:02.7807326Z ^[[36;1mecho normal-shell-1^[[0m
+isolation-runner-only-x86_64-r4	normal-shell-1	2026-12-21T22:30:02.8216149Z shell: /usr/bin/bash -e {0}
+isolation-runner-only-x86_64-r4	normal-shell-1	2026-12-21T22:30:02.8217141Z ##[endgroup]
+isolation-runner-only-x86_64-r4	normal-shell-1	2026-12-21T22:30:02.8385243Z normal-shell-1
+isolation-runner-only-x86_64-r4	node-inline-1	﻿2026-12-21T22:30:02.8524564Z ##[group]Run node -e 'const t0=process.hrtime.bigint(); console.log(`node-inline: start node=${process.version} uptime_ms=${Math.round(process.uptime()*1000)}`); console.log(`node-inline: end internal_ms=${(Number(process.hrtime.bigint()-t0)/1e6).toFixed(2)}`)'
+isolation-runner-only-x86_64-r4	node-inline-1	2026-12-21T22:30:02.8528567Z ^[[36;1mnode -e 'const t0=process.hrtime.bigint(); console.log(`node-inline: start node=${process.version} uptime_ms=${Math.round(process.uptime()*1000)}`); console.log(`node-inline: end internal_ms=${(Number(process.hrtime.bigint()-t0)/1e6).toFixed(2)}`)'^[[0m
+isolation-runner-only-x86_64-r4	node-inline-1	2026-12-21T22:30:02.8581212Z shell: /usr/bin/bash -e {0}
+isolation-runner-only-x86_64-r4	node-inline-1	2026-12-21T22:30:02.8582429Z ##[endgroup]
+isolation-runner-only-x86_64-r4	node-inline-1	2026-12-21T22:30:03.4448698Z node-inline: start node=v22.23.5 uptime_ms=168
+isolation-runner-only-x86_64-r4	node-inline-1	2026-12-21T22:30:03.4449890Z node-inline: end internal_ms=7.95
+isolation-runner-only-x86_64-r4	normal-shell-2	﻿2026-12-21T22:30:03.4531040Z ##[group]Run echo normal-shell-2
+isolation-runner-only-x86_64-r4	normal-shell-2	2026-12-21T22:30:03.4531617Z ^[[36;1mecho normal-shell-2^[[0m
+isolation-runner-only-x86_64-r4	normal-shell-2	2026-12-21T22:30:03.4570318Z shell: /usr/bin/bash -e {0}
+isolation-runner-only-x86_64-r4	normal-shell-2	2026-12-21T22:30:03.4570781Z ##[endgroup]
+isolation-runner-only-x86_64-r4	normal-shell-2	2026-12-21T22:30:03.4625923Z normal-shell-2
+isolation-runner-only-x86_64-r4	normal-shell-3	﻿2026-12-21T22:30:03.4665399Z ##[group]Run echo normal-shell-3
+isolation-runner-only-x86_64-r4	normal-shell-3	2026-12-21T22:30:03.4665899Z ^[[36;1mecho normal-shell-3^[[0m
+isolation-runner-only-x86_64-r4	normal-shell-3	2026-12-21T22:30:03.4698842Z shell: /usr/bin/bash -e {0}
+isolation-runner-only-x86_64-r4	normal-shell-3	2026-12-21T22:30:03.4699310Z ##[endgroup]
+isolation-runner-only-x86_64-r4	normal-shell-3	2026-12-21T22:30:03.4751683Z normal-shell-3
+isolation-runner-only-x86_64-r4	Complete job	﻿2026-12-21T22:30:03.4823396Z Cleaning up orphan processes
+isolation-rustfs-only-x86_64-r2	Set up job	﻿2026-12-21T22:30:01.8552051Z Current runner version: '2.338.2'
+isolation-rustfs-only-x86_64-r2	Set up job	2026-12-21T22:30:01.8573788Z ##[group]Runner Image Provisioner
+isolation-rustfs-only-x86_64-r2	Set up job	2026-12-21T22:30:01.8574561Z Hosted Compute Agent
+isolation-rustfs-only-x86_64-r2	Set up job	2026-12-21T22:30:01.8575015Z Version: 20261111.635
+isolation-rustfs-only-x86_64-r2	Set up job	2026-12-21T22:30:01.8575554Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+isolation-rustfs-only-x86_64-r2	Set up job	2026-12-21T22:30:01.8576125Z Build Date: 2026-11-11T01:49:01Z
+isolation-rustfs-only-x86_64-r2	Set up job	2026-12-21T22:30:01.8576643Z Worker ID: {06bbc2f1-ea8f-4f95-9f18-a32a47f3e7e3}
+isolation-rustfs-only-x86_64-r2	Set up job	2026-12-21T22:30:01.8577219Z Region: centralus
+isolation-rustfs-only-x86_64-r2	Set up job	2026-12-21T22:30:01.8577657Z Cloud: Azure
+isolation-rustfs-only-x86_64-r2	Set up job	2026-12-21T22:30:01.8578199Z ##[endgroup]
+isolation-rustfs-only-x86_64-r2	Set up job	2026-12-21T22:30:01.8579207Z ##[group]Operating System
+isolation-rustfs-only-x86_64-r2	Set up job	2026-12-21T22:30:01.8579666Z Ubuntu
+isolation-rustfs-only-x86_64-r2	Set up job	2026-12-21T22:30:01.8580101Z 24.04.5
+isolation-rustfs-only-x86_64-r2	Set up job	2026-12-21T22:30:01.8580662Z LTS
+isolation-rustfs-only-x86_64-r2	Set up job	2026-12-21T22:30:01.8581442Z ##[endgroup]
+isolation-rustfs-only-x86_64-r2	Set up job	2026-12-21T22:30:01.8581899Z ##[group]Runner Image
+isolation-rustfs-only-x86_64-r2	Set up job	2026-12-21T22:30:01.8582356Z Image: ubuntu-24.04
+isolation-rustfs-only-x86_64-r2	Set up job	2026-12-21T22:30:01.8582812Z Version: 20261129.29.1
+isolation-rustfs-only-x86_64-r2	Set up job	2026-12-21T22:30:01.8583673Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24/20261129.29/images/ubuntu/Ubuntu2404-Readme.md
+isolation-rustfs-only-x86_64-r2	Set up job	2026-12-21T22:30:01.8585083Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24%2F20261129.29
+isolation-rustfs-only-x86_64-r2	Set up job	2026-12-21T22:30:01.8585824Z ##[endgroup]
+isolation-rustfs-only-x86_64-r2	Set up job	2026-12-21T22:30:01.8586703Z ##[group]GITHUB_TOKEN Permissions
+isolation-rustfs-only-x86_64-r2	Set up job	2026-12-21T22:30:01.8588415Z Contents: read
+isolation-rustfs-only-x86_64-r2	Set up job	2026-12-21T22:30:01.8588885Z Metadata: read
+isolation-rustfs-only-x86_64-r2	Set up job	2026-12-21T22:30:01.8589347Z ##[endgroup]
+isolation-rustfs-only-x86_64-r2	Set up job	2026-12-21T22:30:01.8591442Z Secret source: Actions
+isolation-rustfs-only-x86_64-r2	Set up job	2026-12-21T22:30:01.8592180Z Cache mode: write
+isolation-rustfs-only-x86_64-r2	Set up job	2026-12-21T22:30:01.8593035Z Prepare workflow directory
+isolation-rustfs-only-x86_64-r2	Set up job	2026-12-21T22:30:01.8868582Z Prepare all required actions
+isolation-rustfs-only-x86_64-r2	Set up job	2026-12-21T22:30:01.8926921Z Getting action download info
+isolation-rustfs-only-x86_64-r2	Set up job	2026-12-21T22:30:02.1306613Z Download action repository 'yoshi-taka/ci-os@instant-clone-kernel' (SHA:7a5277d022e83899444481e00d9052bda2d0d5f9)
+isolation-rustfs-only-x86_64-r2	Set up job	2026-12-21T22:30:02.8178851Z Complete job name: isolation-rustfs-only-x86_64-r2
+isolation-rustfs-only-x86_64-r2	tmpdskfs-only	﻿2026-12-21T22:30:02.8895119Z ##[group]Run yoshi-taka/ci-os@instant-clone-kernel
+isolation-rustfs-only-x86_64-r2	tmpdskfs-only	2026-12-21T22:30:02.8896190Z with:
+isolation-rustfs-only-x86_64-r2	tmpdskfs-only	2026-12-21T22:30:02.8896805Z   mount-point: /home/runner/work/_temp/ws
+isolation-rustfs-only-x86_64-r2	tmpdskfs-only	2026-12-21T22:30:02.8897458Z   fallback: false
+isolation-rustfs-only-x86_64-r2	tmpdskfs-only	2026-12-21T22:30:02.8897992Z   reuse-backing: false
+isolation-rustfs-only-x86_64-r2	tmpdskfs-only	2026-12-21T22:30:02.8898799Z ##[endgroup]
+isolation-rustfs-only-x86_64-r2	tmpdskfs-only	2026-12-21T22:30:03.0893215Z rustfs-action: hash_ms=4.1
+isolation-rustfs-only-x86_64-r2	tmpdskfs-only	2026-12-21T22:30:03.0901068Z rustfs-action: modinfo_ms=2.2
+isolation-rustfs-only-x86_64-r2	tmpdskfs-only	2026-12-21T22:30:03.1018764Z rustfs-action: sigstore_verify_ms=10
+isolation-rustfs-only-x86_64-r2	tmpdskfs-only	2026-12-21T22:30:03.1019619Z rustfs-action: verify_ms=31.9
+isolation-rustfs-only-x86_64-r2	tmpdskfs-only	2026-12-21T22:30:03.1020911Z Using bundled module rustfs_probe-7.0.0-1020-azure-x86_64-r1.ko (a31695a1ce232df416760dd918fca22122c471ce0b61aea4d07a96df68c8e64c)
+isolation-rustfs-only-x86_64-r2	tmpdskfs-only	2026-12-21T22:30:03.1110062Z rustfs-action: insmod_ms=8.9
+isolation-rustfs-only-x86_64-r2	tmpdskfs-only	2026-12-21T22:30:03.1182585Z rustfs-action: mount_ms=7.1
+isolation-rustfs-only-x86_64-r2	tmpdskfs-only	2026-12-21T22:30:03.1254359Z RustFS workspace mounted at /home/runner/work/_temp/ws (module-source=prebuilt, module-origin=bundled, verify_ms=31.9;insmod_ms=8.9;mount_ms=7.1;total_ms=60.6)
+isolation-rustfs-only-x86_64-r2	record rustfs outputs	﻿2026-12-21T22:30:03.1436111Z ##[group]Run echo "variant=rustfs-only arch=x86_64 rep=2"
+isolation-rustfs-only-x86_64-r2	record rustfs outputs	2026-12-21T22:30:03.1436978Z ^[[36;1mecho "variant=rustfs-only arch=x86_64 rep=2"^[[0m
+isolation-rustfs-only-x86_64-r2	record rustfs outputs	2026-12-21T22:30:03.1438087Z ^[[36;1mecho "mounted=true source=prebuilt origin=bundled timings=verify_ms=31.9;insmod_ms=8.9;mount_ms=7.1;total_ms=60.6"^[[0m
+isolation-rustfs-only-x86_64-r2	record rustfs outputs	2026-12-21T22:30:03.1471565Z shell: /usr/bin/bash -e {0}
+isolation-rustfs-only-x86_64-r2	record rustfs outputs	2026-12-21T22:30:03.1472258Z ##[endgroup]
+isolation-rustfs-only-x86_64-r2	record rustfs outputs	2026-12-21T22:30:03.1544578Z variant=rustfs-only arch=x86_64 rep=2
+isolation-rustfs-only-x86_64-r2	record rustfs outputs	2026-12-21T22:30:03.1546553Z mounted=true source=prebuilt origin=bundled timings=verify_ms=31.9;insmod_ms=8.9;mount_ms=7.1;total_ms=60.6
+isolation-rustfs-only-x86_64-r2	normal-shell-after-rustfs	﻿2026-12-21T22:30:03.1595342Z ##[group]Run echo normal-shell-after-rustfs
+isolation-rustfs-only-x86_64-r2	normal-shell-after-rustfs	2026-12-21T22:30:03.1596037Z ^[[36;1mecho normal-shell-after-rustfs^[[0m
+isolation-rustfs-only-x86_64-r2	normal-shell-after-rustfs	2026-12-21T22:30:03.1622386Z shell: /usr/bin/bash -e {0}
+isolation-rustfs-only-x86_64-r2	normal-shell-after-rustfs	2026-12-21T22:30:03.1622981Z ##[endgroup]
+isolation-rustfs-only-x86_64-r2	normal-shell-after-rustfs	2026-12-21T22:30:03.1666838Z normal-shell-after-rustfs
+isolation-rustfs-only-x86_64-r2	Post tmpdskfs-only	﻿2026-12-21T22:30:03.1760885Z Post job cleanup.
+isolation-rustfs-only-x86_64-r2	Complete job	﻿2026-12-21T22:30:03.2365329Z Cleaning up orphan processes
+isolation-runner-only-x86_64-r1	Set up job	﻿2026-12-21T22:30:07.8237515Z Current runner version: '2.338.2'
+isolation-runner-only-x86_64-r1	Set up job	2026-12-21T22:30:07.8254676Z ##[group]Runner Image Provisioner
+isolation-runner-only-x86_64-r1	Set up job	2026-12-21T22:30:07.8255341Z Hosted Compute Agent
+isolation-runner-only-x86_64-r1	Set up job	2026-12-21T22:30:07.8255836Z Version: 20261111.635
+isolation-runner-only-x86_64-r1	Set up job	2026-12-21T22:30:07.8256287Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+isolation-runner-only-x86_64-r1	Set up job	2026-12-21T22:30:07.8256806Z Build Date: 2026-11-11T01:49:01Z
+isolation-runner-only-x86_64-r1	Set up job	2026-12-21T22:30:07.8257333Z Worker ID: {bae939e4-b938-4dd2-a51a-a97423128ed7}
+isolation-runner-only-x86_64-r1	Set up job	2026-12-21T22:30:07.8257866Z Region: us-west-2
+isolation-runner-only-x86_64-r1	Set up job	2026-12-21T22:30:07.8258250Z Cloud: AWS
+isolation-runner-only-x86_64-r1	Set up job	2026-12-21T22:30:07.8258684Z ##[endgroup]
+isolation-runner-only-x86_64-r1	Set up job	2026-12-21T22:30:07.8259648Z ##[group]Operating System
+isolation-runner-only-x86_64-r1	Set up job	2026-12-21T22:30:07.8260095Z Ubuntu
+isolation-runner-only-x86_64-r1	Set up job	2026-12-21T22:30:07.8260454Z 24.04.5
+isolation-runner-only-x86_64-r1	Set up job	2026-12-21T22:30:07.8260801Z LTS
+isolation-runner-only-x86_64-r1	Set up job	2026-12-21T22:30:07.8261352Z ##[endgroup]
+isolation-runner-only-x86_64-r1	Set up job	2026-12-21T22:30:07.8261757Z ##[group]Runner Image
+isolation-runner-only-x86_64-r1	Set up job	2026-12-21T22:30:07.8262243Z Image: ubuntu-24.04
+isolation-runner-only-x86_64-r1	Set up job	2026-12-21T22:30:07.8262650Z Version: 20261129.29.1
+isolation-runner-only-x86_64-r1	Set up job	2026-12-21T22:30:07.8263422Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24/20261129.29/images/ubuntu/Ubuntu2404-Readme.md
+isolation-runner-only-x86_64-r1	Set up job	2026-12-21T22:30:07.8264880Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24%2F20261129.29
+isolation-runner-only-x86_64-r1	Set up job	2026-12-21T22:30:07.8265610Z ##[endgroup]
+isolation-runner-only-x86_64-r1	Set up job	2026-12-21T22:30:07.8266373Z ##[group]GITHUB_TOKEN Permissions
+isolation-runner-only-x86_64-r1	Set up job	2026-12-21T22:30:07.8267982Z Contents: read
+isolation-runner-only-x86_64-r1	Set up job	2026-12-21T22:30:07.8268388Z Metadata: read
+isolation-runner-only-x86_64-r1	Set up job	2026-12-21T22:30:07.8268781Z ##[endgroup]
+isolation-runner-only-x86_64-r1	Set up job	2026-12-21T22:30:07.8270258Z Secret source: Actions
+isolation-runner-only-x86_64-r1	Set up job	2026-12-21T22:30:07.8270894Z Cache mode: write
+isolation-runner-only-x86_64-r1	Set up job	2026-12-21T22:30:07.8271402Z Prepare workflow directory
+isolation-runner-only-x86_64-r1	Set up job	2026-12-21T22:30:07.8496651Z Prepare all required actions
+isolation-runner-only-x86_64-r1	Set up job	2026-12-21T22:30:07.8578933Z Complete job name: isolation-runner-only-x86_64-r1
+isolation-runner-only-x86_64-r1	normal-shell-1	﻿2026-12-21T22:30:07.9283687Z ##[group]Run echo normal-shell-1
+isolation-runner-only-x86_64-r1	normal-shell-1	2026-12-21T22:30:07.9284556Z ^[[36;1mecho normal-shell-1^[[0m
+isolation-runner-only-x86_64-r1	normal-shell-1	2026-12-21T22:30:08.5512472Z shell: /usr/bin/bash -e {0}
+isolation-runner-only-x86_64-r1	normal-shell-1	2026-12-21T22:30:08.5513292Z ##[endgroup]
+isolation-runner-only-x86_64-r1	normal-shell-1	2026-12-21T22:30:08.5668585Z normal-shell-1
+isolation-runner-only-x86_64-r1	node-inline-1	﻿2026-12-21T22:30:08.5761761Z ##[group]Run node -e 'const t0=process.hrtime.bigint(); console.log(`node-inline: start node=${process.version} uptime_ms=${Math.round(process.uptime()*1000)}`); console.log(`node-inline: end internal_ms=${(Number(process.hrtime.bigint()-t0)/1e6).toFixed(2)}`)'
+isolation-runner-only-x86_64-r1	node-inline-1	2026-12-21T22:30:08.5764178Z ^[[36;1mnode -e 'const t0=process.hrtime.bigint(); console.log(`node-inline: start node=${process.version} uptime_ms=${Math.round(process.uptime()*1000)}`); console.log(`node-inline: end internal_ms=${(Number(process.hrtime.bigint()-t0)/1e6).toFixed(2)}`)'^[[0m
+isolation-runner-only-x86_64-r1	node-inline-1	2026-12-21T22:30:08.5789642Z shell: /usr/bin/bash -e {0}
+isolation-runner-only-x86_64-r1	node-inline-1	2026-12-21T22:30:08.5790110Z ##[endgroup]
+isolation-runner-only-x86_64-r1	node-inline-1	2026-12-21T22:30:09.3988478Z node-inline: start node=v22.23.5 uptime_ms=466
+isolation-runner-only-x86_64-r1	node-inline-1	2026-12-21T22:30:09.3989263Z node-inline: end internal_ms=17.96
+isolation-runner-only-x86_64-r1	normal-shell-2	﻿2026-12-21T22:30:09.4078972Z ##[group]Run echo normal-shell-2
+isolation-runner-only-x86_64-r1	normal-shell-2	2026-12-21T22:30:09.4079553Z ^[[36;1mecho normal-shell-2^[[0m
+isolation-runner-only-x86_64-r1	normal-shell-2	2026-12-21T22:30:09.4109382Z shell: /usr/bin/bash -e {0}
+isolation-runner-only-x86_64-r1	normal-shell-2	2026-12-21T22:30:09.4110030Z ##[endgroup]
+isolation-runner-only-x86_64-r1	normal-shell-2	2026-12-21T22:30:09.4158986Z normal-shell-2
+isolation-runner-only-x86_64-r1	normal-shell-3	﻿2026-12-21T22:30:09.4196791Z ##[group]Run echo normal-shell-3
+isolation-runner-only-x86_64-r1	normal-shell-3	2026-12-21T22:30:09.4197379Z ^[[36;1mecho normal-shell-3^[[0m
+isolation-runner-only-x86_64-r1	normal-shell-3	2026-12-21T22:30:09.4220543Z shell: /usr/bin/bash -e {0}
+isolation-runner-only-x86_64-r1	normal-shell-3	2026-12-21T22:30:09.4221238Z ##[endgroup]
+isolation-runner-only-x86_64-r1	normal-shell-3	2026-12-21T22:30:09.4262905Z normal-shell-3
+isolation-runner-only-x86_64-r1	Complete job	﻿2026-12-21T22:30:09.4342971Z Cleaning up orphan processes
+isolation-rustfs-only-arm64-r2	Set up job	﻿2026-12-21T22:30:09.8187439Z Current runner version: '2.338.2'
+isolation-rustfs-only-arm64-r2	Set up job	2026-12-21T22:30:09.8217991Z ##[group]Runner Image Provisioner
+isolation-rustfs-only-arm64-r2	Set up job	2026-12-21T22:30:09.8219024Z Hosted Compute Agent
+isolation-rustfs-only-arm64-r2	Set up job	2026-12-21T22:30:09.8219930Z Version: 20261207.648
+isolation-rustfs-only-arm64-r2	Set up job	2026-12-21T22:30:09.8220643Z Commit: 28fb6ac5947595b6550f32bd231881ac121b6eb5
+isolation-rustfs-only-arm64-r2	Set up job	2026-12-21T22:30:09.8221423Z Build Date: 2026-12-07T12:11:09Z
+isolation-rustfs-only-arm64-r2	Set up job	2026-12-21T22:30:09.8222164Z Worker ID: {aa0d8b43-db14-4557-9340-e9f4cb78c636}
+isolation-rustfs-only-arm64-r2	Set up job	2026-12-21T22:30:09.8222883Z Region: eastus2
+isolation-rustfs-only-arm64-r2	Set up job	2026-12-21T22:30:09.8223573Z Cloud: Azure
+isolation-rustfs-only-arm64-r2	Set up job	2026-12-21T22:30:09.8224171Z ##[endgroup]
+isolation-rustfs-only-arm64-r2	Set up job	2026-12-21T22:30:09.8227134Z ##[group]Operating System
+isolation-rustfs-only-arm64-r2	Set up job	2026-12-21T22:30:09.8227879Z Ubuntu
+isolation-rustfs-only-arm64-r2	Set up job	2026-12-21T22:30:09.8228463Z 24.04.5
+isolation-rustfs-only-arm64-r2	Set up job	2026-12-21T22:30:09.8229064Z LTS
+isolation-rustfs-only-arm64-r2	Set up job	2026-12-21T22:30:09.8229597Z ##[endgroup]
+isolation-rustfs-only-arm64-r2	Set up job	2026-12-21T22:30:09.8230226Z ##[group]Runner Image
+isolation-rustfs-only-arm64-r2	Set up job	2026-12-21T22:30:09.8230914Z Image: ubuntu-24.04-arm
+isolation-rustfs-only-arm64-r2	Set up job	2026-12-21T22:30:09.8231622Z Version: 20261213.212.1
+isolation-rustfs-only-arm64-r2	Set up job	2026-12-21T22:30:09.8232889Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24-arm64/20261213.212/images/ubuntu/Ubuntu2404-Arm64-Readme.md
+isolation-rustfs-only-arm64-r2	Set up job	2026-12-21T22:30:09.8235157Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24-arm64%2F20261213.212
+isolation-rustfs-only-arm64-r2	Set up job	2026-12-21T22:30:09.8236225Z ##[endgroup]
+isolation-rustfs-only-arm64-r2	Set up job	2026-12-21T22:30:09.8237646Z ##[group]GITHUB_TOKEN Permissions
+isolation-rustfs-only-arm64-r2	Set up job	2026-12-21T22:30:09.8240499Z Contents: read
+isolation-rustfs-only-arm64-r2	Set up job	2026-12-21T22:30:09.8241188Z Metadata: read
+isolation-rustfs-only-arm64-r2	Set up job	2026-12-21T22:30:09.8241911Z ##[endgroup]
+isolation-rustfs-only-arm64-r2	Set up job	2026-12-21T22:30:09.8244414Z Secret source: Actions
+isolation-rustfs-only-arm64-r2	Set up job	2026-12-21T22:30:09.8246497Z Cache mode: write
+isolation-rustfs-only-arm64-r2	Set up job	2026-12-21T22:30:09.8247504Z Prepare workflow directory
+isolation-rustfs-only-arm64-r2	Set up job	2026-12-21T22:30:09.8612808Z Prepare all required actions
+isolation-rustfs-only-arm64-r2	Set up job	2026-12-21T22:30:09.8691023Z Getting action download info
+isolation-rustfs-only-arm64-r2	Set up job	2026-12-21T22:30:10.0423185Z Download action repository 'yoshi-taka/ci-os@instant-clone-kernel' (SHA:7a5277d022e83899444481e00d9052bda2d0d5f9)
+isolation-rustfs-only-arm64-r2	Set up job	2026-12-21T22:30:10.5811116Z Complete job name: isolation-rustfs-only-arm64-r2
+isolation-rustfs-only-arm64-r2	tmpdskfs-only	﻿2026-12-21T22:30:10.6796120Z ##[group]Run yoshi-taka/ci-os@instant-clone-kernel
+isolation-rustfs-only-arm64-r2	tmpdskfs-only	2026-12-21T22:30:10.6797899Z with:
+isolation-rustfs-only-arm64-r2	tmpdskfs-only	2026-12-21T22:30:10.6798720Z   mount-point: /home/runner/work/_temp/ws
+isolation-rustfs-only-arm64-r2	tmpdskfs-only	2026-12-21T22:30:10.6799469Z   fallback: false
+isolation-rustfs-only-arm64-r2	tmpdskfs-only	2026-12-21T22:30:10.6800307Z   reuse-backing: false
+isolation-rustfs-only-arm64-r2	tmpdskfs-only	2026-12-21T22:30:10.6801516Z ##[endgroup]
+isolation-rustfs-only-arm64-r2	tmpdskfs-only	2026-12-21T22:30:10.7348592Z rustfs-action: hash_ms=4.1
+isolation-rustfs-only-arm64-r2	tmpdskfs-only	2026-12-21T22:30:10.7358584Z rustfs-action: modinfo_ms=2.5
+isolation-rustfs-only-arm64-r2	tmpdskfs-only	2026-12-21T22:30:10.7424903Z rustfs-action: sigstore_verify_ms=5.2
+isolation-rustfs-only-arm64-r2	tmpdskfs-only	2026-12-21T22:30:10.7426298Z rustfs-action: verify_ms=22.2
+isolation-rustfs-only-arm64-r2	tmpdskfs-only	2026-12-21T22:30:10.7427874Z Using bundled module rustfs_probe-7.0.0-1020-azure-arm64-r1.ko (91b5753526ede13c1da6827e1fba39dbc24837a9d5247f5a9a89d196672a0917)
+isolation-rustfs-only-arm64-r2	tmpdskfs-only	2026-12-21T22:30:10.7514082Z rustfs-action: insmod_ms=8.8
+isolation-rustfs-only-arm64-r2	tmpdskfs-only	2026-12-21T22:30:10.7590771Z rustfs-action: mount_ms=7.3
+isolation-rustfs-only-arm64-r2	tmpdskfs-only	2026-12-21T22:30:10.7674167Z RustFS workspace mounted at /home/runner/work/_temp/ws (module-source=prebuilt, module-origin=bundled, verify_ms=22.2;insmod_ms=8.8;mount_ms=7.3;total_ms=51.5)
+isolation-rustfs-only-arm64-r2	record rustfs outputs	﻿2026-12-21T22:30:10.7876227Z ##[group]Run echo "variant=rustfs-only arch=arm64 rep=2"
+isolation-rustfs-only-arm64-r2	record rustfs outputs	2026-12-21T22:30:10.7877456Z ^[[36;1mecho "variant=rustfs-only arch=arm64 rep=2"^[[0m
+isolation-rustfs-only-arm64-r2	record rustfs outputs	2026-12-21T22:30:10.7878776Z ^[[36;1mecho "mounted=true source=prebuilt origin=bundled timings=verify_ms=22.2;insmod_ms=8.8;mount_ms=7.3;total_ms=51.4"^[[0m
+isolation-rustfs-only-arm64-r2	record rustfs outputs	2026-12-21T22:30:10.7914321Z shell: /usr/bin/bash -e {0}
+isolation-rustfs-only-arm64-r2	record rustfs outputs	2026-12-21T22:30:10.7915541Z ##[endgroup]
+isolation-rustfs-only-arm64-r2	record rustfs outputs	2026-12-21T22:30:10.7995702Z variant=rustfs-only arch=arm64 rep=2
+isolation-rustfs-only-arm64-r2	record rustfs outputs	2026-12-21T22:30:10.7997353Z mounted=true source=prebuilt origin=bundled timings=verify_ms=22.2;insmod_ms=8.8;mount_ms=7.3;total_ms=51.4
+isolation-rustfs-only-arm64-r2	normal-shell-after-rustfs	﻿2026-12-21T22:30:10.8056398Z ##[group]Run echo normal-shell-after-rustfs
+isolation-rustfs-only-arm64-r2	normal-shell-after-rustfs	2026-12-21T22:30:10.8057530Z ^[[36;1mecho normal-shell-after-rustfs^[[0m
+isolation-rustfs-only-arm64-r2	normal-shell-after-rustfs	2026-12-21T22:30:10.8086825Z shell: /usr/bin/bash -e {0}
+isolation-rustfs-only-arm64-r2	normal-shell-after-rustfs	2026-12-21T22:30:10.8087522Z ##[endgroup]
+isolation-rustfs-only-arm64-r2	normal-shell-after-rustfs	2026-12-21T22:30:10.8143502Z normal-shell-after-rustfs
+isolation-rustfs-only-arm64-r2	Post tmpdskfs-only	﻿2026-12-21T22:30:10.8265602Z Post job cleanup.
+isolation-rustfs-only-arm64-r2	Complete job	﻿2026-12-21T22:30:10.8986713Z Cleaning up orphan processes
+isolation-runner-only-x86_64-r3	Set up job	﻿2026-12-21T22:30:01.8210514Z Current runner version: '2.338.2'
+isolation-runner-only-x86_64-r3	Set up job	2026-12-21T22:30:01.8237917Z ##[group]Runner Image Provisioner
+isolation-runner-only-x86_64-r3	Set up job	2026-12-21T22:30:01.8238782Z Hosted Compute Agent
+isolation-runner-only-x86_64-r3	Set up job	2026-12-21T22:30:01.8239386Z Version: 20261111.635
+isolation-runner-only-x86_64-r3	Set up job	2026-12-21T22:30:01.8240013Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+isolation-runner-only-x86_64-r3	Set up job	2026-12-21T22:30:01.8240777Z Build Date: 2026-11-11T01:49:01Z
+isolation-runner-only-x86_64-r3	Set up job	2026-12-21T22:30:01.8241397Z Worker ID: {4d0a4bed-25fb-47a0-bfad-6a5649fb7b66}
+isolation-runner-only-x86_64-r3	Set up job	2026-12-21T22:30:01.8242034Z Region: centralus
+isolation-runner-only-x86_64-r3	Set up job	2026-12-21T22:30:01.8242563Z Cloud: Azure
+isolation-runner-only-x86_64-r3	Set up job	2026-12-21T22:30:01.8243040Z ##[endgroup]
+isolation-runner-only-x86_64-r3	Set up job	2026-12-21T22:30:01.8244264Z ##[group]Operating System
+isolation-runner-only-x86_64-r3	Set up job	2026-12-21T22:30:01.8244895Z Ubuntu
+isolation-runner-only-x86_64-r3	Set up job	2026-12-21T22:30:01.8245347Z 24.04.5
+isolation-runner-only-x86_64-r3	Set up job	2026-12-21T22:30:01.8245763Z LTS
+isolation-runner-only-x86_64-r3	Set up job	2026-12-21T22:30:01.8246191Z ##[endgroup]
+isolation-runner-only-x86_64-r3	Set up job	2026-12-21T22:30:01.8246717Z ##[group]Runner Image
+isolation-runner-only-x86_64-r3	Set up job	2026-12-21T22:30:01.8247266Z Image: ubuntu-24.04
+isolation-runner-only-x86_64-r3	Set up job	2026-12-21T22:30:01.8248077Z Version: 20261129.29.1
+isolation-runner-only-x86_64-r3	Set up job	2026-12-21T22:30:01.8249210Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24/20261129.29/images/ubuntu/Ubuntu2404-Readme.md
+isolation-runner-only-x86_64-r3	Set up job	2026-12-21T22:30:01.8250864Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24%2F20261129.29
+isolation-runner-only-x86_64-r3	Set up job	2026-12-21T22:30:01.8251883Z ##[endgroup]
+isolation-runner-only-x86_64-r3	Set up job	2026-12-21T22:30:01.8252846Z ##[group]GITHUB_TOKEN Permissions
+isolation-runner-only-x86_64-r3	Set up job	2026-12-21T22:30:01.8255347Z Contents: read
+isolation-runner-only-x86_64-r3	Set up job	2026-12-21T22:30:01.8255895Z Metadata: read
+isolation-runner-only-x86_64-r3	Set up job	2026-12-21T22:30:01.8256361Z ##[endgroup]
+isolation-runner-only-x86_64-r3	Set up job	2026-12-21T22:30:01.8258772Z Secret source: Actions
+isolation-runner-only-x86_64-r3	Set up job	2026-12-21T22:30:01.8259684Z Cache mode: write
+isolation-runner-only-x86_64-r3	Set up job	2026-12-21T22:30:01.8260630Z Prepare workflow directory
+isolation-runner-only-x86_64-r3	Set up job	2026-12-21T22:30:01.8510179Z Prepare all required actions
+isolation-runner-only-x86_64-r3	Set up job	2026-12-21T22:30:01.8601765Z Complete job name: isolation-runner-only-x86_64-r3
+isolation-runner-only-x86_64-r3	normal-shell-1	﻿2026-12-21T22:30:01.9578096Z ##[group]Run echo normal-shell-1
+isolation-runner-only-x86_64-r3	normal-shell-1	2026-12-21T22:30:01.9578884Z ^[[36;1mecho normal-shell-1^[[0m
+isolation-runner-only-x86_64-r3	normal-shell-1	2026-12-21T22:30:02.0571869Z shell: /usr/bin/bash -e {0}
+isolation-runner-only-x86_64-r3	normal-shell-1	2026-12-21T22:30:02.0572514Z ##[endgroup]
+isolation-runner-only-x86_64-r3	normal-shell-1	2026-12-21T22:30:02.0714524Z normal-shell-1
+isolation-runner-only-x86_64-r3	node-inline-1	﻿2026-12-21T22:30:02.0804161Z ##[group]Run node -e 'const t0=process.hrtime.bigint(); console.log(`node-inline: start node=${process.version} uptime_ms=${Math.round(process.uptime()*1000)}`); console.log(`node-inline: end internal_ms=${(Number(process.hrtime.bigint()-t0)/1e6).toFixed(2)}`)'
+isolation-runner-only-x86_64-r3	node-inline-1	2026-12-21T22:30:02.0806261Z ^[[36;1mnode -e 'const t0=process.hrtime.bigint(); console.log(`node-inline: start node=${process.version} uptime_ms=${Math.round(process.uptime()*1000)}`); console.log(`node-inline: end internal_ms=${(Number(process.hrtime.bigint()-t0)/1e6).toFixed(2)}`)'^[[0m
+isolation-runner-only-x86_64-r3	node-inline-1	2026-12-21T22:30:02.0830367Z shell: /usr/bin/bash -e {0}
+isolation-runner-only-x86_64-r3	node-inline-1	2026-12-21T22:30:02.0830813Z ##[endgroup]
+isolation-runner-only-x86_64-r3	node-inline-1	2026-12-21T22:30:02.2366702Z node-inline: start node=v22.23.5 uptime_ms=95
+isolation-runner-only-x86_64-r3	node-inline-1	2026-12-21T22:30:02.2368048Z node-inline: end internal_ms=8.54
+isolation-runner-only-x86_64-r3	normal-shell-2	﻿2026-12-21T22:30:02.2442394Z ##[group]Run echo normal-shell-2
+isolation-runner-only-x86_64-r3	normal-shell-2	2026-12-21T22:30:02.2442970Z ^[[36;1mecho normal-shell-2^[[0m
+isolation-runner-only-x86_64-r3	normal-shell-2	2026-12-21T22:30:02.2465508Z shell: /usr/bin/bash -e {0}
+isolation-runner-only-x86_64-r3	normal-shell-2	2026-12-21T22:30:02.2466032Z ##[endgroup]
+isolation-runner-only-x86_64-r3	normal-shell-2	2026-12-21T22:30:02.2506088Z normal-shell-2
+isolation-runner-only-x86_64-r3	normal-shell-3	﻿2026-12-21T22:30:02.2544153Z ##[group]Run echo normal-shell-3
+isolation-runner-only-x86_64-r3	normal-shell-3	2026-12-21T22:30:02.2544713Z ^[[36;1mecho normal-shell-3^[[0m
+isolation-runner-only-x86_64-r3	normal-shell-3	2026-12-21T22:30:02.2562727Z shell: /usr/bin/bash -e {0}
+isolation-runner-only-x86_64-r3	normal-shell-3	2026-12-21T22:30:02.2563298Z ##[endgroup]
+isolation-runner-only-x86_64-r3	normal-shell-3	2026-12-21T22:30:02.2600238Z normal-shell-3
+isolation-runner-only-x86_64-r3	Complete job	﻿2026-12-21T22:30:02.2679838Z Cleaning up orphan processes
+isolation-empty-js-only-arm64-r1	Set up job	﻿2026-12-21T22:30:04.8617673Z Current runner version: '2.338.2'
+isolation-empty-js-only-arm64-r1	Set up job	2026-12-21T22:30:04.8650374Z ##[group]Runner Image Provisioner
+isolation-empty-js-only-arm64-r1	Set up job	2026-12-21T22:30:04.8651499Z Hosted Compute Agent
+isolation-empty-js-only-arm64-r1	Set up job	2026-12-21T22:30:04.8652483Z Version: 20261207.648
+isolation-empty-js-only-arm64-r1	Set up job	2026-12-21T22:30:04.8653354Z Commit: 28fb6ac5947595b6550f32bd231881ac121b6eb5
+isolation-empty-js-only-arm64-r1	Set up job	2026-12-21T22:30:04.8654166Z Build Date: 2026-12-07T12:11:09Z
+isolation-empty-js-only-arm64-r1	Set up job	2026-12-21T22:30:04.8654954Z Worker ID: {45164127-db1e-4d09-a958-3fe76ddfe079}
+isolation-empty-js-only-arm64-r1	Set up job	2026-12-21T22:30:04.8655714Z Region: westus
+isolation-empty-js-only-arm64-r1	Set up job	2026-12-21T22:30:04.8656338Z Cloud: Azure
+isolation-empty-js-only-arm64-r1	Set up job	2026-12-21T22:30:04.8656969Z ##[endgroup]
+isolation-empty-js-only-arm64-r1	Set up job	2026-12-21T22:30:04.8659146Z ##[group]Operating System
+isolation-empty-js-only-arm64-r1	Set up job	2026-12-21T22:30:04.8660096Z Ubuntu
+isolation-empty-js-only-arm64-r1	Set up job	2026-12-21T22:30:04.8660665Z 24.04.5
+isolation-empty-js-only-arm64-r1	Set up job	2026-12-21T22:30:04.8661180Z LTS
+isolation-empty-js-only-arm64-r1	Set up job	2026-12-21T22:30:04.8662118Z ##[endgroup]
+isolation-empty-js-only-arm64-r1	Set up job	2026-12-21T22:30:04.8662795Z ##[group]Runner Image
+isolation-empty-js-only-arm64-r1	Set up job	2026-12-21T22:30:04.8663434Z Image: ubuntu-24.04-arm
+isolation-empty-js-only-arm64-r1	Set up job	2026-12-21T22:30:04.8664180Z Version: 20261213.212.1
+isolation-empty-js-only-arm64-r1	Set up job	2026-12-21T22:30:04.8665334Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24-arm64/20261213.212/images/ubuntu/Ubuntu2404-Arm64-Readme.md
+isolation-empty-js-only-arm64-r1	Set up job	2026-12-21T22:30:04.8667413Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24-arm64%2F20261213.212
+isolation-empty-js-only-arm64-r1	Set up job	2026-12-21T22:30:04.8668415Z ##[endgroup]
+isolation-empty-js-only-arm64-r1	Set up job	2026-12-21T22:30:04.8669724Z ##[group]GITHUB_TOKEN Permissions
+isolation-empty-js-only-arm64-r1	Set up job	2026-12-21T22:30:04.8673617Z Contents: read
+isolation-empty-js-only-arm64-r1	Set up job	2026-12-21T22:30:04.8674505Z Metadata: read
+isolation-empty-js-only-arm64-r1	Set up job	2026-12-21T22:30:04.8675155Z ##[endgroup]
+isolation-empty-js-only-arm64-r1	Set up job	2026-12-21T22:30:04.8679105Z Secret source: Actions
+isolation-empty-js-only-arm64-r1	Set up job	2026-12-21T22:30:04.8680289Z Cache mode: write
+isolation-empty-js-only-arm64-r1	Set up job	2026-12-21T22:30:04.8681480Z Prepare workflow directory
+isolation-empty-js-only-arm64-r1	Set up job	2026-12-21T22:30:04.9079441Z Prepare all required actions
+isolation-empty-js-only-arm64-r1	Set up job	2026-12-21T22:30:04.9155190Z Getting action download info
+isolation-empty-js-only-arm64-r1	Set up job	2026-12-21T22:30:05.3498809Z Download action repository 'yoshi-taka/ci-os@action-overhead' (SHA:7395b6c843eb1539b12a7f9a7e8ff7446e028d47)
+isolation-empty-js-only-arm64-r1	Set up job	2026-12-21T22:30:06.1052879Z Complete job name: isolation-empty-js-only-arm64-r1
+isolation-empty-js-only-arm64-r1	remote-empty-js-only	﻿2026-12-21T22:30:06.1918657Z ##[group]Run yoshi-taka/ci-os/experiments/bench/empty_js_action@action-overhead
+isolation-empty-js-only-arm64-r1	remote-empty-js-only	2026-12-21T22:30:06.1920407Z ##[endgroup]
+isolation-empty-js-only-arm64-r1	remote-empty-js-only	2026-12-21T22:30:06.2229884Z empty-js: start node=v24.22.1 exec=/home/runner/extracted/externals/node24/bin/node uptime_ms=15
+isolation-empty-js-only-arm64-r1	remote-empty-js-only	2026-12-21T22:30:06.2231261Z empty-js: end internal_ms=3.43
+isolation-empty-js-only-arm64-r1	normal-shell-after-empty-js	﻿2026-12-21T22:30:06.2399996Z ##[group]Run echo normal-shell-after-empty-js
+isolation-empty-js-only-arm64-r1	normal-shell-after-empty-js	2026-12-21T22:30:06.2400950Z ^[[36;1mecho normal-shell-after-empty-js^[[0m
+isolation-empty-js-only-arm64-r1	normal-shell-after-empty-js	2026-12-21T22:30:06.2438862Z shell: /usr/bin/bash -e {0}
+isolation-empty-js-only-arm64-r1	normal-shell-after-empty-js	2026-12-21T22:30:06.2439774Z ##[endgroup]
+isolation-empty-js-only-arm64-r1	normal-shell-after-empty-js	2026-12-21T22:30:06.2522059Z normal-shell-after-empty-js
+isolation-empty-js-only-arm64-r1	Complete job	﻿2026-12-21T22:30:06.2620229Z Cleaning up orphan processes
+isolation-rustfs-only-arm64-r4	Set up job	﻿2026-12-21T22:30:09.4320226Z Current runner version: '2.338.2'
+isolation-rustfs-only-arm64-r4	Set up job	2026-12-21T22:30:09.4356715Z ##[group]Runner Image Provisioner
+isolation-rustfs-only-arm64-r4	Set up job	2026-12-21T22:30:09.4357786Z Hosted Compute Agent
+isolation-rustfs-only-arm64-r4	Set up job	2026-12-21T22:30:09.4358610Z Version: 20261207.648
+isolation-rustfs-only-arm64-r4	Set up job	2026-12-21T22:30:09.4359302Z Commit: 28fb6ac5947595b6550f32bd231881ac121b6eb5
+isolation-rustfs-only-arm64-r4	Set up job	2026-12-21T22:30:09.4360040Z Build Date: 2026-12-07T12:11:09Z
+isolation-rustfs-only-arm64-r4	Set up job	2026-12-21T22:30:09.4360863Z Worker ID: {c9e03be5-4b7b-4582-bab0-44cf72908f12}
+isolation-rustfs-only-arm64-r4	Set up job	2026-12-21T22:30:09.4361616Z Region: northcentralus
+isolation-rustfs-only-arm64-r4	Set up job	2026-12-21T22:30:09.4362224Z Cloud: Azure
+isolation-rustfs-only-arm64-r4	Set up job	2026-12-21T22:30:09.4363379Z ##[endgroup]
+isolation-rustfs-only-arm64-r4	Set up job	2026-12-21T22:30:09.4365776Z ##[group]Operating System
+isolation-rustfs-only-arm64-r4	Set up job	2026-12-21T22:30:09.4366683Z Ubuntu
+isolation-rustfs-only-arm64-r4	Set up job	2026-12-21T22:30:09.4367261Z 24.04.5
+isolation-rustfs-only-arm64-r4	Set up job	2026-12-21T22:30:09.4367777Z LTS
+isolation-rustfs-only-arm64-r4	Set up job	2026-12-21T22:30:09.4368426Z ##[endgroup]
+isolation-rustfs-only-arm64-r4	Set up job	2026-12-21T22:30:09.4369017Z ##[group]Runner Image
+isolation-rustfs-only-arm64-r4	Set up job	2026-12-21T22:30:09.4369758Z Image: ubuntu-24.04-arm
+isolation-rustfs-only-arm64-r4	Set up job	2026-12-21T22:30:09.4370521Z Version: 20261213.212.1
+isolation-rustfs-only-arm64-r4	Set up job	2026-12-21T22:30:09.4371748Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24-arm64/20261213.212/images/ubuntu/Ubuntu2404-Arm64-Readme.md
+isolation-rustfs-only-arm64-r4	Set up job	2026-12-21T22:30:09.4374246Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24-arm64%2F20261213.212
+isolation-rustfs-only-arm64-r4	Set up job	2026-12-21T22:30:09.4375519Z ##[endgroup]
+isolation-rustfs-only-arm64-r4	Set up job	2026-12-21T22:30:09.4376742Z ##[group]GITHUB_TOKEN Permissions
+isolation-rustfs-only-arm64-r4	Set up job	2026-12-21T22:30:09.4380538Z Contents: read
+isolation-rustfs-only-arm64-r4	Set up job	2026-12-21T22:30:09.4381287Z Metadata: read
+isolation-rustfs-only-arm64-r4	Set up job	2026-12-21T22:30:09.4381913Z ##[endgroup]
+isolation-rustfs-only-arm64-r4	Set up job	2026-12-21T22:30:09.4385662Z Secret source: Actions
+isolation-rustfs-only-arm64-r4	Set up job	2026-12-21T22:30:09.4386722Z Cache mode: write
+isolation-rustfs-only-arm64-r4	Set up job	2026-12-21T22:30:09.4388488Z Prepare workflow directory
+isolation-rustfs-only-arm64-r4	Set up job	2026-12-21T22:30:09.4818966Z Prepare all required actions
+isolation-rustfs-only-arm64-r4	Set up job	2026-12-21T22:30:09.4896920Z Getting action download info
+isolation-rustfs-only-arm64-r4	Set up job	2026-12-21T22:30:09.7921695Z Download action repository 'yoshi-taka/ci-os@instant-clone-kernel' (SHA:7a5277d022e83899444481e00d9052bda2d0d5f9)
+isolation-rustfs-only-arm64-r4	Set up job	2026-12-21T22:30:10.5756294Z Complete job name: isolation-rustfs-only-arm64-r4
+isolation-rustfs-only-arm64-r4	tmpdskfs-only	﻿2026-12-21T22:30:10.6843530Z ##[group]Run yoshi-taka/ci-os@instant-clone-kernel
+isolation-rustfs-only-arm64-r4	tmpdskfs-only	2026-12-21T22:30:10.6845350Z with:
+isolation-rustfs-only-arm64-r4	tmpdskfs-only	2026-12-21T22:30:10.6846386Z   mount-point: /home/runner/work/_temp/ws
+isolation-rustfs-only-arm64-r4	tmpdskfs-only	2026-12-21T22:30:10.6847296Z   fallback: false
+isolation-rustfs-only-arm64-r4	tmpdskfs-only	2026-12-21T22:30:10.6847926Z   reuse-backing: false
+isolation-rustfs-only-arm64-r4	tmpdskfs-only	2026-12-21T22:30:10.6849177Z ##[endgroup]
+isolation-rustfs-only-arm64-r4	tmpdskfs-only	2026-12-21T22:30:10.7428449Z rustfs-action: hash_ms=4.4
+isolation-rustfs-only-arm64-r4	tmpdskfs-only	2026-12-21T22:30:10.7440124Z rustfs-action: modinfo_ms=2.9
+isolation-rustfs-only-arm64-r4	tmpdskfs-only	2026-12-21T22:30:10.7513469Z rustfs-action: sigstore_verify_ms=5.7
+isolation-rustfs-only-arm64-r4	tmpdskfs-only	2026-12-21T22:30:10.7514836Z rustfs-action: verify_ms=24.5
+isolation-rustfs-only-arm64-r4	tmpdskfs-only	2026-12-21T22:30:10.7516493Z Using bundled module rustfs_probe-7.0.0-1020-azure-arm64-r1.ko (91b5753526ede13c1da6827e1fba39dbc24837a9d5247f5a9a89d196672a0917)
+isolation-rustfs-only-arm64-r4	tmpdskfs-only	2026-12-21T22:30:10.7616650Z rustfs-action: insmod_ms=10
+isolation-rustfs-only-arm64-r4	tmpdskfs-only	2026-12-21T22:30:10.7711123Z rustfs-action: mount_ms=9.1
+isolation-rustfs-only-arm64-r4	tmpdskfs-only	2026-12-21T22:30:10.7809513Z RustFS workspace mounted at /home/runner/work/_temp/ws (module-source=prebuilt, module-origin=bundled, verify_ms=24.5;insmod_ms=10;mount_ms=9.1;total_ms=58.7)
+isolation-rustfs-only-arm64-r4	record rustfs outputs	﻿2026-12-21T22:30:10.8060194Z ##[group]Run echo "variant=rustfs-only arch=arm64 rep=4"
+isolation-rustfs-only-arm64-r4	record rustfs outputs	2026-12-21T22:30:10.8061746Z ^[[36;1mecho "variant=rustfs-only arch=arm64 rep=4"^[[0m
+isolation-rustfs-only-arm64-r4	record rustfs outputs	2026-12-21T22:30:10.8063773Z ^[[36;1mecho "mounted=true source=prebuilt origin=bundled timings=verify_ms=24.5;insmod_ms=10;mount_ms=9.1;total_ms=58.5"^[[0m
+isolation-rustfs-only-arm64-r4	record rustfs outputs	2026-12-21T22:30:10.8106397Z shell: /usr/bin/bash -e {0}
+isolation-rustfs-only-arm64-r4	record rustfs outputs	2026-12-21T22:30:10.8107559Z ##[endgroup]
+isolation-rustfs-only-arm64-r4	record rustfs outputs	2026-12-21T22:30:10.8202159Z variant=rustfs-only arch=arm64 rep=4
+isolation-rustfs-only-arm64-r4	record rustfs outputs	2026-12-21T22:30:10.8204388Z mounted=true source=prebuilt origin=bundled timings=verify_ms=24.5;insmod_ms=10;mount_ms=9.1;total_ms=58.5
+isolation-rustfs-only-arm64-r4	normal-shell-after-rustfs	﻿2026-12-21T22:30:10.8278503Z ##[group]Run echo normal-shell-after-rustfs
+isolation-rustfs-only-arm64-r4	normal-shell-after-rustfs	2026-12-21T22:30:10.8279701Z ^[[36;1mecho normal-shell-after-rustfs^[[0m
+isolation-rustfs-only-arm64-r4	normal-shell-after-rustfs	2026-12-21T22:30:10.8315275Z shell: /usr/bin/bash -e {0}
+isolation-rustfs-only-arm64-r4	normal-shell-after-rustfs	2026-12-21T22:30:10.8316278Z ##[endgroup]
+isolation-rustfs-only-arm64-r4	normal-shell-after-rustfs	2026-12-21T22:30:10.8381298Z normal-shell-after-rustfs
+isolation-rustfs-only-arm64-r4	Post tmpdskfs-only	﻿2026-12-21T22:30:10.8536902Z Post job cleanup.
+isolation-rustfs-only-arm64-r4	Complete job	﻿2026-12-21T22:30:10.9302295Z Cleaning up orphan processes
+isolation-empty-js-only-x86_64-r2	Set up job	﻿2026-12-21T22:30:02.6841977Z Current runner version: '2.338.2'
+isolation-empty-js-only-x86_64-r2	Set up job	2026-12-21T22:30:02.6859510Z ##[group]Runner Image Provisioner
+isolation-empty-js-only-x86_64-r2	Set up job	2026-12-21T22:30:02.6860421Z Hosted Compute Agent
+isolation-empty-js-only-x86_64-r2	Set up job	2026-12-21T22:30:02.6860871Z Version: 20261111.635
+isolation-empty-js-only-x86_64-r2	Set up job	2026-12-21T22:30:02.6861373Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+isolation-empty-js-only-x86_64-r2	Set up job	2026-12-21T22:30:02.6861927Z Build Date: 2026-11-11T01:49:01Z
+isolation-empty-js-only-x86_64-r2	Set up job	2026-12-21T22:30:02.6862408Z Worker ID: {d878f23f-3b3f-416e-91d4-db62f9510ef1}
+isolation-empty-js-only-x86_64-r2	Set up job	2026-12-21T22:30:02.6862919Z Region: us-west-2
+isolation-empty-js-only-x86_64-r2	Set up job	2026-12-21T22:30:02.6863314Z Cloud: AWS
+isolation-empty-js-only-x86_64-r2	Set up job	2026-12-21T22:30:02.6863718Z ##[endgroup]
+isolation-empty-js-only-x86_64-r2	Set up job	2026-12-21T22:30:02.6864639Z ##[group]Operating System
+isolation-empty-js-only-x86_64-r2	Set up job	2026-12-21T22:30:02.6865041Z Ubuntu
+isolation-empty-js-only-x86_64-r2	Set up job	2026-12-21T22:30:02.6865422Z 24.04.5
+isolation-empty-js-only-x86_64-r2	Set up job	2026-12-21T22:30:02.6865772Z LTS
+isolation-empty-js-only-x86_64-r2	Set up job	2026-12-21T22:30:02.6866143Z ##[endgroup]
+isolation-empty-js-only-x86_64-r2	Set up job	2026-12-21T22:30:02.6866553Z ##[group]Runner Image
+isolation-empty-js-only-x86_64-r2	Set up job	2026-12-21T22:30:02.6866942Z Image: ubuntu-24.04
+isolation-empty-js-only-x86_64-r2	Set up job	2026-12-21T22:30:02.6867353Z Version: 20261129.29.1
+isolation-empty-js-only-x86_64-r2	Set up job	2026-12-21T22:30:02.6868087Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24/20261129.29/images/ubuntu/Ubuntu2404-Readme.md
+isolation-empty-js-only-x86_64-r2	Set up job	2026-12-21T22:30:02.6869384Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24%2F20261129.29
+isolation-empty-js-only-x86_64-r2	Set up job	2026-12-21T22:30:02.6870204Z ##[endgroup]
+isolation-empty-js-only-x86_64-r2	Set up job	2026-12-21T22:30:02.6871033Z ##[group]GITHUB_TOKEN Permissions
+isolation-empty-js-only-x86_64-r2	Set up job	2026-12-21T22:30:02.6872534Z Contents: read
+isolation-empty-js-only-x86_64-r2	Set up job	2026-12-21T22:30:02.6872954Z Metadata: read
+isolation-empty-js-only-x86_64-r2	Set up job	2026-12-21T22:30:02.6873328Z ##[endgroup]
+isolation-empty-js-only-x86_64-r2	Set up job	2026-12-21T22:30:02.6874711Z Secret source: Actions
+isolation-empty-js-only-x86_64-r2	Set up job	2026-12-21T22:30:02.6875347Z Cache mode: write
+isolation-empty-js-only-x86_64-r2	Set up job	2026-12-21T22:30:02.6875826Z Prepare workflow directory
+isolation-empty-js-only-x86_64-r2	Set up job	2026-12-21T22:30:02.7099402Z Prepare all required actions
+isolation-empty-js-only-x86_64-r2	Set up job	2026-12-21T22:30:02.7149306Z Getting action download info
+isolation-empty-js-only-x86_64-r2	Set up job	2026-12-21T22:30:03.1590540Z Download action repository 'yoshi-taka/ci-os@action-overhead' (SHA:7395b6c843eb1539b12a7f9a7e8ff7446e028d47)
+isolation-empty-js-only-x86_64-r2	Set up job	2026-12-21T22:30:04.8181367Z Complete job name: isolation-empty-js-only-x86_64-r2
+isolation-empty-js-only-x86_64-r2	remote-empty-js-only	﻿2026-12-21T22:30:04.8726339Z ##[group]Run yoshi-taka/ci-os/experiments/bench/empty_js_action@action-overhead
+isolation-empty-js-only-x86_64-r2	remote-empty-js-only	2026-12-21T22:30:04.8727401Z ##[endgroup]
+isolation-empty-js-only-x86_64-r2	remote-empty-js-only	2026-12-21T22:30:06.1383724Z empty-js: start node=v24.22.1 exec=/opt/runner-cache/externals/node24/bin/node uptime_ms=750
+isolation-empty-js-only-x86_64-r2	remote-empty-js-only	2026-12-21T22:30:06.1385325Z empty-js: end internal_ms=84.56
+isolation-empty-js-only-x86_64-r2	normal-shell-after-empty-js	﻿2026-12-21T22:30:06.1574251Z ##[group]Run echo normal-shell-after-empty-js
+isolation-empty-js-only-x86_64-r2	normal-shell-after-empty-js	2026-12-21T22:30:06.1575683Z ^[[36;1mecho normal-shell-after-empty-js^[[0m
+isolation-empty-js-only-x86_64-r2	normal-shell-after-empty-js	2026-12-21T22:30:06.5740967Z shell: /usr/bin/bash -e {0}
+isolation-empty-js-only-x86_64-r2	normal-shell-after-empty-js	2026-12-21T22:30:06.5741362Z ##[endgroup]
+isolation-empty-js-only-x86_64-r2	normal-shell-after-empty-js	2026-12-21T22:30:06.5813021Z normal-shell-after-empty-js
+isolation-empty-js-only-x86_64-r2	Complete job	﻿2026-12-21T22:30:06.5886242Z Cleaning up orphan processes
+isolation-empty-js-only-x86_64-r1	Set up job	﻿2026-12-21T22:30:01.9486582Z Current runner version: '2.338.2'
+isolation-empty-js-only-x86_64-r1	Set up job	2026-12-21T22:30:01.9524919Z ##[group]Runner Image Provisioner
+isolation-empty-js-only-x86_64-r1	Set up job	2026-12-21T22:30:01.9526190Z Hosted Compute Agent
+isolation-empty-js-only-x86_64-r1	Set up job	2026-12-21T22:30:01.9527147Z Version: 20261111.635
+isolation-empty-js-only-x86_64-r1	Set up job	2026-12-21T22:30:01.9528175Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+isolation-empty-js-only-x86_64-r1	Set up job	2026-12-21T22:30:01.9529327Z Build Date: 2026-11-11T01:49:01Z
+isolation-empty-js-only-x86_64-r1	Set up job	2026-12-21T22:30:01.9530311Z Worker ID: {ed5191e8-f7d9-4e80-9385-2ac82c8c7f89}
+isolation-empty-js-only-x86_64-r1	Set up job	2026-12-21T22:30:01.9531308Z Region: eastus2
+isolation-empty-js-only-x86_64-r1	Set up job	2026-12-21T22:30:01.9532402Z Cloud: Azure
+isolation-empty-js-only-x86_64-r1	Set up job	2026-12-21T22:30:01.9533116Z ##[endgroup]
+isolation-empty-js-only-x86_64-r1	Set up job	2026-12-21T22:30:01.9535424Z ##[group]Operating System
+isolation-empty-js-only-x86_64-r1	Set up job	2026-12-21T22:30:01.9536544Z Ubuntu
+isolation-empty-js-only-x86_64-r1	Set up job	2026-12-21T22:30:01.9537346Z 24.04.5
+isolation-empty-js-only-x86_64-r1	Set up job	2026-12-21T22:30:01.9538080Z LTS
+isolation-empty-js-only-x86_64-r1	Set up job	2026-12-21T22:30:01.9538848Z ##[endgroup]
+isolation-empty-js-only-x86_64-r1	Set up job	2026-12-21T22:30:01.9539715Z ##[group]Runner Image
+isolation-empty-js-only-x86_64-r1	Set up job	2026-12-21T22:30:01.9540705Z Image: ubuntu-24.04
+isolation-empty-js-only-x86_64-r1	Set up job	2026-12-21T22:30:01.9541792Z Version: 20261129.29.1
+isolation-empty-js-only-x86_64-r1	Set up job	2026-12-21T22:30:01.9543440Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24/20261129.29/images/ubuntu/Ubuntu2404-Readme.md
+isolation-empty-js-only-x86_64-r1	Set up job	2026-12-21T22:30:01.9545862Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24%2F20261129.29
+isolation-empty-js-only-x86_64-r1	Set up job	2026-12-21T22:30:01.9547324Z ##[endgroup]
+isolation-empty-js-only-x86_64-r1	Set up job	2026-12-21T22:30:01.9548862Z ##[group]GITHUB_TOKEN Permissions
+isolation-empty-js-only-x86_64-r1	Set up job	2026-12-21T22:30:01.9552359Z Contents: read
+isolation-empty-js-only-x86_64-r1	Set up job	2026-12-21T22:30:01.9553263Z Metadata: read
+isolation-empty-js-only-x86_64-r1	Set up job	2026-12-21T22:30:01.9554124Z ##[endgroup]
+isolation-empty-js-only-x86_64-r1	Set up job	2026-12-21T22:30:01.9556864Z Secret source: Actions
+isolation-empty-js-only-x86_64-r1	Set up job	2026-12-21T22:30:01.9558310Z Cache mode: write
+isolation-empty-js-only-x86_64-r1	Set up job	2026-12-21T22:30:01.9559631Z Prepare workflow directory
+isolation-empty-js-only-x86_64-r1	Set up job	2026-12-21T22:30:02.0019720Z Prepare all required actions
+isolation-empty-js-only-x86_64-r1	Set up job	2026-12-21T22:30:02.0125743Z Getting action download info
+isolation-empty-js-only-x86_64-r1	Set up job	2026-12-21T22:30:02.3127547Z Download action repository 'yoshi-taka/ci-os@action-overhead' (SHA:7395b6c843eb1539b12a7f9a7e8ff7446e028d47)
+isolation-empty-js-only-x86_64-r1	Set up job	2026-12-21T22:30:03.1823403Z Complete job name: isolation-empty-js-only-x86_64-r1
+isolation-empty-js-only-x86_64-r1	remote-empty-js-only	﻿2026-12-21T22:30:03.2569035Z ##[group]Run yoshi-taka/ci-os/experiments/bench/empty_js_action@action-overhead
+isolation-empty-js-only-x86_64-r1	remote-empty-js-only	2026-12-21T22:30:03.2570563Z ##[endgroup]
+isolation-empty-js-only-x86_64-r1	remote-empty-js-only	2026-12-21T22:30:03.4144208Z empty-js: start node=v24.22.1 exec=/opt/runner-cache/externals/node24/bin/node uptime_ms=104
+isolation-empty-js-only-x86_64-r1	remote-empty-js-only	2026-12-21T22:30:03.4147395Z empty-js: end internal_ms=10.2
+isolation-empty-js-only-x86_64-r1	normal-shell-after-empty-js	﻿2026-12-21T22:30:03.4355621Z ##[group]Run echo normal-shell-after-empty-js
+isolation-empty-js-only-x86_64-r1	normal-shell-after-empty-js	2026-12-21T22:30:03.4357945Z ^[[36;1mecho normal-shell-after-empty-js^[[0m
+isolation-empty-js-only-x86_64-r1	normal-shell-after-empty-js	2026-12-21T22:30:03.4393997Z shell: /usr/bin/bash -e {0}
+isolation-empty-js-only-x86_64-r1	normal-shell-after-empty-js	2026-12-21T22:30:03.4395558Z ##[endgroup]
+isolation-empty-js-only-x86_64-r1	normal-shell-after-empty-js	2026-12-21T22:30:03.4485613Z normal-shell-after-empty-js
+isolation-empty-js-only-x86_64-r1	Complete job	﻿2026-12-21T22:30:03.4606043Z Cleaning up orphan processes
+isolation-rustfs-only-arm64-r1	Set up job	﻿2026-12-21T22:30:09.7542108Z Current runner version: '2.338.2'
+isolation-rustfs-only-arm64-r1	Set up job	2026-12-21T22:30:09.7573176Z ##[group]Runner Image Provisioner
+isolation-rustfs-only-arm64-r1	Set up job	2026-12-21T22:30:09.7574315Z Hosted Compute Agent
+isolation-rustfs-only-arm64-r1	Set up job	2026-12-21T22:30:09.7574991Z Version: 20261207.648
+isolation-rustfs-only-arm64-r1	Set up job	2026-12-21T22:30:09.7575684Z Commit: 28fb6ac5947595b6550f32bd231881ac121b6eb5
+isolation-rustfs-only-arm64-r1	Set up job	2026-12-21T22:30:09.7576503Z Build Date: 2026-12-07T12:11:09Z
+isolation-rustfs-only-arm64-r1	Set up job	2026-12-21T22:30:09.7577229Z Worker ID: {9e2b5fc2-43ca-40a3-9f8f-a374d0158ec1}
+isolation-rustfs-only-arm64-r1	Set up job	2026-12-21T22:30:09.7577934Z Region: eastus
+isolation-rustfs-only-arm64-r1	Set up job	2026-12-21T22:30:09.7578657Z Cloud: Azure
+isolation-rustfs-only-arm64-r1	Set up job	2026-12-21T22:30:09.7579265Z ##[endgroup]
+isolation-rustfs-only-arm64-r1	Set up job	2026-12-21T22:30:09.7581175Z ##[group]Operating System
+isolation-rustfs-only-arm64-r1	Set up job	2026-12-21T22:30:09.7582239Z Ubuntu
+isolation-rustfs-only-arm64-r1	Set up job	2026-12-21T22:30:09.7582950Z 24.04.5
+isolation-rustfs-only-arm64-r1	Set up job	2026-12-21T22:30:09.7583579Z LTS
+isolation-rustfs-only-arm64-r1	Set up job	2026-12-21T22:30:09.7584108Z ##[endgroup]
+isolation-rustfs-only-arm64-r1	Set up job	2026-12-21T22:30:09.7584775Z ##[group]Runner Image
+isolation-rustfs-only-arm64-r1	Set up job	2026-12-21T22:30:09.7585444Z Image: ubuntu-24.04-arm
+isolation-rustfs-only-arm64-r1	Set up job	2026-12-21T22:30:09.7586134Z Version: 20261213.212.1
+isolation-rustfs-only-arm64-r1	Set up job	2026-12-21T22:30:09.7587610Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24-arm64/20261213.212/images/ubuntu/Ubuntu2404-Arm64-Readme.md
+isolation-rustfs-only-arm64-r1	Set up job	2026-12-21T22:30:09.7589569Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24-arm64%2F20261213.212
+isolation-rustfs-only-arm64-r1	Set up job	2026-12-21T22:30:09.7590629Z ##[endgroup]
+isolation-rustfs-only-arm64-r1	Set up job	2026-12-21T22:30:09.7592182Z ##[group]GITHUB_TOKEN Permissions
+isolation-rustfs-only-arm64-r1	Set up job	2026-12-21T22:30:09.7595074Z Contents: read
+isolation-rustfs-only-arm64-r1	Set up job	2026-12-21T22:30:09.7595915Z Metadata: read
+isolation-rustfs-only-arm64-r1	Set up job	2026-12-21T22:30:09.7596915Z ##[endgroup]
+isolation-rustfs-only-arm64-r1	Set up job	2026-12-21T22:30:09.7599492Z Secret source: Actions
+isolation-rustfs-only-arm64-r1	Set up job	2026-12-21T22:30:09.7600784Z Cache mode: write
+isolation-rustfs-only-arm64-r1	Set up job	2026-12-21T22:30:09.7601595Z Prepare workflow directory
+isolation-rustfs-only-arm64-r1	Set up job	2026-12-21T22:30:09.7969447Z Prepare all required actions
+isolation-rustfs-only-arm64-r1	Set up job	2026-12-21T22:30:09.8043348Z Getting action download info
+isolation-rustfs-only-arm64-r1	Set up job	2026-12-21T22:30:10.0458560Z Download action repository 'yoshi-taka/ci-os@instant-clone-kernel' (SHA:7a5277d022e83899444481e00d9052bda2d0d5f9)
+isolation-rustfs-only-arm64-r1	Set up job	2026-12-21T22:30:10.5307964Z Complete job name: isolation-rustfs-only-arm64-r1
+isolation-rustfs-only-arm64-r1	tmpdskfs-only	﻿2026-12-21T22:30:10.6299492Z ##[group]Run yoshi-taka/ci-os@instant-clone-kernel
+isolation-rustfs-only-arm64-r1	tmpdskfs-only	2026-12-21T22:30:10.6301144Z with:
+isolation-rustfs-only-arm64-r1	tmpdskfs-only	2026-12-21T22:30:10.6302153Z   mount-point: /home/runner/work/_temp/ws
+isolation-rustfs-only-arm64-r1	tmpdskfs-only	2026-12-21T22:30:10.6303068Z   fallback: false
+isolation-rustfs-only-arm64-r1	tmpdskfs-only	2026-12-21T22:30:10.6303716Z   reuse-backing: false
+isolation-rustfs-only-arm64-r1	tmpdskfs-only	2026-12-21T22:30:10.6305012Z ##[endgroup]
+isolation-rustfs-only-arm64-r1	tmpdskfs-only	2026-12-21T22:30:10.6847288Z rustfs-action: hash_ms=3.8
+isolation-rustfs-only-arm64-r1	tmpdskfs-only	2026-12-21T22:30:10.6856438Z rustfs-action: modinfo_ms=2.4
+isolation-rustfs-only-arm64-r1	tmpdskfs-only	2026-12-21T22:30:10.6919911Z rustfs-action: sigstore_verify_ms=5
+isolation-rustfs-only-arm64-r1	tmpdskfs-only	2026-12-21T22:30:10.6920965Z rustfs-action: verify_ms=21.6
+isolation-rustfs-only-arm64-r1	tmpdskfs-only	2026-12-21T22:30:10.6922658Z Using bundled module rustfs_probe-7.0.0-1020-azure-arm64-r1.ko (91b5753526ede13c1da6827e1fba39dbc24837a9d5247f5a9a89d196672a0917)
+isolation-rustfs-only-arm64-r1	tmpdskfs-only	2026-12-21T22:30:10.7009204Z rustfs-action: insmod_ms=8.7
+isolation-rustfs-only-arm64-r1	tmpdskfs-only	2026-12-21T22:30:10.7083313Z rustfs-action: mount_ms=7.2
+isolation-rustfs-only-arm64-r1	tmpdskfs-only	2026-12-21T22:30:10.7164024Z RustFS workspace mounted at /home/runner/work/_temp/ws (module-source=prebuilt, module-origin=bundled, verify_ms=21.6;insmod_ms=8.7;mount_ms=7.2;total_ms=50.1)
+isolation-rustfs-only-arm64-r1	record rustfs outputs	﻿2026-12-21T22:30:10.7370714Z ##[group]Run echo "variant=rustfs-only arch=arm64 rep=1"
+isolation-rustfs-only-arm64-r1	record rustfs outputs	2026-12-21T22:30:10.7372267Z ^[[36;1mecho "variant=rustfs-only arch=arm64 rep=1"^[[0m
+isolation-rustfs-only-arm64-r1	record rustfs outputs	2026-12-21T22:30:10.7373555Z ^[[36;1mecho "mounted=true source=prebuilt origin=bundled timings=verify_ms=21.6;insmod_ms=8.7;mount_ms=7.2;total_ms=50.1"^[[0m
+isolation-rustfs-only-arm64-r1	record rustfs outputs	2026-12-21T22:30:10.7411600Z shell: /usr/bin/bash -e {0}
+isolation-rustfs-only-arm64-r1	record rustfs outputs	2026-12-21T22:30:10.7413044Z ##[endgroup]
+isolation-rustfs-only-arm64-r1	record rustfs outputs	2026-12-21T22:30:10.7493879Z variant=rustfs-only arch=arm64 rep=1
+isolation-rustfs-only-arm64-r1	record rustfs outputs	2026-12-21T22:30:10.7495758Z mounted=true source=prebuilt origin=bundled timings=verify_ms=21.6;insmod_ms=8.7;mount_ms=7.2;total_ms=50.1
+isolation-rustfs-only-arm64-r1	normal-shell-after-rustfs	﻿2026-12-21T22:30:10.7558135Z ##[group]Run echo normal-shell-after-rustfs
+isolation-rustfs-only-arm64-r1	normal-shell-after-rustfs	2026-12-21T22:30:10.7559099Z ^[[36;1mecho normal-shell-after-rustfs^[[0m
+isolation-rustfs-only-arm64-r1	normal-shell-after-rustfs	2026-12-21T22:30:10.7587126Z shell: /usr/bin/bash -e {0}
+isolation-rustfs-only-arm64-r1	normal-shell-after-rustfs	2026-12-21T22:30:10.7587932Z ##[endgroup]
+isolation-rustfs-only-arm64-r1	normal-shell-after-rustfs	2026-12-21T22:30:10.7641540Z normal-shell-after-rustfs
+isolation-rustfs-only-arm64-r1	Post tmpdskfs-only	﻿2026-12-21T22:30:10.7760056Z Post job cleanup.
+isolation-rustfs-only-arm64-r1	Complete job	﻿2026-12-21T22:30:10.8567211Z Cleaning up orphan processes
+isolation-rustfs-only-x86_64-r4	Set up job	﻿2026-12-21T22:30:07.8498420Z Current runner version: '2.338.2'
+isolation-rustfs-only-x86_64-r4	Set up job	2026-12-21T22:30:07.8516409Z ##[group]Runner Image Provisioner
+isolation-rustfs-only-x86_64-r4	Set up job	2026-12-21T22:30:07.8517486Z Hosted Compute Agent
+isolation-rustfs-only-x86_64-r4	Set up job	2026-12-21T22:30:07.8517891Z Version: 20261111.635
+isolation-rustfs-only-x86_64-r4	Set up job	2026-12-21T22:30:07.8518317Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+isolation-rustfs-only-x86_64-r4	Set up job	2026-12-21T22:30:07.8518899Z Build Date: 2026-11-11T01:49:01Z
+isolation-rustfs-only-x86_64-r4	Set up job	2026-12-21T22:30:07.8519390Z Worker ID: {c27dfaaf-b716-47bb-8f8b-4d9b7c83fc73}
+isolation-rustfs-only-x86_64-r4	Set up job	2026-12-21T22:30:07.8519927Z Region: us-west-2
+isolation-rustfs-only-x86_64-r4	Set up job	2026-12-21T22:30:07.8520311Z Cloud: AWS
+isolation-rustfs-only-x86_64-r4	Set up job	2026-12-21T22:30:07.8520663Z ##[endgroup]
+isolation-rustfs-only-x86_64-r4	Set up job	2026-12-21T22:30:07.8521623Z ##[group]Operating System
+isolation-rustfs-only-x86_64-r4	Set up job	2026-12-21T22:30:07.8522060Z Ubuntu
+isolation-rustfs-only-x86_64-r4	Set up job	2026-12-21T22:30:07.8522418Z 24.04.5
+isolation-rustfs-only-x86_64-r4	Set up job	2026-12-21T22:30:07.8522792Z LTS
+isolation-rustfs-only-x86_64-r4	Set up job	2026-12-21T22:30:07.8523154Z ##[endgroup]
+isolation-rustfs-only-x86_64-r4	Set up job	2026-12-21T22:30:07.8523540Z ##[group]Runner Image
+isolation-rustfs-only-x86_64-r4	Set up job	2026-12-21T22:30:07.8523966Z Image: ubuntu-24.04
+isolation-rustfs-only-x86_64-r4	Set up job	2026-12-21T22:30:07.8524386Z Version: 20261129.29.1
+isolation-rustfs-only-x86_64-r4	Set up job	2026-12-21T22:30:07.8525127Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24/20261129.29/images/ubuntu/Ubuntu2404-Readme.md
+isolation-rustfs-only-x86_64-r4	Set up job	2026-12-21T22:30:07.8526676Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24%2F20261129.29
+isolation-rustfs-only-x86_64-r4	Set up job	2026-12-21T22:30:07.8527399Z ##[endgroup]
+isolation-rustfs-only-x86_64-r4	Set up job	2026-12-21T22:30:07.8528200Z ##[group]GITHUB_TOKEN Permissions
+isolation-rustfs-only-x86_64-r4	Set up job	2026-12-21T22:30:07.8529866Z Contents: read
+isolation-rustfs-only-x86_64-r4	Set up job	2026-12-21T22:30:07.8530271Z Metadata: read
+isolation-rustfs-only-x86_64-r4	Set up job	2026-12-21T22:30:07.8530680Z ##[endgroup]
+isolation-rustfs-only-x86_64-r4	Set up job	2026-12-21T22:30:07.8532305Z Secret source: Actions
+isolation-rustfs-only-x86_64-r4	Set up job	2026-12-21T22:30:07.8532962Z Cache mode: write
+isolation-rustfs-only-x86_64-r4	Set up job	2026-12-21T22:30:07.8533464Z Prepare workflow directory
+isolation-rustfs-only-x86_64-r4	Set up job	2026-12-21T22:30:07.8760197Z Prepare all required actions
+isolation-rustfs-only-x86_64-r4	Set up job	2026-12-21T22:30:07.8810988Z Getting action download info
+isolation-rustfs-only-x86_64-r4	Set up job	2026-12-21T22:30:08.2164233Z Download action repository 'yoshi-taka/ci-os@instant-clone-kernel' (SHA:7a5277d022e83899444481e00d9052bda2d0d5f9)
+isolation-rustfs-only-x86_64-r4	Set up job	2026-12-21T22:30:09.9495048Z Complete job name: isolation-rustfs-only-x86_64-r4
+isolation-rustfs-only-x86_64-r4	tmpdskfs-only	﻿2026-12-21T22:30:10.0204691Z ##[group]Run yoshi-taka/ci-os@instant-clone-kernel
+isolation-rustfs-only-x86_64-r4	tmpdskfs-only	2026-12-21T22:30:10.0206014Z with:
+isolation-rustfs-only-x86_64-r4	tmpdskfs-only	2026-12-21T22:30:10.0207061Z   mount-point: /home/runner/work/_temp/ws
+isolation-rustfs-only-x86_64-r4	tmpdskfs-only	2026-12-21T22:30:10.0208180Z   fallback: false
+isolation-rustfs-only-x86_64-r4	tmpdskfs-only	2026-12-21T22:30:10.0208957Z   reuse-backing: false
+isolation-rustfs-only-x86_64-r4	tmpdskfs-only	2026-12-21T22:30:10.0209878Z ##[endgroup]
+isolation-rustfs-only-x86_64-r4	tmpdskfs-only	2026-12-21T22:30:12.9222875Z rustfs-action: hash_ms=5.9
+isolation-rustfs-only-x86_64-r4	tmpdskfs-only	2026-12-21T22:30:12.9229380Z rustfs-action: modinfo_ms=2.1
+isolation-rustfs-only-x86_64-r4	tmpdskfs-only	2026-12-21T22:30:12.9459362Z rustfs-action: sigstore_verify_ms=21.3
+isolation-rustfs-only-x86_64-r4	tmpdskfs-only	2026-12-21T22:30:12.9460257Z rustfs-action: verify_ms=49.6
+isolation-rustfs-only-x86_64-r4	tmpdskfs-only	2026-12-21T22:30:12.9461023Z Using bundled module rustfs_probe-7.0.0-1018-aws-x86_64-r1.ko (24732db55cb9767b50efc45c79bc3cee6ff13afe735be3cd1fcf7bdb1ae7dd4d)
+isolation-rustfs-only-x86_64-r4	tmpdskfs-only	2026-12-21T22:30:12.9547487Z rustfs-action: insmod_ms=8.6
+isolation-rustfs-only-x86_64-r4	tmpdskfs-only	2026-12-21T22:30:12.9625593Z rustfs-action: mount_ms=7.7
+isolation-rustfs-only-x86_64-r4	tmpdskfs-only	2026-12-21T22:30:12.9703979Z RustFS workspace mounted at /home/runner/work/_temp/ws (module-source=prebuilt, module-origin=bundled, verify_ms=49.6;insmod_ms=8.6;mount_ms=7.7;total_ms=83.2)
+isolation-rustfs-only-x86_64-r4	record rustfs outputs	﻿2026-12-21T22:30:12.9890166Z ##[group]Run echo "variant=rustfs-only arch=x86_64 rep=4"
+isolation-rustfs-only-x86_64-r4	record rustfs outputs	2026-12-21T22:30:12.9890694Z ^[[36;1mecho "variant=rustfs-only arch=x86_64 rep=4"^[[0m
+isolation-rustfs-only-x86_64-r4	record rustfs outputs	2026-12-21T22:30:12.9891395Z ^[[36;1mecho "mounted=true source=prebuilt origin=bundled timings=verify_ms=49.6;insmod_ms=8.6;mount_ms=7.7;total_ms=83.1"^[[0m
+isolation-rustfs-only-x86_64-r4	record rustfs outputs	2026-12-21T22:30:13.5778986Z shell: /usr/bin/bash -e {0}
+isolation-rustfs-only-x86_64-r4	record rustfs outputs	2026-12-21T22:30:13.5779428Z ##[endgroup]
+isolation-rustfs-only-x86_64-r4	record rustfs outputs	2026-12-21T22:30:13.5852290Z variant=rustfs-only arch=x86_64 rep=4
+isolation-rustfs-only-x86_64-r4	record rustfs outputs	2026-12-21T22:30:13.5853093Z mounted=true source=prebuilt origin=bundled timings=verify_ms=49.6;insmod_ms=8.6;mount_ms=7.7;total_ms=83.1
+isolation-rustfs-only-x86_64-r4	normal-shell-after-rustfs	﻿2026-12-21T22:30:13.5883470Z ##[group]Run echo normal-shell-after-rustfs
+isolation-rustfs-only-x86_64-r4	normal-shell-after-rustfs	2026-12-21T22:30:13.5883871Z ^[[36;1mecho normal-shell-after-rustfs^[[0m
+isolation-rustfs-only-x86_64-r4	normal-shell-after-rustfs	2026-12-21T22:30:13.5911431Z shell: /usr/bin/bash -e {0}
+isolation-rustfs-only-x86_64-r4	normal-shell-after-rustfs	2026-12-21T22:30:13.5911748Z ##[endgroup]
+isolation-rustfs-only-x86_64-r4	normal-shell-after-rustfs	2026-12-21T22:30:13.5952913Z normal-shell-after-rustfs
+isolation-rustfs-only-x86_64-r4	Post tmpdskfs-only	﻿2026-12-21T22:30:13.6017740Z Post job cleanup.
+isolation-rustfs-only-x86_64-r4	Complete job	﻿2026-12-21T22:30:13.6610338Z Cleaning up orphan processes
+isolation-runner-only-arm64-r5	Set up job	﻿2026-12-21T22:30:04.3038647Z Current runner version: '2.338.2'
+isolation-runner-only-arm64-r5	Set up job	2026-12-21T22:30:04.3066519Z ##[group]Runner Image Provisioner
+isolation-runner-only-arm64-r5	Set up job	2026-12-21T22:30:04.3067435Z Hosted Compute Agent
+isolation-runner-only-arm64-r5	Set up job	2026-12-21T22:30:04.3068225Z Version: 20261207.648
+isolation-runner-only-arm64-r5	Set up job	2026-12-21T22:30:04.3068914Z Commit: 28fb6ac5947595b6550f32bd231881ac121b6eb5
+isolation-runner-only-arm64-r5	Set up job	2026-12-21T22:30:04.3069609Z Build Date: 2026-12-07T12:11:09Z
+isolation-runner-only-arm64-r5	Set up job	2026-12-21T22:30:04.3070421Z Worker ID: {daac12f9-da89-46c4-b585-14f95eb04999}
+isolation-runner-only-arm64-r5	Set up job	2026-12-21T22:30:04.3071115Z Region: centralus
+isolation-runner-only-arm64-r5	Set up job	2026-12-21T22:30:04.3071735Z Cloud: Azure
+isolation-runner-only-arm64-r5	Set up job	2026-12-21T22:30:04.3072285Z ##[endgroup]
+isolation-runner-only-arm64-r5	Set up job	2026-12-21T22:30:04.3074159Z ##[group]Operating System
+isolation-runner-only-arm64-r5	Set up job	2026-12-21T22:30:04.3075320Z Ubuntu
+isolation-runner-only-arm64-r5	Set up job	2026-12-21T22:30:04.3075858Z 24.04.5
+isolation-runner-only-arm64-r5	Set up job	2026-12-21T22:30:04.3076431Z LTS
+isolation-runner-only-arm64-r5	Set up job	2026-12-21T22:30:04.3076970Z ##[endgroup]
+isolation-runner-only-arm64-r5	Set up job	2026-12-21T22:30:04.3077551Z ##[group]Runner Image
+isolation-runner-only-arm64-r5	Set up job	2026-12-21T22:30:04.3078320Z Image: ubuntu-24.04-arm
+isolation-runner-only-arm64-r5	Set up job	2026-12-21T22:30:04.3078931Z Version: 20261213.212.1
+isolation-runner-only-arm64-r5	Set up job	2026-12-21T22:30:04.3080088Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24-arm64/20261213.212/images/ubuntu/Ubuntu2404-Arm64-Readme.md
+isolation-runner-only-arm64-r5	Set up job	2026-12-21T22:30:04.3081923Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24-arm64%2F20261213.212
+isolation-runner-only-arm64-r5	Set up job	2026-12-21T22:30:04.3083047Z ##[endgroup]
+isolation-runner-only-arm64-r5	Set up job	2026-12-21T22:30:04.3084152Z ##[group]GITHUB_TOKEN Permissions
+isolation-runner-only-arm64-r5	Set up job	2026-12-21T22:30:04.3087461Z Contents: read
+isolation-runner-only-arm64-r5	Set up job	2026-12-21T22:30:04.3088094Z Metadata: read
+isolation-runner-only-arm64-r5	Set up job	2026-12-21T22:30:04.3088760Z ##[endgroup]
+isolation-runner-only-arm64-r5	Set up job	2026-12-21T22:30:04.3091353Z Secret source: Actions
+isolation-runner-only-arm64-r5	Set up job	2026-12-21T22:30:04.3092494Z Cache mode: write
+isolation-runner-only-arm64-r5	Set up job	2026-12-21T22:30:04.3093711Z Prepare workflow directory
+isolation-runner-only-arm64-r5	Set up job	2026-12-21T22:30:04.3465772Z Prepare all required actions
+isolation-runner-only-arm64-r5	Set up job	2026-12-21T22:30:04.3592331Z Complete job name: isolation-runner-only-arm64-r5
+isolation-runner-only-arm64-r5	normal-shell-1	﻿2026-12-21T22:30:04.4681180Z ##[group]Run echo normal-shell-1
+isolation-runner-only-arm64-r5	normal-shell-1	2026-12-21T22:30:04.4682085Z ^[[36;1mecho normal-shell-1^[[0m
+isolation-runner-only-arm64-r5	normal-shell-1	2026-12-21T22:30:04.5118113Z shell: /usr/bin/bash -e {0}
+isolation-runner-only-arm64-r5	normal-shell-1	2026-12-21T22:30:04.5119513Z ##[endgroup]
+isolation-runner-only-arm64-r5	normal-shell-1	2026-12-21T22:30:04.5402131Z normal-shell-1
+isolation-runner-only-arm64-r5	node-inline-1	﻿2026-12-21T22:30:04.5529628Z ##[group]Run node -e 'const t0=process.hrtime.bigint(); console.log(`node-inline: start node=${process.version} uptime_ms=${Math.round(process.uptime()*1000)}`); console.log(`node-inline: end internal_ms=${(Number(process.hrtime.bigint()-t0)/1e6).toFixed(2)}`)'
+isolation-runner-only-arm64-r5	node-inline-1	2026-12-21T22:30:04.5532637Z ^[[36;1mnode -e 'const t0=process.hrtime.bigint(); console.log(`node-inline: start node=${process.version} uptime_ms=${Math.round(process.uptime()*1000)}`); console.log(`node-inline: end internal_ms=${(Number(process.hrtime.bigint()-t0)/1e6).toFixed(2)}`)'^[[0m
+isolation-runner-only-arm64-r5	node-inline-1	2026-12-21T22:30:04.5562073Z shell: /usr/bin/bash -e {0}
+isolation-runner-only-arm64-r5	node-inline-1	2026-12-21T22:30:04.5562928Z ##[endgroup]
+isolation-runner-only-arm64-r5	node-inline-1	2026-12-21T22:30:04.6612801Z node-inline: start node=v22.24.0 uptime_ms=66
+isolation-runner-only-arm64-r5	node-inline-1	2026-12-21T22:30:04.6616515Z node-inline: end internal_ms=6.43
+isolation-runner-only-arm64-r5	normal-shell-2	﻿2026-12-21T22:30:04.6699450Z ##[group]Run echo normal-shell-2
+isolation-runner-only-arm64-r5	normal-shell-2	2026-12-21T22:30:04.6700231Z ^[[36;1mecho normal-shell-2^[[0m
+isolation-runner-only-arm64-r5	normal-shell-2	2026-12-21T22:30:04.6731634Z shell: /usr/bin/bash -e {0}
+isolation-runner-only-arm64-r5	normal-shell-2	2026-12-21T22:30:04.6732425Z ##[endgroup]
+isolation-runner-only-arm64-r5	normal-shell-2	2026-12-21T22:30:04.6785410Z normal-shell-2
+isolation-runner-only-arm64-r5	normal-shell-3	﻿2026-12-21T22:30:04.6836575Z ##[group]Run echo normal-shell-3
+isolation-runner-only-arm64-r5	normal-shell-3	2026-12-21T22:30:04.6837405Z ^[[36;1mecho normal-shell-3^[[0m
+isolation-runner-only-arm64-r5	normal-shell-3	2026-12-21T22:30:04.6865891Z shell: /usr/bin/bash -e {0}
+isolation-runner-only-arm64-r5	normal-shell-3	2026-12-21T22:30:04.6866542Z ##[endgroup]
+isolation-runner-only-arm64-r5	normal-shell-3	2026-12-21T22:30:04.6919086Z normal-shell-3
+isolation-runner-only-arm64-r5	Complete job	﻿2026-12-21T22:30:04.7015401Z Cleaning up orphan processes
+isolation-rustfs-only-arm64-r3	Set up job	﻿2026-12-21T22:30:08.6099334Z Current runner version: '2.338.2'
+isolation-rustfs-only-arm64-r3	Set up job	2026-12-21T22:30:08.6116203Z ##[group]Runner Image Provisioner
+isolation-rustfs-only-arm64-r3	Set up job	2026-12-21T22:30:08.6117085Z Hosted Compute Agent
+isolation-rustfs-only-arm64-r3	Set up job	2026-12-21T22:30:08.6117518Z Version: 20261207.648
+isolation-rustfs-only-arm64-r3	Set up job	2026-12-21T22:30:08.6118002Z Commit: 28fb6ac5947595b6550f32bd231881ac121b6eb5
+isolation-rustfs-only-arm64-r3	Set up job	2026-12-21T22:30:08.6118515Z Build Date: 2026-12-07T12:11:09Z
+isolation-rustfs-only-arm64-r3	Set up job	2026-12-21T22:30:08.6118983Z Worker ID: {2b564138-559e-40e4-8480-8a9183ffcfc1}
+isolation-rustfs-only-arm64-r3	Set up job	2026-12-21T22:30:08.6119501Z Region: southcentralus
+isolation-rustfs-only-arm64-r3	Set up job	2026-12-21T22:30:08.6119908Z Cloud: Azure
+isolation-rustfs-only-arm64-r3	Set up job	2026-12-21T22:30:08.6120308Z ##[endgroup]
+isolation-rustfs-only-arm64-r3	Set up job	2026-12-21T22:30:08.6121213Z ##[group]Operating System
+isolation-rustfs-only-arm64-r3	Set up job	2026-12-21T22:30:08.6121634Z Ubuntu
+isolation-rustfs-only-arm64-r3	Set up job	2026-12-21T22:30:08.6122019Z 24.04.5
+isolation-rustfs-only-arm64-r3	Set up job	2026-12-21T22:30:08.6122407Z LTS
+isolation-rustfs-only-arm64-r3	Set up job	2026-12-21T22:30:08.6122789Z ##[endgroup]
+isolation-rustfs-only-arm64-r3	Set up job	2026-12-21T22:30:08.6123205Z ##[group]Runner Image
+isolation-rustfs-only-arm64-r3	Set up job	2026-12-21T22:30:08.6123623Z Image: ubuntu-24.04-arm
+isolation-rustfs-only-arm64-r3	Set up job	2026-12-21T22:30:08.6124056Z Version: 20261213.212.1
+isolation-rustfs-only-arm64-r3	Set up job	2026-12-21T22:30:08.6124849Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24-arm64/20261213.212/images/ubuntu/Ubuntu2404-Arm64-Readme.md
+isolation-rustfs-only-arm64-r3	Set up job	2026-12-21T22:30:08.6126207Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24-arm64%2F20261213.212
+isolation-rustfs-only-arm64-r3	Set up job	2026-12-21T22:30:08.6126889Z ##[endgroup]
+isolation-rustfs-only-arm64-r3	Set up job	2026-12-21T22:30:08.6127667Z ##[group]GITHUB_TOKEN Permissions
+isolation-rustfs-only-arm64-r3	Set up job	2026-12-21T22:30:08.6129022Z Contents: read
+isolation-rustfs-only-arm64-r3	Set up job	2026-12-21T22:30:08.6129465Z Metadata: read
+isolation-rustfs-only-arm64-r3	Set up job	2026-12-21T22:30:08.6129857Z ##[endgroup]
+isolation-rustfs-only-arm64-r3	Set up job	2026-12-21T22:30:08.6131154Z Secret source: Actions
+isolation-rustfs-only-arm64-r3	Set up job	2026-12-21T22:30:08.6131798Z Cache mode: write
+isolation-rustfs-only-arm64-r3	Set up job	2026-12-21T22:30:08.6132286Z Prepare workflow directory
+isolation-rustfs-only-arm64-r3	Set up job	2026-12-21T22:30:08.6344590Z Prepare all required actions
+isolation-rustfs-only-arm64-r3	Set up job	2026-12-21T22:30:08.6393455Z Getting action download info
+isolation-rustfs-only-arm64-r3	Set up job	2026-12-21T22:30:08.9371860Z Download action repository 'yoshi-taka/ci-os@instant-clone-kernel' (SHA:7a5277d022e83899444481e00d9052bda2d0d5f9)
+isolation-rustfs-only-arm64-r3	Set up job	2026-12-21T22:30:09.7550944Z Complete job name: isolation-rustfs-only-arm64-r3
+isolation-rustfs-only-arm64-r3	tmpdskfs-only	﻿2026-12-21T22:30:09.8103976Z ##[group]Run yoshi-taka/ci-os@instant-clone-kernel
+isolation-rustfs-only-arm64-r3	tmpdskfs-only	2026-12-21T22:30:09.8104742Z with:
+isolation-rustfs-only-arm64-r3	tmpdskfs-only	2026-12-21T22:30:09.8105247Z   mount-point: /home/runner/work/_temp/ws
+isolation-rustfs-only-arm64-r3	tmpdskfs-only	2026-12-21T22:30:09.8105786Z   fallback: false
+isolation-rustfs-only-arm64-r3	tmpdskfs-only	2026-12-21T22:30:09.8106298Z   reuse-backing: false
+isolation-rustfs-only-arm64-r3	tmpdskfs-only	2026-12-21T22:30:09.8106850Z ##[endgroup]
+isolation-rustfs-only-arm64-r3	tmpdskfs-only	2026-12-21T22:30:09.8516243Z rustfs-action: hash_ms=3.1
+isolation-rustfs-only-arm64-r3	tmpdskfs-only	2026-12-21T22:30:09.8520102Z rustfs-action: modinfo_ms=1.8
+isolation-rustfs-only-arm64-r3	tmpdskfs-only	2026-12-21T22:30:09.8568906Z rustfs-action: sigstore_verify_ms=3.7
+isolation-rustfs-only-arm64-r3	tmpdskfs-only	2026-12-21T22:30:09.8569520Z rustfs-action: verify_ms=17.3
+isolation-rustfs-only-arm64-r3	tmpdskfs-only	2026-12-21T22:30:09.8570423Z Using bundled module rustfs_probe-7.0.0-1020-azure-arm64-r1.ko (91b5753526ede13c1da6827e1fba39dbc24837a9d5247f5a9a89d196672a0917)
+isolation-rustfs-only-arm64-r3	tmpdskfs-only	2026-12-21T22:30:09.8638530Z rustfs-action: insmod_ms=6.6
+isolation-rustfs-only-arm64-r3	tmpdskfs-only	2026-12-21T22:30:09.8705687Z rustfs-action: mount_ms=6.6
+isolation-rustfs-only-arm64-r3	tmpdskfs-only	2026-12-21T22:30:09.8766818Z RustFS workspace mounted at /home/runner/work/_temp/ws (module-source=prebuilt, module-origin=bundled, verify_ms=17.3;insmod_ms=6.6;mount_ms=6.6;total_ms=40.2)
+isolation-rustfs-only-arm64-r3	record rustfs outputs	﻿2026-12-21T22:30:09.8903281Z ##[group]Run echo "variant=rustfs-only arch=arm64 rep=3"
+isolation-rustfs-only-arm64-r3	record rustfs outputs	2026-12-21T22:30:09.8904071Z ^[[36;1mecho "variant=rustfs-only arch=arm64 rep=3"^[[0m
+isolation-rustfs-only-arm64-r3	record rustfs outputs	2026-12-21T22:30:09.8905041Z ^[[36;1mecho "mounted=true source=prebuilt origin=bundled timings=verify_ms=17.3;insmod_ms=6.6;mount_ms=6.6;total_ms=40.2"^[[0m
+isolation-rustfs-only-arm64-r3	record rustfs outputs	2026-12-21T22:30:09.8926549Z shell: /usr/bin/bash -e {0}
+isolation-rustfs-only-arm64-r3	record rustfs outputs	2026-12-21T22:30:09.8927071Z ##[endgroup]
+isolation-rustfs-only-arm64-r3	record rustfs outputs	2026-12-21T22:30:09.8979343Z variant=rustfs-only arch=arm64 rep=3
+isolation-rustfs-only-arm64-r3	record rustfs outputs	2026-12-21T22:30:09.8980769Z mounted=true source=prebuilt origin=bundled timings=verify_ms=17.3;insmod_ms=6.6;mount_ms=6.6;total_ms=40.2
+isolation-rustfs-only-arm64-r3	normal-shell-after-rustfs	﻿2026-12-21T22:30:09.9018848Z ##[group]Run echo normal-shell-after-rustfs
+isolation-rustfs-only-arm64-r3	normal-shell-after-rustfs	2026-12-21T22:30:09.9019477Z ^[[36;1mecho normal-shell-after-rustfs^[[0m
+isolation-rustfs-only-arm64-r3	normal-shell-after-rustfs	2026-12-21T22:30:09.9036996Z shell: /usr/bin/bash -e {0}
+isolation-rustfs-only-arm64-r3	normal-shell-after-rustfs	2026-12-21T22:30:09.9037512Z ##[endgroup]
+isolation-rustfs-only-arm64-r3	normal-shell-after-rustfs	2026-12-21T22:30:09.9068008Z normal-shell-after-rustfs
+isolation-rustfs-only-arm64-r3	Post tmpdskfs-only	﻿2026-12-21T22:30:09.9145076Z Post job cleanup.
+isolation-rustfs-only-arm64-r3	Complete job	﻿2026-12-21T22:30:09.9731353Z Cleaning up orphan processes
+isolation-rustfs-only-arm64-r5	Set up job	﻿2026-12-21T22:30:12.9156449Z Current runner version: '2.338.2'
+isolation-rustfs-only-arm64-r5	Set up job	2026-12-21T22:30:12.9183961Z ##[group]Runner Image Provisioner
+isolation-rustfs-only-arm64-r5	Set up job	2026-12-21T22:30:12.9185366Z Hosted Compute Agent
+isolation-rustfs-only-arm64-r5	Set up job	2026-12-21T22:30:12.9186023Z Version: 20261207.648
+isolation-rustfs-only-arm64-r5	Set up job	2026-12-21T22:30:12.9187088Z Commit: 28fb6ac5947595b6550f32bd231881ac121b6eb5
+isolation-rustfs-only-arm64-r5	Set up job	2026-12-21T22:30:12.9187942Z Build Date: 2026-12-07T12:11:09Z
+isolation-rustfs-only-arm64-r5	Set up job	2026-12-21T22:30:12.9188681Z Worker ID: {b47fb738-247e-4857-9675-0d3721a2069a}
+isolation-rustfs-only-arm64-r5	Set up job	2026-12-21T22:30:12.9189466Z Region: westus
+isolation-rustfs-only-arm64-r5	Set up job	2026-12-21T22:30:12.9190089Z Cloud: Azure
+isolation-rustfs-only-arm64-r5	Set up job	2026-12-21T22:30:12.9190748Z ##[endgroup]
+isolation-rustfs-only-arm64-r5	Set up job	2026-12-21T22:30:12.9192672Z ##[group]Operating System
+isolation-rustfs-only-arm64-r5	Set up job	2026-12-21T22:30:12.9193366Z Ubuntu
+isolation-rustfs-only-arm64-r5	Set up job	2026-12-21T22:30:12.9194054Z 24.04.5
+isolation-rustfs-only-arm64-r5	Set up job	2026-12-21T22:30:12.9194583Z LTS
+isolation-rustfs-only-arm64-r5	Set up job	2026-12-21T22:30:12.9195104Z ##[endgroup]
+isolation-rustfs-only-arm64-r5	Set up job	2026-12-21T22:30:12.9195793Z ##[group]Runner Image
+isolation-rustfs-only-arm64-r5	Set up job	2026-12-21T22:30:12.9196433Z Image: ubuntu-24.04-arm
+isolation-rustfs-only-arm64-r5	Set up job	2026-12-21T22:30:12.9197666Z Version: 20261213.212.1
+isolation-rustfs-only-arm64-r5	Set up job	2026-12-21T22:30:12.9198923Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24-arm64/20261213.212/images/ubuntu/Ubuntu2404-Arm64-Readme.md
+isolation-rustfs-only-arm64-r5	Set up job	2026-12-21T22:30:12.9200953Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24-arm64%2F20261213.212
+isolation-rustfs-only-arm64-r5	Set up job	2026-12-21T22:30:12.9201945Z ##[endgroup]
+isolation-rustfs-only-arm64-r5	Set up job	2026-12-21T22:30:12.9203249Z ##[group]GITHUB_TOKEN Permissions
+isolation-rustfs-only-arm64-r5	Set up job	2026-12-21T22:30:12.9206090Z Contents: read
+isolation-rustfs-only-arm64-r5	Set up job	2026-12-21T22:30:12.9207347Z Metadata: read
+isolation-rustfs-only-arm64-r5	Set up job	2026-12-21T22:30:12.9207955Z ##[endgroup]
+isolation-rustfs-only-arm64-r5	Set up job	2026-12-21T22:30:12.9210487Z Secret source: Actions
+isolation-rustfs-only-arm64-r5	Set up job	2026-12-21T22:30:12.9211698Z Cache mode: write
+isolation-rustfs-only-arm64-r5	Set up job	2026-12-21T22:30:12.9212517Z Prepare workflow directory
+isolation-rustfs-only-arm64-r5	Set up job	2026-12-21T22:30:12.9581033Z Prepare all required actions
+isolation-rustfs-only-arm64-r5	Set up job	2026-12-21T22:30:12.9653915Z Getting action download info
+isolation-rustfs-only-arm64-r5	Set up job	2026-12-21T22:30:13.3937103Z Download action repository 'yoshi-taka/ci-os@instant-clone-kernel' (SHA:7a5277d022e83899444481e00d9052bda2d0d5f9)
+isolation-rustfs-only-arm64-r5	Set up job	2026-12-21T22:30:14.0714182Z Complete job name: isolation-rustfs-only-arm64-r5
+isolation-rustfs-only-arm64-r5	tmpdskfs-only	﻿2026-12-21T22:30:14.1673300Z ##[group]Run yoshi-taka/ci-os@instant-clone-kernel
+isolation-rustfs-only-arm64-r5	tmpdskfs-only	2026-12-21T22:30:14.1674754Z with:
+isolation-rustfs-only-arm64-r5	tmpdskfs-only	2026-12-21T22:30:14.1675433Z   mount-point: /home/runner/work/_temp/ws
+isolation-rustfs-only-arm64-r5	tmpdskfs-only	2026-12-21T22:30:14.1676346Z   fallback: false
+isolation-rustfs-only-arm64-r5	tmpdskfs-only	2026-12-21T22:30:14.1677506Z   reuse-backing: false
+isolation-rustfs-only-arm64-r5	tmpdskfs-only	2026-12-21T22:30:14.1678727Z ##[endgroup]
+isolation-rustfs-only-arm64-r5	tmpdskfs-only	2026-12-21T22:30:14.2213583Z rustfs-action: hash_ms=3.9
+isolation-rustfs-only-arm64-r5	tmpdskfs-only	2026-12-21T22:30:14.2226197Z rustfs-action: modinfo_ms=2.5
+isolation-rustfs-only-arm64-r5	tmpdskfs-only	2026-12-21T22:30:14.2292894Z rustfs-action: sigstore_verify_ms=5.2
+isolation-rustfs-only-arm64-r5	tmpdskfs-only	2026-12-21T22:30:14.2294387Z rustfs-action: verify_ms=22.4
+isolation-rustfs-only-arm64-r5	tmpdskfs-only	2026-12-21T22:30:14.2295754Z Using bundled module rustfs_probe-7.0.0-1020-azure-arm64-r1.ko (91b5753526ede13c1da6827e1fba39dbc24837a9d5247f5a9a89d196672a0917)
+isolation-rustfs-only-arm64-r5	tmpdskfs-only	2026-12-21T22:30:14.2383055Z rustfs-action: insmod_ms=8.7
+isolation-rustfs-only-arm64-r5	tmpdskfs-only	2026-12-21T22:30:14.2478270Z rustfs-action: mount_ms=9.2
+isolation-rustfs-only-arm64-r5	tmpdskfs-only	2026-12-21T22:30:14.2559750Z RustFS workspace mounted at /home/runner/work/_temp/ws (module-source=prebuilt, module-origin=bundled, verify_ms=22.4;insmod_ms=8.7;mount_ms=9.2;total_ms=53.2)
+isolation-rustfs-only-arm64-r5	record rustfs outputs	﻿2026-12-21T22:30:14.2762333Z ##[group]Run echo "variant=rustfs-only arch=arm64 rep=5"
+isolation-rustfs-only-arm64-r5	record rustfs outputs	2026-12-21T22:30:14.2763433Z ^[[36;1mecho "variant=rustfs-only arch=arm64 rep=5"^[[0m
+isolation-rustfs-only-arm64-r5	record rustfs outputs	2026-12-21T22:30:14.2764849Z ^[[36;1mecho "mounted=true source=prebuilt origin=bundled timings=verify_ms=22.4;insmod_ms=8.7;mount_ms=9.2;total_ms=53.1"^[[0m
+isolation-rustfs-only-arm64-r5	record rustfs outputs	2026-12-21T22:30:14.2803565Z shell: /usr/bin/bash -e {0}
+isolation-rustfs-only-arm64-r5	record rustfs outputs	2026-12-21T22:30:14.2804317Z ##[endgroup]
+isolation-rustfs-only-arm64-r5	record rustfs outputs	2026-12-21T22:30:14.2879049Z variant=rustfs-only arch=arm64 rep=5
+isolation-rustfs-only-arm64-r5	record rustfs outputs	2026-12-21T22:30:14.2880593Z mounted=true source=prebuilt origin=bundled timings=verify_ms=22.4;insmod_ms=8.7;mount_ms=9.2;total_ms=53.1
+isolation-rustfs-only-arm64-r5	normal-shell-after-rustfs	﻿2026-12-21T22:30:14.2938243Z ##[group]Run echo normal-shell-after-rustfs
+isolation-rustfs-only-arm64-r5	normal-shell-after-rustfs	2026-12-21T22:30:14.2939173Z ^[[36;1mecho normal-shell-after-rustfs^[[0m
+isolation-rustfs-only-arm64-r5	normal-shell-after-rustfs	2026-12-21T22:30:14.2967206Z shell: /usr/bin/bash -e {0}
+isolation-rustfs-only-arm64-r5	normal-shell-after-rustfs	2026-12-21T22:30:14.2967878Z ##[endgroup]
+isolation-rustfs-only-arm64-r5	normal-shell-after-rustfs	2026-12-21T22:30:14.3020741Z normal-shell-after-rustfs
+isolation-rustfs-only-arm64-r5	Post tmpdskfs-only	﻿2026-12-21T22:30:14.3136839Z Post job cleanup.
+isolation-rustfs-only-arm64-r5	Complete job	﻿2026-12-21T22:30:14.3836481Z Cleaning up orphan processes
+isolation-empty-js-only-x86_64-r4	Set up job	﻿2026-12-21T22:30:02.1880098Z Current runner version: '2.338.2'
+isolation-empty-js-only-x86_64-r4	Set up job	2026-12-21T22:30:02.1907875Z ##[group]Runner Image Provisioner
+isolation-empty-js-only-x86_64-r4	Set up job	2026-12-21T22:30:02.1908972Z Hosted Compute Agent
+isolation-empty-js-only-x86_64-r4	Set up job	2026-12-21T22:30:02.1909705Z Version: 20261111.635
+isolation-empty-js-only-x86_64-r4	Set up job	2026-12-21T22:30:02.1910502Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+isolation-empty-js-only-x86_64-r4	Set up job	2026-12-21T22:30:02.1911313Z Build Date: 2026-11-11T01:49:01Z
+isolation-empty-js-only-x86_64-r4	Set up job	2026-12-21T22:30:02.1912123Z Worker ID: {59cf0f90-2c81-4855-8d84-736ec7cc3893}
+isolation-empty-js-only-x86_64-r4	Set up job	2026-12-21T22:30:02.1912907Z Region: centralus
+isolation-empty-js-only-x86_64-r4	Set up job	2026-12-21T22:30:02.1913522Z Cloud: Azure
+isolation-empty-js-only-x86_64-r4	Set up job	2026-12-21T22:30:02.1914548Z ##[endgroup]
+isolation-empty-js-only-x86_64-r4	Set up job	2026-12-21T22:30:02.1916170Z ##[group]Operating System
+isolation-empty-js-only-x86_64-r4	Set up job	2026-12-21T22:30:02.1917050Z Ubuntu
+isolation-empty-js-only-x86_64-r4	Set up job	2026-12-21T22:30:02.1917660Z 24.04.5
+isolation-empty-js-only-x86_64-r4	Set up job	2026-12-21T22:30:02.1918276Z LTS
+isolation-empty-js-only-x86_64-r4	Set up job	2026-12-21T22:30:02.1918972Z ##[endgroup]
+isolation-empty-js-only-x86_64-r4	Set up job	2026-12-21T22:30:02.1919596Z ##[group]Runner Image
+isolation-empty-js-only-x86_64-r4	Set up job	2026-12-21T22:30:02.1920290Z Image: ubuntu-24.04
+isolation-empty-js-only-x86_64-r4	Set up job	2026-12-21T22:30:02.1920952Z Version: 20261129.29.1
+isolation-empty-js-only-x86_64-r4	Set up job	2026-12-21T22:30:02.1922085Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24/20261129.29/images/ubuntu/Ubuntu2404-Readme.md
+isolation-empty-js-only-x86_64-r4	Set up job	2026-12-21T22:30:02.1924419Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24%2F20261129.29
+isolation-empty-js-only-x86_64-r4	Set up job	2026-12-21T22:30:02.1925596Z ##[endgroup]
+isolation-empty-js-only-x86_64-r4	Set up job	2026-12-21T22:30:02.1926840Z ##[group]GITHUB_TOKEN Permissions
+isolation-empty-js-only-x86_64-r4	Set up job	2026-12-21T22:30:02.1929137Z Contents: read
+isolation-empty-js-only-x86_64-r4	Set up job	2026-12-21T22:30:02.1929901Z Metadata: read
+isolation-empty-js-only-x86_64-r4	Set up job	2026-12-21T22:30:02.1930608Z ##[endgroup]
+isolation-empty-js-only-x86_64-r4	Set up job	2026-12-21T22:30:02.1932871Z Secret source: Actions
+isolation-empty-js-only-x86_64-r4	Set up job	2026-12-21T22:30:02.1934369Z Cache mode: write
+isolation-empty-js-only-x86_64-r4	Set up job	2026-12-21T22:30:02.1935308Z Prepare workflow directory
+isolation-empty-js-only-x86_64-r4	Set up job	2026-12-21T22:30:02.2288862Z Prepare all required actions
+isolation-empty-js-only-x86_64-r4	Set up job	2026-12-21T22:30:02.2362473Z Getting action download info
+isolation-empty-js-only-x86_64-r4	Set up job	2026-12-21T22:30:02.5738676Z Download action repository 'yoshi-taka/ci-os@action-overhead' (SHA:7395b6c843eb1539b12a7f9a7e8ff7446e028d47)
+isolation-empty-js-only-x86_64-r4	Set up job	2026-12-21T22:30:03.4004810Z Complete job name: isolation-empty-js-only-x86_64-r4
+isolation-empty-js-only-x86_64-r4	remote-empty-js-only	﻿2026-12-21T22:30:03.4963264Z ##[group]Run yoshi-taka/ci-os/experiments/bench/empty_js_action@action-overhead
+isolation-empty-js-only-x86_64-r4	remote-empty-js-only	2026-12-21T22:30:03.4965131Z ##[endgroup]
+isolation-empty-js-only-x86_64-r4	remote-empty-js-only	2026-12-21T22:30:03.6685760Z empty-js: start node=v24.22.1 exec=/opt/runner-cache/externals/node24/bin/node uptime_ms=114
+isolation-empty-js-only-x86_64-r4	remote-empty-js-only	2026-12-21T22:30:03.6688156Z empty-js: end internal_ms=10.88
+isolation-empty-js-only-x86_64-r4	normal-shell-after-empty-js	﻿2026-12-21T22:30:03.6875663Z ##[group]Run echo normal-shell-after-empty-js
+isolation-empty-js-only-x86_64-r4	normal-shell-after-empty-js	2026-12-21T22:30:03.6876668Z ^[[36;1mecho normal-shell-after-empty-js^[[0m
+isolation-empty-js-only-x86_64-r4	normal-shell-after-empty-js	2026-12-21T22:30:03.6924172Z shell: /usr/bin/bash -e {0}
+isolation-empty-js-only-x86_64-r4	normal-shell-after-empty-js	2026-12-21T22:30:03.6925025Z ##[endgroup]
+isolation-empty-js-only-x86_64-r4	normal-shell-after-empty-js	2026-12-21T22:30:03.7016077Z normal-shell-after-empty-js
+isolation-empty-js-only-x86_64-r4	Complete job	﻿2026-12-21T22:30:03.7115787Z Cleaning up orphan processes
+isolation-runner-only-arm64-r1	Set up job	﻿2026-12-21T22:30:04.9618882Z Current runner version: '2.338.2'
+isolation-runner-only-arm64-r1	Set up job	2026-12-21T22:30:04.9651834Z ##[group]Runner Image Provisioner
+isolation-runner-only-arm64-r1	Set up job	2026-12-21T22:30:04.9653573Z Hosted Compute Agent
+isolation-runner-only-arm64-r1	Set up job	2026-12-21T22:30:04.9654219Z Version: 20261207.648
+isolation-runner-only-arm64-r1	Set up job	2026-12-21T22:30:04.9654924Z Commit: 28fb6ac5947595b6550f32bd231881ac121b6eb5
+isolation-runner-only-arm64-r1	Set up job	2026-12-21T22:30:04.9655763Z Build Date: 2026-12-07T12:11:09Z
+isolation-runner-only-arm64-r1	Set up job	2026-12-21T22:30:04.9656506Z Worker ID: {0a98dd30-41e2-47ba-8b96-51d3ec59cbd4}
+isolation-runner-only-arm64-r1	Set up job	2026-12-21T22:30:04.9657340Z Region: westus
+isolation-runner-only-arm64-r1	Set up job	2026-12-21T22:30:04.9657899Z Cloud: Azure
+isolation-runner-only-arm64-r1	Set up job	2026-12-21T22:30:04.9658471Z ##[endgroup]
+isolation-runner-only-arm64-r1	Set up job	2026-12-21T22:30:04.9661247Z ##[group]Operating System
+isolation-runner-only-arm64-r1	Set up job	2026-12-21T22:30:04.9661978Z Ubuntu
+isolation-runner-only-arm64-r1	Set up job	2026-12-21T22:30:04.9663069Z 24.04.5
+isolation-runner-only-arm64-r1	Set up job	2026-12-21T22:30:04.9663747Z LTS
+isolation-runner-only-arm64-r1	Set up job	2026-12-21T22:30:04.9664336Z ##[endgroup]
+isolation-runner-only-arm64-r1	Set up job	2026-12-21T22:30:04.9665003Z ##[group]Runner Image
+isolation-runner-only-arm64-r1	Set up job	2026-12-21T22:30:04.9665652Z Image: ubuntu-24.04-arm
+isolation-runner-only-arm64-r1	Set up job	2026-12-21T22:30:04.9666327Z Version: 20261213.212.1
+isolation-runner-only-arm64-r1	Set up job	2026-12-21T22:30:04.9667458Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24-arm64/20261213.212/images/ubuntu/Ubuntu2404-Arm64-Readme.md
+isolation-runner-only-arm64-r1	Set up job	2026-12-21T22:30:04.9669466Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24-arm64%2F20261213.212
+isolation-runner-only-arm64-r1	Set up job	2026-12-21T22:30:04.9670448Z ##[endgroup]
+isolation-runner-only-arm64-r1	Set up job	2026-12-21T22:30:04.9671694Z ##[group]GITHUB_TOKEN Permissions
+isolation-runner-only-arm64-r1	Set up job	2026-12-21T22:30:04.9675431Z Contents: read
+isolation-runner-only-arm64-r1	Set up job	2026-12-21T22:30:04.9676281Z Metadata: read
+isolation-runner-only-arm64-r1	Set up job	2026-12-21T22:30:04.9676877Z ##[endgroup]
+isolation-runner-only-arm64-r1	Set up job	2026-12-21T22:30:04.9679941Z Secret source: Actions
+isolation-runner-only-arm64-r1	Set up job	2026-12-21T22:30:04.9681294Z Cache mode: write
+isolation-runner-only-arm64-r1	Set up job	2026-12-21T22:30:04.9683168Z Prepare workflow directory
+isolation-runner-only-arm64-r1	Set up job	2026-12-21T22:30:05.0109795Z Prepare all required actions
+isolation-runner-only-arm64-r1	Set up job	2026-12-21T22:30:05.0256534Z Complete job name: isolation-runner-only-arm64-r1
+isolation-runner-only-arm64-r1	normal-shell-1	﻿2026-12-21T22:30:05.1447680Z ##[group]Run echo normal-shell-1
+isolation-runner-only-arm64-r1	normal-shell-1	2026-12-21T22:30:05.1448907Z ^[[36;1mecho normal-shell-1^[[0m
+isolation-runner-only-arm64-r1	normal-shell-1	2026-12-21T22:30:05.2032875Z shell: /usr/bin/bash -e {0}
+isolation-runner-only-arm64-r1	normal-shell-1	2026-12-21T22:30:05.2034449Z ##[endgroup]
+isolation-runner-only-arm64-r1	normal-shell-1	2026-12-21T22:30:05.2341516Z normal-shell-1
+isolation-runner-only-arm64-r1	node-inline-1	﻿2026-12-21T22:30:05.2497103Z ##[group]Run node -e 'const t0=process.hrtime.bigint(); console.log(`node-inline: start node=${process.version} uptime_ms=${Math.round(process.uptime()*1000)}`); console.log(`node-inline: end internal_ms=${(Number(process.hrtime.bigint()-t0)/1e6).toFixed(2)}`)'
+isolation-runner-only-arm64-r1	node-inline-1	2026-12-21T22:30:05.2500240Z ^[[36;1mnode -e 'const t0=process.hrtime.bigint(); console.log(`node-inline: start node=${process.version} uptime_ms=${Math.round(process.uptime()*1000)}`); console.log(`node-inline: end internal_ms=${(Number(process.hrtime.bigint()-t0)/1e6).toFixed(2)}`)'^[[0m
+isolation-runner-only-arm64-r1	node-inline-1	2026-12-21T22:30:05.2534037Z shell: /usr/bin/bash -e {0}
+isolation-runner-only-arm64-r1	node-inline-1	2026-12-21T22:30:05.2534938Z ##[endgroup]
+isolation-runner-only-arm64-r1	node-inline-1	2026-12-21T22:30:05.4029472Z node-inline: start node=v22.24.0 uptime_ms=91
+isolation-runner-only-arm64-r1	node-inline-1	2026-12-21T22:30:05.4086905Z node-inline: end internal_ms=9.64
+isolation-runner-only-arm64-r1	normal-shell-2	﻿2026-12-21T22:30:05.4173603Z ##[group]Run echo normal-shell-2
+isolation-runner-only-arm64-r1	normal-shell-2	2026-12-21T22:30:05.4174466Z ^[[36;1mecho normal-shell-2^[[0m
+isolation-runner-only-arm64-r1	normal-shell-2	2026-12-21T22:30:05.4206625Z shell: /usr/bin/bash -e {0}
+isolation-runner-only-arm64-r1	normal-shell-2	2026-12-21T22:30:05.4207290Z ##[endgroup]
+isolation-runner-only-arm64-r1	normal-shell-2	2026-12-21T22:30:05.4261151Z normal-shell-2
+isolation-runner-only-arm64-r1	normal-shell-3	﻿2026-12-21T22:30:05.4318245Z ##[group]Run echo normal-shell-3
+isolation-runner-only-arm64-r1	normal-shell-3	2026-12-21T22:30:05.4319031Z ^[[36;1mecho normal-shell-3^[[0m
+isolation-runner-only-arm64-r1	normal-shell-3	2026-12-21T22:30:05.4348150Z shell: /usr/bin/bash -e {0}
+isolation-runner-only-arm64-r1	normal-shell-3	2026-12-21T22:30:05.4349001Z ##[endgroup]
+isolation-runner-only-arm64-r1	normal-shell-3	2026-12-21T22:30:05.4404309Z normal-shell-3
+isolation-runner-only-arm64-r1	Complete job	﻿2026-12-21T22:30:05.4508851Z Cleaning up orphan processes
+isolation-runner-only-arm64-r3	Set up job	﻿2026-12-21T22:30:04.2993670Z Current runner version: '2.338.2'
+isolation-runner-only-arm64-r3	Set up job	2026-12-21T22:30:04.3026378Z ##[group]Runner Image Provisioner
+isolation-runner-only-arm64-r3	Set up job	2026-12-21T22:30:04.3028015Z Hosted Compute Agent
+isolation-runner-only-arm64-r3	Set up job	2026-12-21T22:30:04.3028721Z Version: 20261207.648
+isolation-runner-only-arm64-r3	Set up job	2026-12-21T22:30:04.3029574Z Commit: 28fb6ac5947595b6550f32bd231881ac121b6eb5
+isolation-runner-only-arm64-r3	Set up job	2026-12-21T22:30:04.3030383Z Build Date: 2026-12-07T12:11:09Z
+isolation-runner-only-arm64-r3	Set up job	2026-12-21T22:30:04.3031097Z Worker ID: {83039597-41a9-4e36-bd59-a223d675917e}
+isolation-runner-only-arm64-r3	Set up job	2026-12-21T22:30:04.3031962Z Region: northcentralus
+isolation-runner-only-arm64-r3	Set up job	2026-12-21T22:30:04.3032567Z Cloud: Azure
+isolation-runner-only-arm64-r3	Set up job	2026-12-21T22:30:04.3033189Z ##[endgroup]
+isolation-runner-only-arm64-r3	Set up job	2026-12-21T22:30:04.3035407Z ##[group]Operating System
+isolation-runner-only-arm64-r3	Set up job	2026-12-21T22:30:04.3036105Z Ubuntu
+isolation-runner-only-arm64-r3	Set up job	2026-12-21T22:30:04.3037154Z 24.04.5
+isolation-runner-only-arm64-r3	Set up job	2026-12-21T22:30:04.3037769Z LTS
+isolation-runner-only-arm64-r3	Set up job	2026-12-21T22:30:04.3038363Z ##[endgroup]
+isolation-runner-only-arm64-r3	Set up job	2026-12-21T22:30:04.3038952Z ##[group]Runner Image
+isolation-runner-only-arm64-r3	Set up job	2026-12-21T22:30:04.3039589Z Image: ubuntu-24.04-arm
+isolation-runner-only-arm64-r3	Set up job	2026-12-21T22:30:04.3040321Z Version: 20261213.212.1
+isolation-runner-only-arm64-r3	Set up job	2026-12-21T22:30:04.3041471Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24-arm64/20261213.212/images/ubuntu/Ubuntu2404-Arm64-Readme.md
+isolation-runner-only-arm64-r3	Set up job	2026-12-21T22:30:04.3043507Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24-arm64%2F20261213.212
+isolation-runner-only-arm64-r3	Set up job	2026-12-21T22:30:04.3044494Z ##[endgroup]
+isolation-runner-only-arm64-r3	Set up job	2026-12-21T22:30:04.3045783Z ##[group]GITHUB_TOKEN Permissions
+isolation-runner-only-arm64-r3	Set up job	2026-12-21T22:30:04.3049399Z Contents: read
+isolation-runner-only-arm64-r3	Set up job	2026-12-21T22:30:04.3050253Z Metadata: read
+isolation-runner-only-arm64-r3	Set up job	2026-12-21T22:30:04.3050865Z ##[endgroup]
+isolation-runner-only-arm64-r3	Set up job	2026-12-21T22:30:04.3053853Z Secret source: Actions
+isolation-runner-only-arm64-r3	Set up job	2026-12-21T22:30:04.3054872Z Cache mode: write
+isolation-runner-only-arm64-r3	Set up job	2026-12-21T22:30:04.3055848Z Prepare workflow directory
+isolation-runner-only-arm64-r3	Set up job	2026-12-21T22:30:04.3480386Z Prepare all required actions
+isolation-runner-only-arm64-r3	Set up job	2026-12-21T22:30:04.3622423Z Complete job name: isolation-runner-only-arm64-r3
+isolation-runner-only-arm64-r3	normal-shell-1	﻿2026-12-21T22:30:04.4833321Z ##[group]Run echo normal-shell-1
+isolation-runner-only-arm64-r3	normal-shell-1	2026-12-21T22:30:04.4834373Z ^[[36;1mecho normal-shell-1^[[0m
+isolation-runner-only-arm64-r3	normal-shell-1	2026-12-21T22:30:04.5332383Z shell: /usr/bin/bash -e {0}
+isolation-runner-only-arm64-r3	normal-shell-1	2026-12-21T22:30:04.5333705Z ##[endgroup]
+isolation-runner-only-arm64-r3	normal-shell-1	2026-12-21T22:30:04.5623689Z normal-shell-1
+isolation-runner-only-arm64-r3	node-inline-1	﻿2026-12-21T22:30:04.5770210Z ##[group]Run node -e 'const t0=process.hrtime.bigint(); console.log(`node-inline: start node=${process.version} uptime_ms=${Math.round(process.uptime()*1000)}`); console.log(`node-inline: end internal_ms=${(Number(process.hrtime.bigint()-t0)/1e6).toFixed(2)}`)'
+isolation-runner-only-arm64-r3	node-inline-1	2026-12-21T22:30:04.5773375Z ^[[36;1mnode -e 'const t0=process.hrtime.bigint(); console.log(`node-inline: start node=${process.version} uptime_ms=${Math.round(process.uptime()*1000)}`); console.log(`node-inline: end internal_ms=${(Number(process.hrtime.bigint()-t0)/1e6).toFixed(2)}`)'^[[0m
+isolation-runner-only-arm64-r3	node-inline-1	2026-12-21T22:30:04.5806447Z shell: /usr/bin/bash -e {0}
+isolation-runner-only-arm64-r3	node-inline-1	2026-12-21T22:30:04.5807488Z ##[endgroup]
+isolation-runner-only-arm64-r3	node-inline-1	2026-12-21T22:30:06.3442815Z node-inline: start node=v22.24.0 uptime_ms=1040
+isolation-runner-only-arm64-r3	node-inline-1	2026-12-21T22:30:06.3536217Z node-inline: end internal_ms=80.42
+isolation-runner-only-arm64-r3	normal-shell-2	﻿2026-12-21T22:30:06.3703333Z ##[group]Run echo normal-shell-2
+isolation-runner-only-arm64-r3	normal-shell-2	2026-12-21T22:30:06.3704766Z ^[[36;1mecho normal-shell-2^[[0m
+isolation-runner-only-arm64-r3	normal-shell-2	2026-12-21T22:30:06.3743480Z shell: /usr/bin/bash -e {0}
+isolation-runner-only-arm64-r3	normal-shell-2	2026-12-21T22:30:06.3744731Z ##[endgroup]
+isolation-runner-only-arm64-r3	normal-shell-2	2026-12-21T22:30:06.3818170Z normal-shell-2
+isolation-runner-only-arm64-r3	normal-shell-3	﻿2026-12-21T22:30:06.3902022Z ##[group]Run echo normal-shell-3
+isolation-runner-only-arm64-r3	normal-shell-3	2026-12-21T22:30:06.3903430Z ^[[36;1mecho normal-shell-3^[[0m
+isolation-runner-only-arm64-r3	normal-shell-3	2026-12-21T22:30:06.3941063Z shell: /usr/bin/bash -e {0}
+isolation-runner-only-arm64-r3	normal-shell-3	2026-12-21T22:30:06.3942149Z ##[endgroup]
+isolation-runner-only-arm64-r3	normal-shell-3	2026-12-21T22:30:06.4010477Z normal-shell-3
+isolation-runner-only-arm64-r3	Complete job	﻿2026-12-21T22:30:06.4128588Z Cleaning up orphan processes
+isolation-empty-js-only-arm64-r4	Set up job	﻿2026-12-21T22:30:04.9220984Z Current runner version: '2.338.2'
+isolation-empty-js-only-arm64-r4	Set up job	2026-12-21T22:30:04.9253998Z ##[group]Runner Image Provisioner
+isolation-empty-js-only-arm64-r4	Set up job	2026-12-21T22:30:04.9255061Z Hosted Compute Agent
+isolation-empty-js-only-arm64-r4	Set up job	2026-12-21T22:30:04.9255664Z Version: 20261207.648
+isolation-empty-js-only-arm64-r4	Set up job	2026-12-21T22:30:04.9256503Z Commit: 28fb6ac5947595b6550f32bd231881ac121b6eb5
+isolation-empty-js-only-arm64-r4	Set up job	2026-12-21T22:30:04.9257302Z Build Date: 2026-12-07T12:11:09Z
+isolation-empty-js-only-arm64-r4	Set up job	2026-12-21T22:30:04.9258080Z Worker ID: {859a3679-4622-43ff-8075-8fa648400433}
+isolation-empty-js-only-arm64-r4	Set up job	2026-12-21T22:30:04.9258809Z Region: westus2
+isolation-empty-js-only-arm64-r4	Set up job	2026-12-21T22:30:04.9259386Z Cloud: Azure
+isolation-empty-js-only-arm64-r4	Set up job	2026-12-21T22:30:04.9260012Z ##[endgroup]
+isolation-empty-js-only-arm64-r4	Set up job	2026-12-21T22:30:04.9262466Z ##[group]Operating System
+isolation-empty-js-only-arm64-r4	Set up job	2026-12-21T22:30:04.9263160Z Ubuntu
+isolation-empty-js-only-arm64-r4	Set up job	2026-12-21T22:30:04.9263924Z 24.04.5
+isolation-empty-js-only-arm64-r4	Set up job	2026-12-21T22:30:04.9264446Z LTS
+isolation-empty-js-only-arm64-r4	Set up job	2026-12-21T22:30:04.9265027Z ##[endgroup]
+isolation-empty-js-only-arm64-r4	Set up job	2026-12-21T22:30:04.9265696Z ##[group]Runner Image
+isolation-empty-js-only-arm64-r4	Set up job	2026-12-21T22:30:04.9266293Z Image: ubuntu-24.04-arm
+isolation-empty-js-only-arm64-r4	Set up job	2026-12-21T22:30:04.9266996Z Version: 20261213.212.1
+isolation-empty-js-only-arm64-r4	Set up job	2026-12-21T22:30:04.9268153Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24-arm64/20261213.212/images/ubuntu/Ubuntu2404-Arm64-Readme.md
+isolation-empty-js-only-arm64-r4	Set up job	2026-12-21T22:30:04.9270186Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24-arm64%2F20261213.212
+isolation-empty-js-only-arm64-r4	Set up job	2026-12-21T22:30:04.9271161Z ##[endgroup]
+isolation-empty-js-only-arm64-r4	Set up job	2026-12-21T22:30:04.9272786Z ##[group]GITHUB_TOKEN Permissions
+isolation-empty-js-only-arm64-r4	Set up job	2026-12-21T22:30:04.9276511Z Contents: read
+isolation-empty-js-only-arm64-r4	Set up job	2026-12-21T22:30:04.9277381Z Metadata: read
+isolation-empty-js-only-arm64-r4	Set up job	2026-12-21T22:30:04.9277986Z ##[endgroup]
+isolation-empty-js-only-arm64-r4	Set up job	2026-12-21T22:30:04.9281789Z Secret source: Actions
+isolation-empty-js-only-arm64-r4	Set up job	2026-12-21T22:30:04.9283231Z Cache mode: write
+isolation-empty-js-only-arm64-r4	Set up job	2026-12-21T22:30:04.9284442Z Prepare workflow directory
+isolation-empty-js-only-arm64-r4	Set up job	2026-12-21T22:30:04.9701752Z Prepare all required actions
+isolation-empty-js-only-arm64-r4	Set up job	2026-12-21T22:30:04.9792801Z Getting action download info
+isolation-empty-js-only-arm64-r4	Set up job	2026-12-21T22:30:05.4059417Z Download action repository 'yoshi-taka/ci-os@action-overhead' (SHA:7395b6c843eb1539b12a7f9a7e8ff7446e028d47)
+isolation-empty-js-only-arm64-r4	Set up job	2026-12-21T22:30:06.6888641Z Complete job name: isolation-empty-js-only-arm64-r4
+isolation-empty-js-only-arm64-r4	remote-empty-js-only	﻿2026-12-21T22:30:06.7804169Z ##[group]Run yoshi-taka/ci-os/experiments/bench/empty_js_action@action-overhead
+isolation-empty-js-only-arm64-r4	remote-empty-js-only	2026-12-21T22:30:06.7806288Z ##[endgroup]
+isolation-empty-js-only-arm64-r4	remote-empty-js-only	2026-12-21T22:30:06.8127961Z empty-js: start node=v24.22.1 exec=/home/runner/extracted/externals/node24/bin/node uptime_ms=15
+isolation-empty-js-only-arm64-r4	remote-empty-js-only	2026-12-21T22:30:06.8129546Z empty-js: end internal_ms=3.47
+isolation-empty-js-only-arm64-r4	normal-shell-after-empty-js	﻿2026-12-21T22:30:06.8320791Z ##[group]Run echo normal-shell-after-empty-js
+isolation-empty-js-only-arm64-r4	normal-shell-after-empty-js	2026-12-21T22:30:06.8322334Z ^[[36;1mecho normal-shell-after-empty-js^[[0m
+isolation-empty-js-only-arm64-r4	normal-shell-after-empty-js	2026-12-21T22:30:06.8351413Z shell: /usr/bin/bash -e {0}
+isolation-empty-js-only-arm64-r4	normal-shell-after-empty-js	2026-12-21T22:30:06.8352839Z ##[endgroup]
+isolation-empty-js-only-arm64-r4	normal-shell-after-empty-js	2026-12-21T22:30:06.8433708Z normal-shell-after-empty-js
+isolation-empty-js-only-arm64-r4	Complete job	﻿2026-12-21T22:30:06.8547152Z Cleaning up orphan processes
+isolation-empty-js-only-x86_64-r5	Set up job	﻿2026-12-21T22:30:08.7976323Z Current runner version: '2.338.2'
+isolation-empty-js-only-x86_64-r5	Set up job	2026-12-21T22:30:08.7996268Z ##[group]Runner Image Provisioner
+isolation-empty-js-only-x86_64-r5	Set up job	2026-12-21T22:30:08.7996922Z Hosted Compute Agent
+isolation-empty-js-only-x86_64-r5	Set up job	2026-12-21T22:30:08.7997274Z Version: 20261111.635
+isolation-empty-js-only-x86_64-r5	Set up job	2026-12-21T22:30:08.7997714Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+isolation-empty-js-only-x86_64-r5	Set up job	2026-12-21T22:30:08.7998157Z Build Date: 2026-11-11T01:49:01Z
+isolation-empty-js-only-x86_64-r5	Set up job	2026-12-21T22:30:08.7998587Z Worker ID: {9d7a6752-5506-48fd-8519-79fe3fc75678}
+isolation-empty-js-only-x86_64-r5	Set up job	2026-12-21T22:30:08.7999058Z Region: centralus
+isolation-empty-js-only-x86_64-r5	Set up job	2026-12-21T22:30:08.7999404Z Cloud: Azure
+isolation-empty-js-only-x86_64-r5	Set up job	2026-12-21T22:30:08.7999774Z ##[endgroup]
+isolation-empty-js-only-x86_64-r5	Set up job	2026-12-21T22:30:08.8000551Z ##[group]Operating System
+isolation-empty-js-only-x86_64-r5	Set up job	2026-12-21T22:30:08.8000979Z Ubuntu
+isolation-empty-js-only-x86_64-r5	Set up job	2026-12-21T22:30:08.8001351Z 24.04.5
+isolation-empty-js-only-x86_64-r5	Set up job	2026-12-21T22:30:08.8001671Z LTS
+isolation-empty-js-only-x86_64-r5	Set up job	2026-12-21T22:30:08.8002025Z ##[endgroup]
+isolation-empty-js-only-x86_64-r5	Set up job	2026-12-21T22:30:08.8002367Z ##[group]Runner Image
+isolation-empty-js-only-x86_64-r5	Set up job	2026-12-21T22:30:08.8002817Z Image: ubuntu-24.04
+isolation-empty-js-only-x86_64-r5	Set up job	2026-12-21T22:30:08.8003456Z Version: 20261129.29.1
+isolation-empty-js-only-x86_64-r5	Set up job	2026-12-21T22:30:08.8004073Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24/20261129.29/images/ubuntu/Ubuntu2404-Readme.md
+isolation-empty-js-only-x86_64-r5	Set up job	2026-12-21T22:30:08.8005135Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24%2F20261129.29
+isolation-empty-js-only-x86_64-r5	Set up job	2026-12-21T22:30:08.8005686Z ##[endgroup]
+isolation-empty-js-only-x86_64-r5	Set up job	2026-12-21T22:30:08.8006439Z ##[group]GITHUB_TOKEN Permissions
+isolation-empty-js-only-x86_64-r5	Set up job	2026-12-21T22:30:08.8007619Z Contents: read
+isolation-empty-js-only-x86_64-r5	Set up job	2026-12-21T22:30:08.8008042Z Metadata: read
+isolation-empty-js-only-x86_64-r5	Set up job	2026-12-21T22:30:08.8008392Z ##[endgroup]
+isolation-empty-js-only-x86_64-r5	Set up job	2026-12-21T22:30:08.8009822Z Secret source: Actions
+isolation-empty-js-only-x86_64-r5	Set up job	2026-12-21T22:30:08.8010373Z Cache mode: write
+isolation-empty-js-only-x86_64-r5	Set up job	2026-12-21T22:30:08.8010815Z Prepare workflow directory
+isolation-empty-js-only-x86_64-r5	Set up job	2026-12-21T22:30:08.8253035Z Prepare all required actions
+isolation-empty-js-only-x86_64-r5	Set up job	2026-12-21T22:30:08.8297690Z Getting action download info
+isolation-empty-js-only-x86_64-r5	Set up job	2026-12-21T22:30:09.1234129Z Download action repository 'yoshi-taka/ci-os@action-overhead' (SHA:7395b6c843eb1539b12a7f9a7e8ff7446e028d47)
+isolation-empty-js-only-x86_64-r5	Set up job	2026-12-21T22:30:09.9285202Z Complete job name: isolation-empty-js-only-x86_64-r5
+isolation-empty-js-only-x86_64-r5	remote-empty-js-only	﻿2026-12-21T22:30:09.9821704Z ##[group]Run yoshi-taka/ci-os/experiments/bench/empty_js_action@action-overhead
+isolation-empty-js-only-x86_64-r5	remote-empty-js-only	2026-12-21T22:30:09.9822507Z ##[endgroup]
+isolation-empty-js-only-x86_64-r5	remote-empty-js-only	2026-12-21T22:30:10.1727202Z empty-js: start node=v24.22.1 exec=/opt/runner-cache/externals/node24/bin/node uptime_ms=130
+isolation-empty-js-only-x86_64-r5	remote-empty-js-only	2026-12-21T22:30:10.1728667Z empty-js: end internal_ms=17.81
+isolation-empty-js-only-x86_64-r5	normal-shell-after-empty-js	﻿2026-12-21T22:30:10.1865641Z ##[group]Run echo normal-shell-after-empty-js
+isolation-empty-js-only-x86_64-r5	normal-shell-after-empty-js	2026-12-21T22:30:10.1866302Z ^[[36;1mecho normal-shell-after-empty-js^[[0m
+isolation-empty-js-only-x86_64-r5	normal-shell-after-empty-js	2026-12-21T22:30:10.1906035Z shell: /usr/bin/bash -e {0}
+isolation-empty-js-only-x86_64-r5	normal-shell-after-empty-js	2026-12-21T22:30:10.1906554Z ##[endgroup]
+isolation-empty-js-only-x86_64-r5	normal-shell-after-empty-js	2026-12-21T22:30:10.1974615Z normal-shell-after-empty-js
+isolation-empty-js-only-x86_64-r5	Complete job	﻿2026-12-21T22:30:10.2038464Z Cleaning up orphan processes
+isolation-runner-only-x86_64-r5	Set up job	﻿2026-12-21T22:30:08.3266023Z Current runner version: '2.338.2'
+isolation-runner-only-x86_64-r5	Set up job	2026-12-21T22:30:08.3302532Z ##[group]Runner Image Provisioner
+isolation-runner-only-x86_64-r5	Set up job	2026-12-21T22:30:08.3304027Z Hosted Compute Agent
+isolation-runner-only-x86_64-r5	Set up job	2026-12-21T22:30:08.3305082Z Version: 20261111.635
+isolation-runner-only-x86_64-r5	Set up job	2026-12-21T22:30:08.3306368Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+isolation-runner-only-x86_64-r5	Set up job	2026-12-21T22:30:08.3307772Z Build Date: 2026-11-11T01:49:01Z
+isolation-runner-only-x86_64-r5	Set up job	2026-12-21T22:30:08.3308942Z Worker ID: {1c23be35-a122-4b5c-8e0b-34dc49a8c761}
+isolation-runner-only-x86_64-r5	Set up job	2026-12-21T22:30:08.3310650Z Region: eastus
+isolation-runner-only-x86_64-r5	Set up job	2026-12-21T22:30:08.3311641Z Cloud: Azure
+isolation-runner-only-x86_64-r5	Set up job	2026-12-21T22:30:08.3312702Z ##[endgroup]
+isolation-runner-only-x86_64-r5	Set up job	2026-12-21T22:30:08.3315506Z ##[group]Operating System
+isolation-runner-only-x86_64-r5	Set up job	2026-12-21T22:30:08.3316657Z Ubuntu
+isolation-runner-only-x86_64-r5	Set up job	2026-12-21T22:30:08.3317671Z 24.04.5
+isolation-runner-only-x86_64-r5	Set up job	2026-12-21T22:30:08.3318563Z LTS
+isolation-runner-only-x86_64-r5	Set up job	2026-12-21T22:30:08.3319618Z ##[endgroup]
+isolation-runner-only-x86_64-r5	Set up job	2026-12-21T22:30:08.3320886Z ##[group]Runner Image
+isolation-runner-only-x86_64-r5	Set up job	2026-12-21T22:30:08.3321923Z Image: ubuntu-24.04
+isolation-runner-only-x86_64-r5	Set up job	2026-12-21T22:30:08.3322946Z Version: 20261129.29.1
+isolation-runner-only-x86_64-r5	Set up job	2026-12-21T22:30:08.3324839Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24/20261129.29/images/ubuntu/Ubuntu2404-Readme.md
+isolation-runner-only-x86_64-r5	Set up job	2026-12-21T22:30:08.3328064Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24%2F20261129.29
+isolation-runner-only-x86_64-r5	Set up job	2026-12-21T22:30:08.3329812Z ##[endgroup]
+isolation-runner-only-x86_64-r5	Set up job	2026-12-21T22:30:08.3332114Z ##[group]GITHUB_TOKEN Permissions
+isolation-runner-only-x86_64-r5	Set up job	2026-12-21T22:30:08.3335122Z Contents: read
+isolation-runner-only-x86_64-r5	Set up job	2026-12-21T22:30:08.3336348Z Metadata: read
+isolation-runner-only-x86_64-r5	Set up job	2026-12-21T22:30:08.3337363Z ##[endgroup]
+isolation-runner-only-x86_64-r5	Set up job	2026-12-21T22:30:08.3340677Z Secret source: Actions
+isolation-runner-only-x86_64-r5	Set up job	2026-12-21T22:30:08.3342308Z Cache mode: write
+isolation-runner-only-x86_64-r5	Set up job	2026-12-21T22:30:08.3344282Z Prepare workflow directory
+isolation-runner-only-x86_64-r5	Set up job	2026-12-21T22:30:08.3828113Z Prepare all required actions
+isolation-runner-only-x86_64-r5	Set up job	2026-12-21T22:30:08.4011918Z Complete job name: isolation-runner-only-x86_64-r5
+isolation-runner-only-x86_64-r5	normal-shell-1	﻿2026-12-21T22:30:08.5182582Z ##[group]Run echo normal-shell-1
+isolation-runner-only-x86_64-r5	normal-shell-1	2026-12-21T22:30:08.5183411Z ^[[36;1mecho normal-shell-1^[[0m
+isolation-runner-only-x86_64-r5	normal-shell-1	2026-12-21T22:30:08.6053722Z shell: /usr/bin/bash -e {0}
+isolation-runner-only-x86_64-r5	normal-shell-1	2026-12-21T22:30:08.6054985Z ##[endgroup]
+isolation-runner-only-x86_64-r5	normal-shell-1	2026-12-21T22:30:08.6253285Z normal-shell-1
+isolation-runner-only-x86_64-r5	node-inline-1	﻿2026-12-21T22:30:08.6453770Z ##[group]Run node -e 'const t0=process.hrtime.bigint(); console.log(`node-inline: start node=${process.version} uptime_ms=${Math.round(process.uptime()*1000)}`); console.log(`node-inline: end internal_ms=${(Number(process.hrtime.bigint()-t0)/1e6).toFixed(2)}`)'
+isolation-runner-only-x86_64-r5	node-inline-1	2026-12-21T22:30:08.6456747Z ^[[36;1mnode -e 'const t0=process.hrtime.bigint(); console.log(`node-inline: start node=${process.version} uptime_ms=${Math.round(process.uptime()*1000)}`); console.log(`node-inline: end internal_ms=${(Number(process.hrtime.bigint()-t0)/1e6).toFixed(2)}`)'^[[0m
+isolation-runner-only-x86_64-r5	node-inline-1	2026-12-21T22:30:08.6500962Z shell: /usr/bin/bash -e {0}
+isolation-runner-only-x86_64-r5	node-inline-1	2026-12-21T22:30:08.6501505Z ##[endgroup]
+isolation-runner-only-x86_64-r5	node-inline-1	2026-12-21T22:30:08.8443417Z node-inline: start node=v22.23.5 uptime_ms=123
+isolation-runner-only-x86_64-r5	node-inline-1	2026-12-21T22:30:08.8444399Z node-inline: end internal_ms=10.45
+isolation-runner-only-x86_64-r5	normal-shell-2	﻿2026-12-21T22:30:08.8583142Z ##[group]Run echo normal-shell-2
+isolation-runner-only-x86_64-r5	normal-shell-2	2026-12-21T22:30:08.8583832Z ^[[36;1mecho normal-shell-2^[[0m
+isolation-runner-only-x86_64-r5	normal-shell-2	2026-12-21T22:30:08.8627077Z shell: /usr/bin/bash -e {0}
+isolation-runner-only-x86_64-r5	normal-shell-2	2026-12-21T22:30:08.8627604Z ##[endgroup]
+isolation-runner-only-x86_64-r5	normal-shell-2	2026-12-21T22:30:08.8690889Z normal-shell-2
+isolation-runner-only-x86_64-r5	normal-shell-3	﻿2026-12-21T22:30:08.8734585Z ##[group]Run echo normal-shell-3
+isolation-runner-only-x86_64-r5	normal-shell-3	2026-12-21T22:30:08.8735205Z ^[[36;1mecho normal-shell-3^[[0m
+isolation-runner-only-x86_64-r5	normal-shell-3	2026-12-21T22:30:08.8774080Z shell: /usr/bin/bash -e {0}
+isolation-runner-only-x86_64-r5	normal-shell-3	2026-12-21T22:30:08.8774608Z ##[endgroup]
+isolation-runner-only-x86_64-r5	normal-shell-3	2026-12-21T22:30:08.8838800Z normal-shell-3
+isolation-runner-only-x86_64-r5	Complete job	﻿2026-12-21T22:30:08.8928372Z Cleaning up orphan processes
+isolation-runner-only-arm64-r4	Set up job	﻿2026-12-21T22:30:04.0817715Z Current runner version: '2.338.2'
+isolation-runner-only-arm64-r4	Set up job	2026-12-21T22:30:04.0845605Z ##[group]Runner Image Provisioner
+isolation-runner-only-arm64-r4	Set up job	2026-12-21T22:30:04.0846634Z Hosted Compute Agent
+isolation-runner-only-arm64-r4	Set up job	2026-12-21T22:30:04.0847494Z Version: 20261207.648
+isolation-runner-only-arm64-r4	Set up job	2026-12-21T22:30:04.0848240Z Commit: 28fb6ac5947595b6550f32bd231881ac121b6eb5
+isolation-runner-only-arm64-r4	Set up job	2026-12-21T22:30:04.0849302Z Build Date: 2026-12-07T12:11:09Z
+isolation-runner-only-arm64-r4	Set up job	2026-12-21T22:30:04.0850052Z Worker ID: {534b3a04-d6f7-4834-b8b1-f1bfffc6613e}
+isolation-runner-only-arm64-r4	Set up job	2026-12-21T22:30:04.0850873Z Region: eastus
+isolation-runner-only-arm64-r4	Set up job	2026-12-21T22:30:04.0851497Z Cloud: Azure
+isolation-runner-only-arm64-r4	Set up job	2026-12-21T22:30:04.0852081Z ##[endgroup]
+isolation-runner-only-arm64-r4	Set up job	2026-12-21T22:30:04.0855095Z ##[group]Operating System
+isolation-runner-only-arm64-r4	Set up job	2026-12-21T22:30:04.0855858Z Ubuntu
+isolation-runner-only-arm64-r4	Set up job	2026-12-21T22:30:04.0856440Z 24.04.5
+isolation-runner-only-arm64-r4	Set up job	2026-12-21T22:30:04.0857175Z LTS
+isolation-runner-only-arm64-r4	Set up job	2026-12-21T22:30:04.0857770Z ##[endgroup]
+isolation-runner-only-arm64-r4	Set up job	2026-12-21T22:30:04.0858556Z ##[group]Runner Image
+isolation-runner-only-arm64-r4	Set up job	2026-12-21T22:30:04.0859473Z Image: ubuntu-24.04-arm
+isolation-runner-only-arm64-r4	Set up job	2026-12-21T22:30:04.0860165Z Version: 20261213.212.1
+isolation-runner-only-arm64-r4	Set up job	2026-12-21T22:30:04.0861330Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24-arm64/20261213.212/images/ubuntu/Ubuntu2404-Arm64-Readme.md
+isolation-runner-only-arm64-r4	Set up job	2026-12-21T22:30:04.0863245Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24-arm64%2F20261213.212
+isolation-runner-only-arm64-r4	Set up job	2026-12-21T22:30:04.0864277Z ##[endgroup]
+isolation-runner-only-arm64-r4	Set up job	2026-12-21T22:30:04.0865509Z ##[group]GITHUB_TOKEN Permissions
+isolation-runner-only-arm64-r4	Set up job	2026-12-21T22:30:04.0868261Z Contents: read
+isolation-runner-only-arm64-r4	Set up job	2026-12-21T22:30:04.0869426Z Metadata: read
+isolation-runner-only-arm64-r4	Set up job	2026-12-21T22:30:04.0870051Z ##[endgroup]
+isolation-runner-only-arm64-r4	Set up job	2026-12-21T22:30:04.0872667Z Secret source: Actions
+isolation-runner-only-arm64-r4	Set up job	2026-12-21T22:30:04.0873762Z Cache mode: write
+isolation-runner-only-arm64-r4	Set up job	2026-12-21T22:30:04.0874662Z Prepare workflow directory
+isolation-runner-only-arm64-r4	Set up job	2026-12-21T22:30:04.1220856Z Prepare all required actions
+isolation-runner-only-arm64-r4	Set up job	2026-12-21T22:30:04.1345094Z Complete job name: isolation-runner-only-arm64-r4
+isolation-runner-only-arm64-r4	normal-shell-1	﻿2026-12-21T22:30:04.2435184Z ##[group]Run echo normal-shell-1
+isolation-runner-only-arm64-r4	normal-shell-1	2026-12-21T22:30:04.2436101Z ^[[36;1mecho normal-shell-1^[[0m
+isolation-runner-only-arm64-r4	normal-shell-1	2026-12-21T22:30:04.2780675Z shell: /usr/bin/bash -e {0}
+isolation-runner-only-arm64-r4	normal-shell-1	2026-12-21T22:30:04.2782144Z ##[endgroup]
+isolation-runner-only-arm64-r4	normal-shell-1	2026-12-21T22:30:04.2979173Z normal-shell-1
+isolation-runner-only-arm64-r4	node-inline-1	﻿2026-12-21T22:30:04.3107214Z ##[group]Run node -e 'const t0=process.hrtime.bigint(); console.log(`node-inline: start node=${process.version} uptime_ms=${Math.round(process.uptime()*1000)}`); console.log(`node-inline: end internal_ms=${(Number(process.hrtime.bigint()-t0)/1e6).toFixed(2)}`)'
+isolation-runner-only-arm64-r4	node-inline-1	2026-12-21T22:30:04.3110401Z ^[[36;1mnode -e 'const t0=process.hrtime.bigint(); console.log(`node-inline: start node=${process.version} uptime_ms=${Math.round(process.uptime()*1000)}`); console.log(`node-inline: end internal_ms=${(Number(process.hrtime.bigint()-t0)/1e6).toFixed(2)}`)'^[[0m
+isolation-runner-only-arm64-r4	node-inline-1	2026-12-21T22:30:04.3139585Z shell: /usr/bin/bash -e {0}
+isolation-runner-only-arm64-r4	node-inline-1	2026-12-21T22:30:04.3140278Z ##[endgroup]
+isolation-runner-only-arm64-r4	node-inline-1	2026-12-21T22:30:04.4327497Z node-inline: start node=v22.24.0 uptime_ms=69
+isolation-runner-only-arm64-r4	node-inline-1	2026-12-21T22:30:04.4335853Z node-inline: end internal_ms=8.02
+isolation-runner-only-arm64-r4	normal-shell-2	﻿2026-12-21T22:30:04.4420594Z ##[group]Run echo normal-shell-2
+isolation-runner-only-arm64-r4	normal-shell-2	2026-12-21T22:30:04.4421440Z ^[[36;1mecho normal-shell-2^[[0m
+isolation-runner-only-arm64-r4	normal-shell-2	2026-12-21T22:30:04.4452468Z shell: /usr/bin/bash -e {0}
+isolation-runner-only-arm64-r4	normal-shell-2	2026-12-21T22:30:04.4453177Z ##[endgroup]
+isolation-runner-only-arm64-r4	normal-shell-2	2026-12-21T22:30:04.4507628Z normal-shell-2
+isolation-runner-only-arm64-r4	normal-shell-3	﻿2026-12-21T22:30:04.4561851Z ##[group]Run echo normal-shell-3
+isolation-runner-only-arm64-r4	normal-shell-3	2026-12-21T22:30:04.4562627Z ^[[36;1mecho normal-shell-3^[[0m
+isolation-runner-only-arm64-r4	normal-shell-3	2026-12-21T22:30:04.4592964Z shell: /usr/bin/bash -e {0}
+isolation-runner-only-arm64-r4	normal-shell-3	2026-12-21T22:30:04.4593654Z ##[endgroup]
+isolation-runner-only-arm64-r4	normal-shell-3	2026-12-21T22:30:04.4646920Z normal-shell-3
+isolation-runner-only-arm64-r4	Complete job	﻿2026-12-21T22:30:04.4747319Z Cleaning up orphan processes
+isolation-runner-only-arm64-r2	Set up job	﻿2026-12-21T22:30:09.4893280Z Current runner version: '2.338.2'
+isolation-runner-only-arm64-r2	Set up job	2026-12-21T22:30:09.4911017Z ##[group]Runner Image Provisioner
+isolation-runner-only-arm64-r2	Set up job	2026-12-21T22:30:09.4911703Z Hosted Compute Agent
+isolation-runner-only-arm64-r2	Set up job	2026-12-21T22:30:09.4912118Z Version: 20261207.648
+isolation-runner-only-arm64-r2	Set up job	2026-12-21T22:30:09.4912645Z Commit: 28fb6ac5947595b6550f32bd231881ac121b6eb5
+isolation-runner-only-arm64-r2	Set up job	2026-12-21T22:30:09.4913161Z Build Date: 2026-12-07T12:11:09Z
+isolation-runner-only-arm64-r2	Set up job	2026-12-21T22:30:09.4913677Z Worker ID: {63b6dab8-9df6-4b53-a2f8-7abd0418a18a}
+isolation-runner-only-arm64-r2	Set up job	2026-12-21T22:30:09.4914186Z Region: eastus
+isolation-runner-only-arm64-r2	Set up job	2026-12-21T22:30:09.4914581Z Cloud: Azure
+isolation-runner-only-arm64-r2	Set up job	2026-12-21T22:30:09.4915008Z ##[endgroup]
+isolation-runner-only-arm64-r2	Set up job	2026-12-21T22:30:09.4915852Z ##[group]Operating System
+isolation-runner-only-arm64-r2	Set up job	2026-12-21T22:30:09.4916272Z Ubuntu
+isolation-runner-only-arm64-r2	Set up job	2026-12-21T22:30:09.4916792Z 24.04.5
+isolation-runner-only-arm64-r2	Set up job	2026-12-21T22:30:09.4917158Z LTS
+isolation-runner-only-arm64-r2	Set up job	2026-12-21T22:30:09.4917597Z ##[endgroup]
+isolation-runner-only-arm64-r2	Set up job	2026-12-21T22:30:09.4917993Z ##[group]Runner Image
+isolation-runner-only-arm64-r2	Set up job	2026-12-21T22:30:09.4918413Z Image: ubuntu-24.04-arm
+isolation-runner-only-arm64-r2	Set up job	2026-12-21T22:30:09.4918875Z Version: 20261213.212.1
+isolation-runner-only-arm64-r2	Set up job	2026-12-21T22:30:09.4919663Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24-arm64/20261213.212/images/ubuntu/Ubuntu2404-Arm64-Readme.md
+isolation-runner-only-arm64-r2	Set up job	2026-12-21T22:30:09.4920898Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24-arm64%2F20261213.212
+isolation-runner-only-arm64-r2	Set up job	2026-12-21T22:30:09.4921563Z ##[endgroup]
+isolation-runner-only-arm64-r2	Set up job	2026-12-21T22:30:09.4922363Z ##[group]GITHUB_TOKEN Permissions
+isolation-runner-only-arm64-r2	Set up job	2026-12-21T22:30:09.4923727Z Contents: read
+isolation-runner-only-arm64-r2	Set up job	2026-12-21T22:30:09.4924152Z Metadata: read
+isolation-runner-only-arm64-r2	Set up job	2026-12-21T22:30:09.4924540Z ##[endgroup]
+isolation-runner-only-arm64-r2	Set up job	2026-12-21T22:30:09.4926093Z Secret source: Actions
+isolation-runner-only-arm64-r2	Set up job	2026-12-21T22:30:09.4926829Z Cache mode: write
+isolation-runner-only-arm64-r2	Set up job	2026-12-21T22:30:09.4927520Z Prepare workflow directory
+isolation-runner-only-arm64-r2	Set up job	2026-12-21T22:30:09.5146986Z Prepare all required actions
+isolation-runner-only-arm64-r2	Set up job	2026-12-21T22:30:09.5224790Z Complete job name: isolation-runner-only-arm64-r2
+isolation-runner-only-arm64-r2	normal-shell-1	﻿2026-12-21T22:30:09.5826776Z ##[group]Run echo normal-shell-1
+isolation-runner-only-arm64-r2	normal-shell-1	2026-12-21T22:30:09.5827394Z ^[[36;1mecho normal-shell-1^[[0m
+isolation-runner-only-arm64-r2	normal-shell-1	2026-12-21T22:30:09.6055389Z shell: /usr/bin/bash -e {0}
+isolation-runner-only-arm64-r2	normal-shell-1	2026-12-21T22:30:09.6056224Z ##[endgroup]
+isolation-runner-only-arm64-r2	normal-shell-1	2026-12-21T22:30:09.6173801Z normal-shell-1
+isolation-runner-only-arm64-r2	node-inline-1	﻿2026-12-21T22:30:09.6250186Z ##[group]Run node -e 'const t0=process.hrtime.bigint(); console.log(`node-inline: start node=${process.version} uptime_ms=${Math.round(process.uptime()*1000)}`); console.log(`node-inline: end internal_ms=${(Number(process.hrtime.bigint()-t0)/1e6).toFixed(2)}`)'
+isolation-runner-only-arm64-r2	node-inline-1	2026-12-21T22:30:09.6252272Z ^[[36;1mnode -e 'const t0=process.hrtime.bigint(); console.log(`node-inline: start node=${process.version} uptime_ms=${Math.round(process.uptime()*1000)}`); console.log(`node-inline: end internal_ms=${(Number(process.hrtime.bigint()-t0)/1e6).toFixed(2)}`)'^[[0m
+isolation-runner-only-arm64-r2	node-inline-1	2026-12-21T22:30:09.6270748Z shell: /usr/bin/bash -e {0}
+isolation-runner-only-arm64-r2	node-inline-1	2026-12-21T22:30:09.6271166Z ##[endgroup]
+isolation-runner-only-arm64-r2	node-inline-1	2026-12-21T22:30:09.7101939Z node-inline: start node=v22.24.0 uptime_ms=48
+isolation-runner-only-arm64-r2	node-inline-1	2026-12-21T22:30:09.7106349Z node-inline: end internal_ms=5.36
+isolation-runner-only-arm64-r2	normal-shell-2	﻿2026-12-21T22:30:09.7163352Z ##[group]Run echo normal-shell-2
+isolation-runner-only-arm64-r2	normal-shell-2	2026-12-21T22:30:09.7163903Z ^[[36;1mecho normal-shell-2^[[0m
+isolation-runner-only-arm64-r2	normal-shell-2	2026-12-21T22:30:09.7181554Z shell: /usr/bin/bash -e {0}
+isolation-runner-only-arm64-r2	normal-shell-2	2026-12-21T22:30:09.7181995Z ##[endgroup]
+isolation-runner-only-arm64-r2	normal-shell-2	2026-12-21T22:30:09.7213158Z normal-shell-2
+isolation-runner-only-arm64-r2	normal-shell-3	﻿2026-12-21T22:30:09.7245380Z ##[group]Run echo normal-shell-3
+isolation-runner-only-arm64-r2	normal-shell-3	2026-12-21T22:30:09.7245847Z ^[[36;1mecho normal-shell-3^[[0m
+isolation-runner-only-arm64-r2	normal-shell-3	2026-12-21T22:30:09.7260798Z shell: /usr/bin/bash -e {0}
+isolation-runner-only-arm64-r2	normal-shell-3	2026-12-21T22:30:09.7261245Z ##[endgroup]
+isolation-runner-only-arm64-r2	normal-shell-3	2026-12-21T22:30:09.7289730Z normal-shell-3
+isolation-runner-only-arm64-r2	Complete job	﻿2026-12-21T22:30:09.7357694Z Cleaning up orphan processes
+isolation-empty-js-only-arm64-r3	Set up job	﻿2026-12-21T22:30:12.1384509Z Current runner version: '2.338.2'
+isolation-empty-js-only-arm64-r3	Set up job	2026-12-21T22:30:12.1420803Z ##[group]Runner Image Provisioner
+isolation-empty-js-only-arm64-r3	Set up job	2026-12-21T22:30:12.1421879Z Hosted Compute Agent
+isolation-empty-js-only-arm64-r3	Set up job	2026-12-21T22:30:12.1422646Z Version: 20261207.648
+isolation-empty-js-only-arm64-r3	Set up job	2026-12-21T22:30:12.1423340Z Commit: 28fb6ac5947595b6550f32bd231881ac121b6eb5
+isolation-empty-js-only-arm64-r3	Set up job	2026-12-21T22:30:12.1424087Z Build Date: 2026-12-07T12:11:09Z
+isolation-empty-js-only-arm64-r3	Set up job	2026-12-21T22:30:12.1424910Z Worker ID: {03a4733b-c565-4858-a640-adb48e4f8f91}
+isolation-empty-js-only-arm64-r3	Set up job	2026-12-21T22:30:12.1425961Z Region: eastus2
+isolation-empty-js-only-arm64-r3	Set up job	2026-12-21T22:30:12.1426610Z Cloud: Azure
+isolation-empty-js-only-arm64-r3	Set up job	2026-12-21T22:30:12.1427246Z ##[endgroup]
+isolation-empty-js-only-arm64-r3	Set up job	2026-12-21T22:30:12.1429340Z ##[group]Operating System
+isolation-empty-js-only-arm64-r3	Set up job	2026-12-21T22:30:12.1430210Z Ubuntu
+isolation-empty-js-only-arm64-r3	Set up job	2026-12-21T22:30:12.1430810Z 24.04.5
+isolation-empty-js-only-arm64-r3	Set up job	2026-12-21T22:30:12.1431393Z LTS
+isolation-empty-js-only-arm64-r3	Set up job	2026-12-21T22:30:12.1431960Z ##[endgroup]
+isolation-empty-js-only-arm64-r3	Set up job	2026-12-21T22:30:12.1432547Z ##[group]Runner Image
+isolation-empty-js-only-arm64-r3	Set up job	2026-12-21T22:30:12.1433268Z Image: ubuntu-24.04-arm
+isolation-empty-js-only-arm64-r3	Set up job	2026-12-21T22:30:12.1433941Z Version: 20261213.212.1
+isolation-empty-js-only-arm64-r3	Set up job	2026-12-21T22:30:12.1435143Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24-arm64/20261213.212/images/ubuntu/Ubuntu2404-Arm64-Readme.md
+isolation-empty-js-only-arm64-r3	Set up job	2026-12-21T22:30:12.1437798Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24-arm64%2F20261213.212
+isolation-empty-js-only-arm64-r3	Set up job	2026-12-21T22:30:12.1438914Z ##[endgroup]
+isolation-empty-js-only-arm64-r3	Set up job	2026-12-21T22:30:12.1440207Z ##[group]GITHUB_TOKEN Permissions
+isolation-empty-js-only-arm64-r3	Set up job	2026-12-21T22:30:12.1443764Z Contents: read
+isolation-empty-js-only-arm64-r3	Set up job	2026-12-21T22:30:12.1444459Z Metadata: read
+isolation-empty-js-only-arm64-r3	Set up job	2026-12-21T22:30:12.1445482Z ##[endgroup]
+isolation-empty-js-only-arm64-r3	Set up job	2026-12-21T22:30:12.1449154Z Secret source: Actions
+isolation-empty-js-only-arm64-r3	Set up job	2026-12-21T22:30:12.1450195Z Cache mode: write
+isolation-empty-js-only-arm64-r3	Set up job	2026-12-21T22:30:12.1451812Z Prepare workflow directory
+isolation-empty-js-only-arm64-r3	Set up job	2026-12-21T22:30:12.1849268Z Prepare all required actions
+isolation-empty-js-only-arm64-r3	Set up job	2026-12-21T22:30:12.1926913Z Getting action download info
+isolation-empty-js-only-arm64-r3	Set up job	2026-12-21T22:30:12.3358162Z Download action repository 'yoshi-taka/ci-os@action-overhead' (SHA:7395b6c843eb1539b12a7f9a7e8ff7446e028d47)
+isolation-empty-js-only-arm64-r3	Set up job	2026-12-21T22:30:13.0934913Z Complete job name: isolation-empty-js-only-arm64-r3
+isolation-empty-js-only-arm64-r3	remote-empty-js-only	﻿2026-12-21T22:30:13.1868140Z ##[group]Run yoshi-taka/ci-os/experiments/bench/empty_js_action@action-overhead
+isolation-empty-js-only-arm64-r3	remote-empty-js-only	2026-12-21T22:30:13.1870411Z ##[endgroup]
+isolation-empty-js-only-arm64-r3	remote-empty-js-only	2026-12-21T22:30:13.2203251Z empty-js: start node=v24.22.1 exec=/home/runner/extracted/externals/node24/bin/node uptime_ms=15
+isolation-empty-js-only-arm64-r3	remote-empty-js-only	2026-12-21T22:30:13.2204941Z empty-js: end internal_ms=3.55
+isolation-empty-js-only-arm64-r3	normal-shell-after-empty-js	﻿2026-12-21T22:30:13.2390773Z ##[group]Run echo normal-shell-after-empty-js
+isolation-empty-js-only-arm64-r3	normal-shell-after-empty-js	2026-12-21T22:30:13.2392303Z ^[[36;1mecho normal-shell-after-empty-js^[[0m
+isolation-empty-js-only-arm64-r3	normal-shell-after-empty-js	2026-12-21T22:30:13.2433783Z shell: /usr/bin/bash -e {0}
+isolation-empty-js-only-arm64-r3	normal-shell-after-empty-js	2026-12-21T22:30:13.2434716Z ##[endgroup]
+isolation-empty-js-only-arm64-r3	normal-shell-after-empty-js	2026-12-21T22:30:13.2528274Z normal-shell-after-empty-js
+isolation-empty-js-only-arm64-r3	Complete job	﻿2026-12-21T22:30:13.2641053Z Cleaning up orphan processes
+isolation-empty-js-only-arm64-r5	Set up job	﻿2026-12-21T22:30:10.7250879Z Current runner version: '2.338.2'
+isolation-empty-js-only-arm64-r5	Set up job	2026-12-21T22:30:10.7283456Z ##[group]Runner Image Provisioner
+isolation-empty-js-only-arm64-r5	Set up job	2026-12-21T22:30:10.7284485Z Hosted Compute Agent
+isolation-empty-js-only-arm64-r5	Set up job	2026-12-21T22:30:10.7285261Z Version: 20261207.648
+isolation-empty-js-only-arm64-r5	Set up job	2026-12-21T22:30:10.7285979Z Commit: 28fb6ac5947595b6550f32bd231881ac121b6eb5
+isolation-empty-js-only-arm64-r5	Set up job	2026-12-21T22:30:10.7286736Z Build Date: 2026-12-07T12:11:09Z
+isolation-empty-js-only-arm64-r5	Set up job	2026-12-21T22:30:10.7287538Z Worker ID: {59bd46b3-345a-4772-b3c6-dab6b5d346b1}
+isolation-empty-js-only-arm64-r5	Set up job	2026-12-21T22:30:10.7288270Z Region: northcentralus
+isolation-empty-js-only-arm64-r5	Set up job	2026-12-21T22:30:10.7288975Z Cloud: Azure
+isolation-empty-js-only-arm64-r5	Set up job	2026-12-21T22:30:10.7289567Z ##[endgroup]
+isolation-empty-js-only-arm64-r5	Set up job	2026-12-21T22:30:10.7291794Z ##[group]Operating System
+isolation-empty-js-only-arm64-r5	Set up job	2026-12-21T22:30:10.7292609Z Ubuntu
+isolation-empty-js-only-arm64-r5	Set up job	2026-12-21T22:30:10.7293450Z 24.04.5
+isolation-empty-js-only-arm64-r5	Set up job	2026-12-21T22:30:10.7294074Z LTS
+isolation-empty-js-only-arm64-r5	Set up job	2026-12-21T22:30:10.7294712Z ##[endgroup]
+isolation-empty-js-only-arm64-r5	Set up job	2026-12-21T22:30:10.7295299Z ##[group]Runner Image
+isolation-empty-js-only-arm64-r5	Set up job	2026-12-21T22:30:10.7296029Z Image: ubuntu-24.04-arm
+isolation-empty-js-only-arm64-r5	Set up job	2026-12-21T22:30:10.7296674Z Version: 20261213.212.1
+isolation-empty-js-only-arm64-r5	Set up job	2026-12-21T22:30:10.7297841Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24-arm64/20261213.212/images/ubuntu/Ubuntu2404-Arm64-Readme.md
+isolation-empty-js-only-arm64-r5	Set up job	2026-12-21T22:30:10.7299797Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24-arm64%2F20261213.212
+isolation-empty-js-only-arm64-r5	Set up job	2026-12-21T22:30:10.7300879Z ##[endgroup]
+isolation-empty-js-only-arm64-r5	Set up job	2026-12-21T22:30:10.7302067Z ##[group]GITHUB_TOKEN Permissions
+isolation-empty-js-only-arm64-r5	Set up job	2026-12-21T22:30:10.7306039Z Contents: read
+isolation-empty-js-only-arm64-r5	Set up job	2026-12-21T22:30:10.7306719Z Metadata: read
+isolation-empty-js-only-arm64-r5	Set up job	2026-12-21T22:30:10.7307268Z ##[endgroup]
+isolation-empty-js-only-arm64-r5	Set up job	2026-12-21T22:30:10.7311164Z Secret source: Actions
+isolation-empty-js-only-arm64-r5	Set up job	2026-12-21T22:30:10.7312241Z Cache mode: write
+isolation-empty-js-only-arm64-r5	Set up job	2026-12-21T22:30:10.7313794Z Prepare workflow directory
+isolation-empty-js-only-arm64-r5	Set up job	2026-12-21T22:30:10.7715135Z Prepare all required actions
+isolation-empty-js-only-arm64-r5	Set up job	2026-12-21T22:30:10.7787601Z Getting action download info
+isolation-empty-js-only-arm64-r5	Set up job	2026-12-21T22:30:11.0715460Z Download action repository 'yoshi-taka/ci-os@action-overhead' (SHA:7395b6c843eb1539b12a7f9a7e8ff7446e028d47)
+isolation-empty-js-only-arm64-r5	Set up job	2026-12-21T22:30:11.8337715Z Complete job name: isolation-empty-js-only-arm64-r5
+isolation-empty-js-only-arm64-r5	remote-empty-js-only	﻿2026-12-21T22:30:11.9276724Z ##[group]Run yoshi-taka/ci-os/experiments/bench/empty_js_action@action-overhead
+isolation-empty-js-only-arm64-r5	remote-empty-js-only	2026-12-21T22:30:11.9278875Z ##[endgroup]
+isolation-empty-js-only-arm64-r5	remote-empty-js-only	2026-12-21T22:30:11.9595437Z empty-js: start node=v24.22.1 exec=/home/runner/extracted/externals/node24/bin/node uptime_ms=15
+isolation-empty-js-only-arm64-r5	remote-empty-js-only	2026-12-21T22:30:11.9596937Z empty-js: end internal_ms=3.39
+isolation-empty-js-only-arm64-r5	normal-shell-after-empty-js	﻿2026-12-21T22:30:11.9782318Z ##[group]Run echo normal-shell-after-empty-js
+isolation-empty-js-only-arm64-r5	normal-shell-after-empty-js	2026-12-21T22:30:11.9783862Z ^[[36;1mecho normal-shell-after-empty-js^[[0m
+isolation-empty-js-only-arm64-r5	normal-shell-after-empty-js	2026-12-21T22:30:11.9827772Z shell: /usr/bin/bash -e {0}
+isolation-empty-js-only-arm64-r5	normal-shell-after-empty-js	2026-12-21T22:30:11.9828902Z ##[endgroup]
+isolation-empty-js-only-arm64-r5	normal-shell-after-empty-js	2026-12-21T22:30:11.9921928Z normal-shell-after-empty-js
+isolation-empty-js-only-arm64-r5	Complete job	﻿2026-12-21T22:30:12.0030233Z Cleaning up orphan processes

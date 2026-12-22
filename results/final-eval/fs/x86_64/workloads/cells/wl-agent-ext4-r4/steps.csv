@@ -1,0 +1,6 @@
+fs,workload,rep,step,rc,elapsed_ms,elapsed_s,user_s,sys_s,maxrss_kb,fs_in_blocks,fs_out_blocks
+ext4,agent,4,agent-copy,0,127,0.12,0.00,0.12,2320,0,49040
+ext4,agent,4,agent-list,0,9,0.00,0.00,0.00,5396,0,0
+ext4,agent,4,agent-grep,0,16,0.01,0.00,0.03,6628,0,0
+ext4,agent,4,agent-read,0,35,0.03,0.00,0.03,3536,0,0
+ext4,agent,4,agent-edit,0,51,0.04,0.01,0.03,12268,0,11360

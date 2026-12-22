@@ -1,0 +1,48 @@
+variant=base rep=r2 arch=arm64 source=3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f
+files=1449 pre_trunc_files=0 pre_trunc_exact=0 write_only=1449 trunc_only=0 writes=51022 write_bytes=400737823 overwrite_bytes=1120 new_bytes=400736703 allocs=50917 alloc_bytes=400736703 interleave_events=551 interleave_allocs=11176 extents=35385 mapped_bytes=400736703 holes_bytes=544081 phys_gap_pairs=33809 logical_gap_pairs=127 files_gt1=188 files_gt8=56 max_extents=18960 pre_trunc_size_sum=0 pre_trunc_mapped_sum=0 extent_inserts=48404 extent_removes=12791 extent_moved_bytes=2627266248 direct_maps=0 direct_bytes=0 live_chunks=715 live_chunk_bytes=2934360 ctx_size=5136
+ wsize=14250,7666,7869,17524,505,481,506,1047,1029,424,55,0 offset=1666,7356,42118,216 align=11614,15559,24183
+files=388 pre_trunc_files=0 pre_trunc_exact=0 write_only=388 trunc_only=0 writes=35731 write_bytes=171836408 overwrite_bytes=128 new_bytes=171836280 allocs=35719 alloc_bytes=171836280 interleave_events=1156 interleave_allocs=14258 extents=25623 mapped_bytes=171836280 holes_bytes=112929 phys_gap_pairs=25187 logical_gap_pairs=48 files_gt1=79 files_gt8=12 max_extents=10674 pre_trunc_size_sum=0 pre_trunc_mapped_sum=0 extent_inserts=34702 extent_removes=9006 extent_moved_bytes=922015464 direct_maps=0 direct_bytes=0 live_chunks=787 live_chunk_bytes=3229848 ctx_size=5136
+ wsize=9271,6389,6355,11885,224,248,250,499,580,150,4,0 offset=455,3004,32328,68 align=7571,8975,19309
+--- metrics build
+phase=build
+wall_ns=9841483777
+logical_files=1713
+logical_bytes=459416884
+backing_apparent_bytes=4294967296
+backing_alloc_bytes=506236928
+physical_write_bytes=503685120
+extent_hist=1680,0,1492,86,14,8,11,7,2,4,2,0,2,0,1,4,47
+alloc_stats=allocs=0 frees=0
+--- metrics test
+phase=test
+wall_ns=6268349596
+logical_files=2105
+logical_bytes=631366093
+backing_apparent_bytes=4294967296
+backing_alloc_bytes=695943168
+physical_write_bytes=190074880
+extent_hist=2068,0,1801,147,16,9,12,8,3,4,3,0,2,0,1,4,58
+alloc_stats=allocs=0 frees=0
+--- status
+rc=0 wall_ns=9841483777
+rc=0 wall_ns=6268349596
+--- top build
+ino,extents,trace_size,trace_mapped,stat_size,path
+2026,18960,52137856,52108086,52137856,oss/target/debug/build/ripgrep/dee0600721c844c1/out/rg
+605,1195,6201232,6164321,6201232,oss/target/debug/build/rustversion/b74d15a80d9660f5/out/librustversion-b74d15a80d9660f5.so
+565,1043,4873976,4814216,4873976,oss/target/debug/build/libc/c0967435fe00f4ae/out/build_script_build
+1522,1033,4700704,4697030,4700704,oss/target/debug/build/ripgrep/b05a59eb5ab12af4/out/build_script_build
+1094,958,4777928,4733757,4777928,oss/target/debug/build/anyhow/fe39cd3e70ea97c3/out/build_script_build
+556,954,4783800,4746866,4783800,oss/target/debug/build/rustversion/10410799e9554da2/out/build_script_build
+611,936,4768928,4715440,4768928,oss/target/debug/build/serde_core/e67d8febe8785334/out/build_script_build
+743,924,4767680,4712089,4767680,oss/target/debug/build/serde/33cbb515b5d6e234/out/build_script_build
+--- top test
+ino,extents,trace_size,trace_mapped,stat_size,path
+2315,10674,39344304,39313851,39344304,oss/target/debug/build/ripgrep/3cfdc80cf05d6746/out/rg-3cfdc80cf05d6746
+2466,7819,27055920,27026377,27055920,oss/target/debug/build/ripgrep/977ef281f7801282/out/integration-977ef281f7801282
+2154,3961,9319544,9318465,9319544,oss/target/debug/build/serde_derive/cfb60184cff4deb3/out/libserde_derive-cfb60184cff4deb3.so
+2094,971,4779520,4738144,4779520,oss/target/debug/build/proc-macro2/7437b68defe9b482/out/build_script_build
+2089,907,4687944,4677466,4687944,oss/target/debug/build/quote/20ed865c3e629bc1/out/build_script_build
+2142,246,16136818,16136818,16136818,oss/target/debug/incremental/rg-1j7dqmipywiu6/s-hpapdl71vj-0vk3u94-5h3b01tjiebotmavmy1olneg6/dep-graph.bin
+2145,232,15153680,15153680,15153680,oss/target/debug/incremental/integration-3g1wyunky6v9h/s-hpapdl71c5-0xx951l-594eokuuz5m7omm3oyasm8yk2/dep-graph.bin
+2460,185,12084101,12084101,12084101,oss/target/debug/incremental/integration-3g1wyunky6v9h/s-hpapdl71c5-0xx951l-594eokuuz5m7omm3oyasm8yk2/query-cache.bin

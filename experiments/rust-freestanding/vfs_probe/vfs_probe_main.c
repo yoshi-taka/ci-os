@@ -5,13 +5,24 @@
 // kernel memory registry; Rust owns the namespace (names, inodes, directory
 // entries), file data extents and blocks. Kernel memory is charged to the
 // job's memory cgroup (GFP_KERNEL_ACCOUNT).
+//
+// Each mount owns one Rust context (namespace, file table, extent arena and
+// data path). A checkpoint image is shared by every clone mount through a
+// module-wide refcount; clone writes go to a per-mount private backing file.
+#include <linux/kthread.h>
+#include <linux/delay.h>
+#include <linux/list.h>
+#include <linux/wait.h>
 #include <linux/cred.h>
+#include <linux/atomic.h>
 #include <linux/dcache.h>
 #include <linux/fs.h>
 #include <linux/fs_context.h>
 #include <linux/init.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
+#include <linux/mount.h>
+#include <linux/namei.h>
 #include <linux/pagevec.h>
 #include <linux/pagemap.h>
 #include <linux/sched.h>
@@ -22,272 +33,773 @@
 #include <linux/uio.h>
 #include <linux/vmalloc.h>
 #include <linux/writeback.h>
+#include <linux/xarray.h>
+#include <linux/highmem.h>
+#include <linux/mm.h>
+#include <linux/smp.h>
+#include <linux/kstrtox.h>
 
-extern bool rustfs_init(u64 mem_blocks);
-extern void rustfs_exit(void);
-extern void rustfs_stats(void);
-extern u32 rustfs_new_file(void);
-extern void rustfs_drop_file(u32 h, u64 size);
-extern void rustfs_record_file(u32 h, u64 size);
-extern ssize_t rustfs_checkpoint(u8 *dst, size_t cap);
-extern u32 rustfs_restore(const u8 *src, size_t len);
-extern ssize_t rustfs_read(u32 h, u8 *buf, size_t n, u64 pos);
-extern ssize_t rustfs_write(u32 h, const u8 *buf, size_t n, u64 pos);
-extern void rustfs_truncate_file(u32 h, u64 size);
+#define TMPDSKFS_MAX_CTX 64
+#define TMPDSKFS_CHUNKS_MAX 131072
+#define TMPDSKFS_NO_HANDLE ((u32)~0U)
+/* Keep in sync with BASE_LIMIT in vfs_probe_rust.rs. */
+#define TMPDSKFS_BASE_LIMIT (1ULL << 40)
+#define TMPDSKFS_IO_SEGS 64
 
-extern u64 rustfs_ns_root(void);
-extern u64 rustfs_ns_lookup(u64 parent, const u8 *name, size_t len);
-extern s64 rustfs_ns_create(u64 parent, const u8 *name, size_t len, bool dir);
-extern s64 rustfs_ns_symlink(u64 parent, const u8 *name, size_t len);
-extern s64 rustfs_ns_unlink(u64 parent, const u8 *name, size_t len, bool dir);
-extern s64 rustfs_ns_rename(u64 op, const u8 *on, size_t ol, u64 np, const u8 *nn, size_t nl);
-extern s64 rustfs_ns_stat(u64 ino, u32 *kind, u32 *nlink, u64 *size, u32 *mode);
-extern s64 rustfs_ns_set_mode(u64 ino, u32 mode);
-extern s64 rustfs_ns_link(u64 parent, const u8 *name, size_t len, u64 ino);
-extern s64 rustfs_ns_set_size(u64 ino, u64 size);
-extern s64 rustfs_ns_open(u64 ino);
-extern s64 rustfs_ns_close(u64 ino);
-extern s64 rustfs_ns_set_aux(u64 ino, u64 aux);
-extern u64 rustfs_ns_aux(u64 ino);
+extern bool tmpdskfs_ctx_create(u32 id, bool clone);
+extern void tmpdskfs_ctx_destroy(u32 id);
+extern u32 tmpdskfs_restore(u32 id, const u8 *src, size_t len);
+extern ssize_t tmpdskfs_checkpoint(u32 id, u8 *dst, size_t cap);
+extern u64 tmpdskfs_ctx_size(void);
+extern u64 tmpdskfs_ctx_max(void);
+extern u32 tmpdskfs_ctx_live(void);
+extern void tmpdskfs_exit(void);
+extern u32 tmpdskfs_new_file(u32 ctx);
+extern void tmpdskfs_drop_file(u32 ctx, u32 h, u64 size);
+extern s64 tmpdskfs_release_inode(u32 ctx, u32 h, u64 ino, bool drop_data);
+extern s64 tmpdskfs_read_segments(u32 ctx, u32 h, u64 pos, u64 len,
+				u64 *doffs, u64 *lens, u32 max, u32 *count);
+extern s64 tmpdskfs_write_prepare(u32 ctx, u32 h, u64 pos, u64 len,
+				u64 *doffs, u64 *lens, u8 *is_new, u32 max,
+				u32 *count);
+extern s64 tmpdskfs_write_commit(u32 ctx, u32 h, u64 ino, u64 pos, u64 doff,
+			      u64 len);
+extern s64 tmpdskfs_write_set_size(u32 ctx, u64 ino, u64 size);
+extern s64 tmpdskfs_file_fsync_ranges(u32 ctx, u32 h, u32 skip, u32 max, u64 *off, u64 *len, u32 *count, u8 *more);
+extern s64 tmpdskfs_extent_run(u32 ctx, u32 h, u64 pos, u64 *out_off, u64 *out_len);
+extern void tmpdskfs_truncate_file(u32 ctx, u32 h, u64 ino, u64 size);
 
-typedef bool (*rustfs_emit_fn)(void *ctx, u64 slot, u64 ino, u32 kind,
+extern u64 tmpdskfs_ns_root(u32 ctx);
+extern u64 tmpdskfs_ns_lookup(u32 ctx, u64 parent, const u8 *name, size_t len);
+extern s64 tmpdskfs_ns_lookup_iget(u32 ctx, u64 parent, const u8 *name, size_t len,
+				 u32 *kind, u32 *nlink, u64 *size, u32 *mode,
+				 u64 *aux);
+extern s64 tmpdskfs_ns_create(u32 ctx, u64 parent, const u8 *name, size_t len,
+			   bool dir, u32 mode);
+extern s64 tmpdskfs_ns_symlink(u32 ctx, u64 parent, const u8 *name, size_t len);
+extern s64 tmpdskfs_ns_create_file(u32 ctx, u64 parent, const u8 *name,
+				 size_t len, u32 mode, u64 *out_aux);
+extern s64 tmpdskfs_ns_lookup_or_create_file(u32 ctx, u64 parent, const u8 *name,
+					  size_t len, u32 mode, bool create,
+					  u8 *created, u32 *kind, u32 *nlink,
+					  u64 *size, u32 *fmode, u64 *aux);
+extern s64 tmpdskfs_ns_unlink(u32 ctx, u64 parent, const u8 *name, size_t len,
+			   bool dir);
+extern s64 tmpdskfs_ns_rename(u32 ctx, u64 op, const u8 *on, size_t ol, u64 np,
+			   const u8 *nn, size_t nl);
+extern s64 tmpdskfs_ns_iget(u32 ctx, u64 ino, u32 *kind, u32 *nlink,
+			   u64 *size, u32 *mode, u64 *aux);
+extern s64 tmpdskfs_ns_set_mode(u32 ctx, u64 ino, u32 mode);
+extern s64 tmpdskfs_ns_link(u32 ctx, u64 parent, const u8 *name, size_t len,
+			 u64 ino);
+extern s64 tmpdskfs_ns_set_size(u32 ctx, u64 ino, u64 size);
+extern s64 tmpdskfs_ns_close(u32 ctx, u64 ino);
+extern s64 tmpdskfs_ns_set_aux(u32 ctx, u64 ino, u64 aux);
+extern s64 tmpdskfs_file_hist(u32 ctx, u64 *counts, u32 n);
+
+typedef bool (*tmpdskfs_emit_fn)(void *ctx, u64 slot, u64 ino, u32 kind,
 			       const u8 *name, size_t len);
-extern s64 rustfs_ns_readdir(u64 ino, void *ctx, rustfs_emit_fn emit);
+extern s64 tmpdskfs_ns_readdir(u32 ctx, u64 ino, u64 start, void *emit_ctx,
+			    tmpdskfs_emit_fn emit);
 
-#define RUSTFS_NO_HANDLE ((u32)~0U)
-#define RUSTFS_CHUNKS_MAX 131072
+/* namespace kinds, as returned by tmpdskfs_ns_stat */
+#define TMPDSKFS_KIND_DIR 0
+#define TMPDSKFS_KIND_REG 1
+#define TMPDSKFS_KIND_LNK 2
 
-/* namespace kinds, as returned by rustfs_ns_stat */
-#define RUSTFS_KIND_DIR 0
-#define RUSTFS_KIND_REG 1
-#define RUSTFS_KIND_LNK 2
+/* One mount's storage: one backing file (shared read-only by clones) and,
+ * for a clone, one private COW backing file. */
+struct tmpdskfs_backend {
+	struct file *base;
+	struct file *priv;
+	char *priv_path;
+};
 
-static const struct inode_operations rustfs_dir_inode_operations;
-static const struct inode_operations rustfs_file_inode_operations;
-static const struct inode_operations rustfs_symlink_inode_operations;
-static const struct file_operations rustfs_file_operations;
-static const struct file_operations rustfs_dir_operations;
-static const struct super_operations rustfs_super_operations;
+/* Mount-private state. The Rust side only knows the numeric context id. */
+struct tmpdskfs_mount {
+	u32 ctx;
+	bool clone;
+	struct tmpdskfs_backend *be;
+	struct list_head node;
+};
+
+struct tmpdskfs_fs_context {
+	char *build_path;
+};
+
+static struct tmpdskfs_mount *tmpdskfs_mounts[TMPDSKFS_MAX_CTX];
+/* Context ids whose mount was cleared but not released yet. */
+static bool tmpdskfs_reserved[TMPDSKFS_MAX_CTX];
+
+static struct tmpdskfs_mount *tmpdskfs_mount_of(u32 ctx)
+{
+	if (ctx >= TMPDSKFS_MAX_CTX)
+		return NULL;
+	return READ_ONCE(tmpdskfs_mounts[ctx]);
+}
+
+static inline u32 tmpdskfs_ctx(struct super_block *sb)
+{
+	struct tmpdskfs_mount *m = sb->s_fs_info;
+
+	return m ? m->ctx : 0;
+}
+
+static const struct inode_operations tmpdskfs_dir_inode_operations;
+static const struct inode_operations tmpdskfs_file_inode_operations;
+static const struct inode_operations tmpdskfs_symlink_inode_operations;
+static const struct file_operations tmpdskfs_file_operations;
+static const struct file_operations tmpdskfs_dir_operations;
+static const struct super_operations tmpdskfs_super_operations;
 
 void *kfs_chunk_alloc(size_t bytes);
 void kfs_chunk_free(void *p, size_t bytes);
-u64 kfs_backing_len(void);
-ssize_t kfs_backing_write(u64 off, const void *buf, size_t len);
-ssize_t kfs_backing_read(u64 off, void *buf, size_t len);
-void kfs_report(u64 reloads, u64 evictions, u64 writeback, u64 written, u64 read);
+void kfs_lock(u32 ctx);
+void kfs_unlock(u32 ctx);
 
-static struct file *rustfs_backing;
+/*
+ * One lock per mount context: independent Ctx values share nothing mutable
+ * except the chunk registry and the base image, which have their own locks.
+ * Time spent waiting is recorded only on the contended path so the
+ * uncontended fast path stays a single trylock.
+ */
+static struct mutex tmpdskfs_ctx_locks[TMPDSKFS_MAX_CTX];
+static DEFINE_MUTEX(tmpdskfs_chunk_lock);
+static atomic64_t tmpdskfs_lock_wait_ns = ATOMIC64_INIT(0);
+static atomic_t tmpdskfs_lock_contended = ATOMIC_INIT(0);
+/* Protects the shared image refcount and the ctx -> mount table. */
+static DEFINE_MUTEX(tmpdskfs_global_lock);
 
-/* Serializes the Rust engine/store; see the Guard in vfs_probe_rust.rs. */
-static DEFINE_MUTEX(rustfs_engine_lock);
+/*
+ * Data-path accounting for FS-body A/B evaluation. Counters are read through
+ * the tmpdskfs_data_stats module parameter and reset by writing
+ * tmpdskfs_data_stats_reset. They do not affect behavior.
+ */
+static atomic64_t tmpdskfs_stat_locks = ATOMIC64_INIT(0);
+static atomic64_t tmpdskfs_stat_extents = ATOMIC64_INIT(0);
+static atomic64_t tmpdskfs_stat_backing_calls = ATOMIC64_INIT(0);
+static atomic64_t tmpdskfs_stat_copy_events = ATOMIC64_INIT(0);
+static atomic64_t tmpdskfs_stat_copy_bytes = ATOMIC64_INIT(0);
+static atomic64_t tmpdskfs_stat_bounce_bytes = ATOMIC64_INIT(0);
+static atomic64_t tmpdskfs_stat_temp_alloc_bytes = ATOMIC64_INIT(0);
+static atomic64_t tmpdskfs_stat_chunk_allocs = ATOMIC64_INIT(0);
+static atomic64_t tmpdskfs_stat_chunk_frees = ATOMIC64_INIT(0);
+static atomic64_t tmpdskfs_stat_mmap_read_folios = ATOMIC64_INIT(0);
+static atomic64_t tmpdskfs_stat_mmap_read_bytes = ATOMIC64_INIT(0);
+static atomic64_t tmpdskfs_stat_mmap_wp_folios = ATOMIC64_INIT(0);
+static atomic64_t tmpdskfs_stat_mmap_wp_bytes = ATOMIC64_INIT(0);
 
-void kfs_lock(void)
+/*
+ * Evaluation counters are compiled in but disabled on the normal hot path.
+ * The stat functions are called only when this switch is set so ordinary
+ * benchmarks do not pay global atomic traffic or alter lock timing.
+ */
+int tmpdskfs_stats_enabled;
+module_param_named(tmpdskfs_stats_enable, tmpdskfs_stats_enabled, int, 0644);
+MODULE_PARM_DESC(tmpdskfs_stats_enable, "enable data/lock statistics counters");
+
+void kfs_stat_extent(void)
 {
-	mutex_lock(&rustfs_engine_lock);
+	if (unlikely(!tmpdskfs_stats_enabled))
+		return;
+	atomic64_inc(&tmpdskfs_stat_extents);
+}
+void kfs_stat_backing_call(void)
+{
+	if (unlikely(!tmpdskfs_stats_enabled))
+		return;
+	atomic64_inc(&tmpdskfs_stat_backing_calls);
+}
+void kfs_stat_copy(unsigned long events, unsigned long bytes)
+{
+	if (unlikely(!tmpdskfs_stats_enabled))
+		return;
+	atomic64_add(events, &tmpdskfs_stat_copy_events);
+	atomic64_add(bytes, &tmpdskfs_stat_copy_bytes);
+}
+void kfs_stat_bounce(unsigned long bytes)
+{
+	if (unlikely(!tmpdskfs_stats_enabled))
+		return;
+	atomic64_add(bytes, &tmpdskfs_stat_bounce_bytes);
+}
+void kfs_stat_temp_alloc(unsigned long bytes)
+{
+	if (unlikely(!tmpdskfs_stats_enabled))
+		return;
+	atomic64_add(bytes, &tmpdskfs_stat_temp_alloc_bytes);
 }
 
-void kfs_unlock(void)
+static int tmpdskfs_data_stats_get(char *buf, const struct kernel_param *kp)
 {
-	mutex_unlock(&rustfs_engine_lock);
+	(void)kp;
+	return scnprintf(buf, PAGE_SIZE,
+			 "locks=%llu extents=%llu backing_calls=%llu copy_events=%llu copy_bytes=%llu bounce_bytes=%llu temp_alloc_bytes=%llu\n",
+			 (unsigned long long)atomic64_read(&tmpdskfs_stat_locks),
+			 (unsigned long long)atomic64_read(&tmpdskfs_stat_extents),
+			 (unsigned long long)atomic64_read(&tmpdskfs_stat_backing_calls),
+			 (unsigned long long)atomic64_read(&tmpdskfs_stat_copy_events),
+			 (unsigned long long)atomic64_read(&tmpdskfs_stat_copy_bytes),
+			 (unsigned long long)atomic64_read(&tmpdskfs_stat_bounce_bytes),
+			 (unsigned long long)atomic64_read(&tmpdskfs_stat_temp_alloc_bytes));
 }
 
-/* Remove-path attribution (one run at 1M showed 158 s of kernel CPU). */
-static u64 t_unlink_ns, t_vfs_unlink_ns, t_trunc_ns, t_drop_ns, t_close_ns;
-/* mmap invalidation after writes: pages dropped, ranges that stayed busy. */
-static u64 t_inval_pages, t_inval_busy;
+static const struct kernel_param_ops tmpdskfs_data_stats_ops = {
+	.get = tmpdskfs_data_stats_get,
+};
+module_param_cb(tmpdskfs_data_stats, &tmpdskfs_data_stats_ops, NULL, 0444);
 
-static int rustfs_mem_blocks = 64;
-module_param(rustfs_mem_blocks, int, 0444);
-MODULE_PARM_DESC(rustfs_mem_blocks, "resident data blocks in memory");
+static int tmpdskfs_data_stats_reset_set(const char *val,
+				       const struct kernel_param *kp)
+{
+	(void)val;
+	(void)kp;
+	atomic64_set(&tmpdskfs_stat_locks, 0);
+	atomic64_set(&tmpdskfs_stat_extents, 0);
+	atomic64_set(&tmpdskfs_stat_backing_calls, 0);
+	atomic64_set(&tmpdskfs_stat_copy_events, 0);
+	atomic64_set(&tmpdskfs_stat_copy_bytes, 0);
+	atomic64_set(&tmpdskfs_stat_bounce_bytes, 0);
+	atomic64_set(&tmpdskfs_stat_temp_alloc_bytes, 0);
+	atomic64_set(&tmpdskfs_stat_chunk_allocs, 0);
+	atomic64_set(&tmpdskfs_stat_chunk_frees, 0);
+	atomic64_set(&tmpdskfs_stat_mmap_read_folios, 0);
+	atomic64_set(&tmpdskfs_stat_mmap_read_bytes, 0);
+	atomic64_set(&tmpdskfs_stat_mmap_wp_folios, 0);
+	atomic64_set(&tmpdskfs_stat_mmap_wp_bytes, 0);
+	return 0;
+}
 
-#define RUSTFS_CHECKPOINT_MAX (1UL << 30)
+static const struct kernel_param_ops tmpdskfs_data_stats_reset_ops = {
+	.set = tmpdskfs_data_stats_reset_set,
+};
+module_param_cb(tmpdskfs_data_stats_reset, &tmpdskfs_data_stats_reset_ops, NULL,
+		0200);
 
-static char *rustfs_ckpt;
-module_param_named(rustfs_checkpoint, rustfs_ckpt, charp, 0444);
-MODULE_PARM_DESC(rustfs_checkpoint,
+void kfs_lock(u32 ctx)
+{
+	u64 t0;
+	bool stats = READ_ONCE(tmpdskfs_stats_enabled);
+
+	if (stats)
+		atomic64_inc(&tmpdskfs_stat_locks);
+	if (ctx >= TMPDSKFS_MAX_CTX)
+		return;
+	if (likely(mutex_trylock(&tmpdskfs_ctx_locks[ctx])))
+		return;
+	if (stats) {
+		atomic_inc(&tmpdskfs_lock_contended);
+		t0 = ktime_get_ns();
+	}
+	mutex_lock(&tmpdskfs_ctx_locks[ctx]);
+	if (stats)
+		atomic64_add(ktime_get_ns() - t0, &tmpdskfs_lock_wait_ns);
+}
+
+void kfs_unlock(u32 ctx)
+{
+	if (ctx < TMPDSKFS_MAX_CTX)
+		mutex_unlock(&tmpdskfs_ctx_locks[ctx]);
+}
+
+static int tmpdskfs_lock_stats_get(char *buf, const struct kernel_param *kp)
+{
+	(void)kp;
+	return scnprintf(buf, PAGE_SIZE, "contended=%d wait_ns=%lld\n",
+			 atomic_read(&tmpdskfs_lock_contended),
+			 (long long)atomic64_read(&tmpdskfs_lock_wait_ns));
+}
+
+static const struct kernel_param_ops tmpdskfs_lock_stats_ops = {
+	.get = tmpdskfs_lock_stats_get,
+};
+module_param_cb(tmpdskfs_lock_stats, &tmpdskfs_lock_stats_ops, NULL, 0444);
+
+static int tmpdskfs_lock_stats_reset_set(const char *val,
+				       const struct kernel_param *kp)
+{
+	(void)val;
+	(void)kp;
+	atomic_set(&tmpdskfs_lock_contended, 0);
+	atomic64_set(&tmpdskfs_lock_wait_ns, 0);
+	return 0;
+}
+
+static const struct kernel_param_ops tmpdskfs_lock_stats_reset_ops = {
+	.set = tmpdskfs_lock_stats_reset_set,
+};
+module_param_cb(tmpdskfs_lock_stats_reset, &tmpdskfs_lock_stats_reset_ops, NULL,
+		0200);
+
+
+#define TMPDSKFS_FILE_HIST_N 16
+static int tmpdskfs_file_hist_get(char *buf, const struct kernel_param *kp)
+{
+	u64 counts[TMPDSKFS_FILE_HIST_N] = {0};
+	unsigned long long files = 0;
+	int len, i;
+
+	(void)kp;
+	for (i = 0; i < TMPDSKFS_MAX_CTX; i++) {
+		s64 f;
+
+		if (!READ_ONCE(tmpdskfs_mounts[i]))
+			continue;
+		f = tmpdskfs_file_hist((u32)i, counts, TMPDSKFS_FILE_HIST_N);
+		if (f > 0)
+			files += (unsigned long long)f;
+	}
+	len = scnprintf(buf, PAGE_SIZE, "%llu", files);
+	for (i = 0; i < TMPDSKFS_FILE_HIST_N; i++)
+		len += scnprintf(buf + len, PAGE_SIZE - len, ",%llu",
+				 (unsigned long long)counts[i]);
+	return len;
+}
+
+static const struct kernel_param_ops tmpdskfs_file_hist_ops = {
+	.get = tmpdskfs_file_hist_get,
+};
+module_param_cb(tmpdskfs_file_hist, &tmpdskfs_file_hist_ops, NULL, 0444);
+MODULE_PARM_DESC(tmpdskfs_file_hist,
+		 "non-empty file extent-count histogram (evaluation)");
+
+static int tmpdskfs_mmap_stats_get(char *buf, const struct kernel_param *kp)
+{
+	(void)kp;
+	return scnprintf(buf, PAGE_SIZE, "%llu,%llu,%llu,%llu",
+			 (unsigned long long)atomic64_read(
+				 &tmpdskfs_stat_mmap_read_folios),
+			 (unsigned long long)atomic64_read(
+				 &tmpdskfs_stat_mmap_read_bytes),
+			 (unsigned long long)atomic64_read(
+				 &tmpdskfs_stat_mmap_wp_folios),
+			 (unsigned long long)atomic64_read(
+				 &tmpdskfs_stat_mmap_wp_bytes));
+}
+
+static const struct kernel_param_ops tmpdskfs_mmap_stats_ops = {
+	.get = tmpdskfs_mmap_stats_get,
+};
+module_param_cb(tmpdskfs_mmap_stats, &tmpdskfs_mmap_stats_ops, NULL, 0444);
+
+static int tmpdskfs_alloc_stats_get(char *buf, const struct kernel_param *kp)
+{
+	(void)kp;
+	return scnprintf(buf, PAGE_SIZE, "allocs=%llu frees=%llu\n",
+			 (unsigned long long)atomic64_read(&tmpdskfs_stat_chunk_allocs),
+			 (unsigned long long)atomic64_read(&tmpdskfs_stat_chunk_frees));
+}
+
+static const struct kernel_param_ops tmpdskfs_alloc_stats_ops = {
+	.get = tmpdskfs_alloc_stats_get,
+};
+module_param_cb(tmpdskfs_alloc_stats, &tmpdskfs_alloc_stats_ops, NULL, 0444);
+
+#define TMPDSKFS_CHECKPOINT_MAX (1UL << 30)
+
+static char *tmpdskfs_ckpt;
+module_param_named(tmpdskfs_checkpoint, tmpdskfs_ckpt, charp, 0444);
+MODULE_PARM_DESC(tmpdskfs_checkpoint,
 		 "namespace checkpoint file: restored on mount, saved on unmount");
-/* The restored namespace points into this image until the module exits. */
-static u8 *rustfs_image;
-static size_t rustfs_image_len;
 
-static int rustfs_load_checkpoint(void)
+/*
+ * One immutable image, vmalloc'd once and shared by every clone mount. The
+ * last context to detach frees it. Sections are referenced in place; each
+ * mount's stores copy a chunk on first change.
+ */
+static u8 *tmpdskfs_image;
+static size_t tmpdskfs_image_len;
+static unsigned int tmpdskfs_image_refs;
+/* A mount that may still write the checkpoint is exclusive per module. */
+static int tmpdskfs_writer_mounts;
+static atomic_t tmpdskfs_priv_seq = ATOMIC_INIT(0);
+
+static int tmpdskfs_load_image(void)
 {
 	struct file *f;
 	loff_t pos = 0;
 	loff_t size;
 	ssize_t n;
+	u8 *img;
 	int err = 0;
 
-	if (!rustfs_ckpt)
-		return 0;
-	f = filp_open(rustfs_ckpt, O_RDONLY, 0);
+	f = filp_open(tmpdskfs_ckpt, O_RDONLY, 0);
 	if (IS_ERR(f)) {
 		if (PTR_ERR(f) == -ENOENT)
 			return 0;
 		return PTR_ERR(f);
 	}
 	size = i_size_read(file_inode(f));
-	if (size < 32 || size > (loff_t)RUSTFS_CHECKPOINT_MAX) {
+	if (size < 32 || size > (loff_t)TMPDSKFS_CHECKPOINT_MAX) {
 		err = -EINVAL;
 		goto out;
 	}
-	rustfs_image = vmalloc((size_t)size);
-	if (!rustfs_image) {
+	img = vmalloc((size_t)size);
+	if (!img) {
 		err = -ENOMEM;
 		goto out;
 	}
-	n = kernel_read(f, rustfs_image, size, &pos);
+	n = kernel_read(f, img, size, &pos);
 	if (n != size) {
+		vfree(img);
 		err = -EIO;
-		goto fail;
+		goto out;
 	}
-	rustfs_image_len = size;
-	{
-		u32 code = rustfs_restore(rustfs_image, rustfs_image_len);
-
-		if (code) {
-			pr_info("rustfs: checkpoint restore failed: %u\n", code);
-			err = -EINVAL;
-			goto fail;
-		}
-	}
+	tmpdskfs_image = img;
+	tmpdskfs_image_len = size;
 out:
 	filp_close(f, NULL);
 	return err;
-fail:
-	vfree(rustfs_image);
-	rustfs_image = NULL;
-	rustfs_image_len = 0;
-	goto out;
 }
 
-static void rustfs_save_checkpoint(void)
+/* Attach this mount to the shared image, or reserve the single writer. */
+static int tmpdskfs_attach_image(bool *clone)
+{
+	int err = 0;
+
+	mutex_lock(&tmpdskfs_global_lock);
+	if (!tmpdskfs_ckpt) {
+		*clone = false;
+		goto out;
+	}
+	if (!tmpdskfs_image) {
+		err = tmpdskfs_load_image();
+		if (err)
+			goto out;
+	}
+	if (tmpdskfs_image) {
+		tmpdskfs_image_refs++;
+		*clone = true;
+		goto out;
+	}
+	if (tmpdskfs_writer_mounts) {
+		err = -EBUSY;
+		goto out;
+	}
+	tmpdskfs_writer_mounts++;
+	*clone = false;
+out:
+	mutex_unlock(&tmpdskfs_global_lock);
+	return err;
+}
+
+static void tmpdskfs_detach_image(bool clone)
+{
+	mutex_lock(&tmpdskfs_global_lock);
+	if (clone) {
+		if (tmpdskfs_image_refs)
+			tmpdskfs_image_refs--;
+		if (!tmpdskfs_image_refs && tmpdskfs_image) {
+			vfree(tmpdskfs_image);
+			tmpdskfs_image = NULL;
+			tmpdskfs_image_len = 0;
+		}
+	} else if (tmpdskfs_ckpt && tmpdskfs_writer_mounts) {
+		tmpdskfs_writer_mounts--;
+	}
+	mutex_unlock(&tmpdskfs_global_lock);
+}
+
+static void tmpdskfs_save_checkpoint(u32 ctx)
 {
 	struct file *f;
 	loff_t pos = 0;
 	ssize_t need;
 	u8 *buf;
 
-	if (!rustfs_ckpt)
+	if (!tmpdskfs_ckpt)
 		return;
-	need = rustfs_checkpoint(NULL, 0);
-	if (need <= 0 || need > (ssize_t)RUSTFS_CHECKPOINT_MAX) {
-		pr_info("rustfs: checkpoint size %zd\n", need);
+	need = tmpdskfs_checkpoint(ctx, NULL, 0);
+	if (need <= 0 || need > (ssize_t)TMPDSKFS_CHECKPOINT_MAX) {
+		pr_info("tmpdskfs: checkpoint size %zd\n", need);
 		return;
 	}
 	buf = vmalloc(need);
 	if (!buf)
 		return;
 	{
-		ssize_t got = rustfs_checkpoint(buf, (size_t)need);
+		ssize_t got = tmpdskfs_checkpoint(ctx, buf, (size_t)need);
 
 		if (got != need) {
-			pr_info("rustfs: checkpoint serialize failed: %zd != %zd\n",
+			pr_info("tmpdskfs: checkpoint serialize failed: %zd != %zd\n",
 				got, need);
 			vfree(buf);
 			return;
 		}
 	}
-	f = filp_open(rustfs_ckpt, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+	f = filp_open(tmpdskfs_ckpt, O_WRONLY | O_CREAT | O_TRUNC, 0600);
 	if (IS_ERR(f)) {
-		pr_info("rustfs: checkpoint open failed: %ld\n", PTR_ERR(f));
+		pr_info("tmpdskfs: checkpoint open failed: %ld\n", PTR_ERR(f));
 		vfree(buf);
 		return;
 	}
 	if (kernel_write(f, buf, need, &pos) != need)
-		pr_info("rustfs: checkpoint write failed\n");
+		pr_info("tmpdskfs: checkpoint write failed\n");
 	filp_close(f, NULL);
 	vfree(buf);
 }
 
-u64 kfs_backing_len(void)
+/* ---------------- storage backend ---------------- */
+
+static inline struct file *tmpdskfs_file_for(struct tmpdskfs_mount *m, bool priv)
 {
-	return rustfs_backing ? (u64)i_size_read(file_inode(rustfs_backing)) : 0;
-}
-
-ssize_t kfs_backing_write(u64 off, const void *buf, size_t len)
-{
-	loff_t pos = off;
-
-	if (!rustfs_backing)
-		return -EIO;
-	return kernel_write(rustfs_backing, buf, len, &pos);
-}
-
-ssize_t kfs_backing_read(u64 off, void *buf, size_t len)
-{
-	loff_t pos = off;
-
-	if (!rustfs_backing)
-		return -EIO;
-	return kernel_read(rustfs_backing, buf, len, &pos);
-}
-
-void kfs_report_data(u64 write_calls, u64 write_bytes, u64 read_calls,
-		     u64 read_bytes, u64 data_alloc, u64 extents)
-{
-	pr_info("rustfs: data write_calls=%llu write_bytes=%llu read_calls=%llu read_bytes=%llu alloc_bytes=%llu extents=%llu\n",
-		write_calls, write_bytes, read_calls, read_bytes, data_alloc,
-		extents);
-}
-
-void kfs_report(u64 reloads, u64 evictions, u64 writeback, u64 written, u64 read)
-{
-	pr_info("rustfs: cache reloads=%llu evictions=%llu writeback=%llu written=%llu read=%llu\n",
-		reloads, evictions, writeback, written, read);
-}
-
-static void *rustfs_chunks[RUSTFS_CHUNKS_MAX];
-static int rustfs_nchunks;
-
-void *kfs_chunk_alloc(size_t bytes)
-{
-	void *p = kmalloc(bytes, GFP_KERNEL_ACCOUNT);
-
-	if (!p)
+	if (!m || !m->be)
 		return NULL;
-	if (WARN_ON_ONCE(rustfs_nchunks >= RUSTFS_CHUNKS_MAX)) {
-		kfree(p);
-		return NULL;
+	return priv ? m->be->priv : m->be->base;
+}
+
+static ssize_t tmpdskfs_be_read_kbuf(struct tmpdskfs_mount *m, bool priv, u64 off,
+				   void *buf, size_t len)
+{
+	struct file *f = tmpdskfs_file_for(m, priv);
+	loff_t pos = (loff_t)off;
+	ssize_t n;
+
+	if (!f)
+		return -EIO;
+	kfs_stat_backing_call();
+	n = kernel_read(f, buf, len, &pos);
+	if (n > 0)
+		kfs_stat_copy(1, (unsigned long)n);
+	return n;
+}
+
+static ssize_t tmpdskfs_be_write_kbuf(struct tmpdskfs_mount *m, bool priv, u64 off,
+				    const void *buf, size_t len)
+{
+	struct file *f = tmpdskfs_file_for(m, priv);
+	loff_t pos = (loff_t)off;
+	ssize_t n;
+
+	if (!f)
+		return -EIO;
+	kfs_stat_backing_call();
+	n = kernel_write(f, buf, len, &pos);
+	if (n > 0)
+		kfs_stat_copy(1, (unsigned long)n);
+	return n;
+}
+
+static ssize_t tmpdskfs_be_read_iov(struct tmpdskfs_mount *m, bool priv, u64 off,
+				  struct iov_iter *to, size_t len)
+{
+	struct file *f = tmpdskfs_file_for(m, priv);
+	loff_t pos = (loff_t)off;
+	size_t total = min_t(size_t, len, iov_iter_count(to));
+	struct iov_iter sub = *to;
+	ssize_t n;
+
+	if (!f)
+		return -EIO;
+	iov_iter_truncate(&sub, total);
+	kfs_stat_backing_call();
+	n = vfs_iter_read(f, &sub, &pos, 0);
+	if (n > 0) {
+		kfs_stat_copy(1, (unsigned long)n);
+		iov_iter_advance(to, n);
 	}
-	rustfs_chunks[rustfs_nchunks++] = p;
-	return p;
+	return n;
+}
+
+static ssize_t tmpdskfs_be_write_iov(struct tmpdskfs_mount *m, bool priv, u64 off,
+				   struct iov_iter *from, size_t len)
+{
+	struct file *f = tmpdskfs_file_for(m, priv);
+	loff_t pos = (loff_t)off;
+	size_t total = min_t(size_t, len, iov_iter_count(from));
+	struct iov_iter sub = *from;
+	ssize_t n;
+
+	if (!f)
+		return -EIO;
+	iov_iter_truncate(&sub, total);
+	kfs_stat_backing_call();
+	n = vfs_iter_write(f, &sub, &pos, 0);
+	if (n > 0) {
+		kfs_stat_copy(1, (unsigned long)n);
+		iov_iter_advance(from, n);
+	}
+	return n;
+}
+
+static int tmpdskfs_be_fsync_range(struct tmpdskfs_mount *m, bool priv, u64 off,
+				 size_t len, int datasync)
+{
+	struct file *f = tmpdskfs_file_for(m, priv);
+
+	if (!f)
+		return -EIO;
+	if (!len)
+		return 0;
+	return vfs_fsync_range(f, (loff_t)off, (loff_t)(off + len - 1),
+			       datasync);
+}
+
+static int tmpdskfs_be_fsync(struct tmpdskfs_mount *m)
+{
+	struct file *f;
+	int err = 0, r;
+
+	f = tmpdskfs_file_for(m, false);
+	if (f)
+		err = vfs_fsync(f, 0);
+	if (m && m->clone) {
+		f = tmpdskfs_file_for(m, true);
+		if (f) {
+			r = vfs_fsync(f, 0);
+			if (r)
+				err = r;
+		}
+	}
+	return err;
+}
+
+static void tmpdskfs_be_destroy(struct tmpdskfs_mount *m)
+{
+	struct tmpdskfs_backend *be = m ? m->be : NULL;
+
+	if (!be)
+		return;
+	if (be->priv)
+		filp_close(be->priv, NULL);
+	if (be->base)
+		filp_close(be->base, NULL);
+	kfree(be->priv_path);
+	kfree(be);
+	m->be = NULL;
+}
+
+static int tmpdskfs_be_open(struct tmpdskfs_mount *m, struct fs_context *fc,
+			  bool clone)
+{
+	struct tmpdskfs_backend *be;
+	int err;
+
+	be = kzalloc(sizeof(*be), GFP_KERNEL);
+	if (!be)
+		return -ENOMEM;
+	if (clone)
+		be->base = filp_open(fc->source, O_RDONLY | O_LARGEFILE, 0);
+	else
+		be->base = filp_open(fc->source,
+				     O_RDWR | O_CREAT | O_LARGEFILE, 0600);
+	if (IS_ERR(be->base)) {
+		err = PTR_ERR(be->base);
+		be->base = NULL;
+		goto fail;
+	}
+	if (clone) {
+		be->priv_path = kasprintf(GFP_KERNEL, "%s.priv.%u", fc->source,
+					  atomic_inc_return(&tmpdskfs_priv_seq));
+		if (!be->priv_path) {
+			err = -ENOMEM;
+			goto fail;
+		}
+		be->priv = filp_open(be->priv_path,
+				     O_RDWR | O_CREAT | O_TRUNC | O_LARGEFILE,
+				     0600);
+		if (IS_ERR(be->priv)) {
+			err = PTR_ERR(be->priv);
+			be->priv = NULL;
+			goto fail;
+		}
+	}
+	m->be = be;
+	return 0;
+fail:
+	if (be->base)
+		filp_close(be->base, NULL);
+	kfree(be->priv_path);
+	kfree(be);
+	return err;
 }
 
 /*
- * Chunks are job-scoped: individual frees are no-ops and the whole registry
- * is released at module exit. A linear lookup per free would be quadratic at
- * 1M files, and returning memory mid-run buys little when the namespace and
- * extent arena keep their high-water mark anyway.
+ * Chunk registry. Chunks are allocated from the kernel and registered so a
+ * module unload can release anything still live. Each allocation carries a
+ * small header with its registry index, so a free is O(1): clear the slot and
+ * push the index on a reuse list. Context destruction relies on this to
+ * release its private COW chunks while other mounts keep running.
  */
-void kfs_chunk_free(void *p, size_t bytes)
+struct tmpdskfs_chunk_hdr {
+	u32 magic;
+	u32 index;
+};
+
+#define TMPDSKFS_CHUNK_MAGIC 0x4b465343u /* "KFS C" */
+
+static void *tmpdskfs_chunks[TMPDSKFS_CHUNKS_MAX];
+static u32 tmpdskfs_chunk_reuse[TMPDSKFS_CHUNKS_MAX];
+static u32 tmpdskfs_nchunks;
+static u32 tmpdskfs_nreuse;
+static unsigned int tmpdskfs_live_chunks;
+module_param(tmpdskfs_live_chunks, uint, 0444);
+MODULE_PARM_DESC(tmpdskfs_live_chunks, "live kernel chunks owned by the module");
+
+void *kfs_chunk_alloc(size_t bytes)
 {
-	(void)p;
-	(void)bytes;
+	struct tmpdskfs_chunk_hdr *h;
+	u32 i;
+
+	h = kmalloc(bytes + sizeof(*h), GFP_NOFS | __GFP_ACCOUNT);
+	if (!h)
+		return NULL;
+	mutex_lock(&tmpdskfs_chunk_lock);
+	if (tmpdskfs_nreuse) {
+		i = tmpdskfs_chunk_reuse[--tmpdskfs_nreuse];
+	} else {
+		if (tmpdskfs_nchunks >= TMPDSKFS_CHUNKS_MAX) {
+			mutex_unlock(&tmpdskfs_chunk_lock);
+			kfree(h);
+			return NULL;
+		}
+		i = tmpdskfs_nchunks++;
+	}
+	h->magic = TMPDSKFS_CHUNK_MAGIC;
+	h->index = i;
+	tmpdskfs_chunks[i] = h;
+	tmpdskfs_live_chunks++;
+	if (unlikely(tmpdskfs_stats_enabled))
+		atomic64_inc(&tmpdskfs_stat_chunk_allocs);
+	mutex_unlock(&tmpdskfs_chunk_lock);
+	return h + 1;
 }
 
-void kfs_report_extents(u64 files, u64 extents, u64 spilled, u64 arena_used,
-			u64 arena_live, const u64 *hist, u32 n,
-			const u64 *size_hist, u32 sn)
+void kfs_chunk_free(void *p, size_t bytes)
 {
-	char buf[160];
+	struct tmpdskfs_chunk_hdr *h, *dead = NULL;
 	u32 i;
-	int len = 0;
 
-	pr_info("rustfs: extents files=%llu extents=%llu spilled=%llu arena_used=%llu arena_live=%llu\n",
-		files, extents, spilled, arena_used, arena_live);
-	for (i = 0; i < n && len < (int)sizeof(buf); i++) {
-		if (!hist[i])
-			continue;
-		len += scnprintf(buf + len, sizeof(buf) - len, "%s%u:%llu",
-				 len ? " " : "", i, hist[i]);
+	(void)bytes;
+	if (!p)
+		return;
+	mutex_lock(&tmpdskfs_chunk_lock);
+	h = (struct tmpdskfs_chunk_hdr *)p - 1;
+	if (h->magic == TMPDSKFS_CHUNK_MAGIC) {
+		i = h->index;
+		h->magic = 0;
+		tmpdskfs_chunks[i] = NULL;
+		if (tmpdskfs_nreuse < TMPDSKFS_CHUNKS_MAX)
+			tmpdskfs_chunk_reuse[tmpdskfs_nreuse++] = i;
+		if (tmpdskfs_live_chunks)
+			tmpdskfs_live_chunks--;
+		if (unlikely(tmpdskfs_stats_enabled))
+			atomic64_inc(&tmpdskfs_stat_chunk_frees);
+		dead = h;
 	}
-	pr_info("rustfs: extent histogram (per file, last bucket = %u+): %s\n",
-		n - 1, buf);
-	if (sn >= 8)
-		pr_info("rustfs: size histogram <4K:%llu <64K:%llu <1M:%llu <16M:%llu <256M:%llu <4G:%llu <64G:%llu 64G+:%llu\n",
-			size_hist[0], size_hist[1], size_hist[2], size_hist[3],
-			size_hist[4], size_hist[5], size_hist[6], size_hist[7]);
+	mutex_unlock(&tmpdskfs_chunk_lock);
+	kfree(dead);
+}
+
+static inline bool tmpdskfs_has_handle(struct inode *inode)
+{
+	return inode->i_private != NULL;
+}
+
+/* i_private holds aux = handle + 1, so handle 0 is a valid file. */
+static inline u32 tmpdskfs_handle(struct inode *inode)
+{
+	return (u32)(unsigned long)inode->i_private - 1;
 }
 
 /* ---------------- file data path ---------------- */
@@ -298,7 +810,7 @@ void kfs_report_extents(u64 files, u64 extents, u64 spilled, u64 arena_used,
  * for a range before either direction touches the data path. Only the tags
  * are inspected here; the range scan itself happens in the flush.
  */
-static bool rustfs_range_needs_writeback(struct inode *inode, loff_t start,
+static bool tmpdskfs_range_needs_writeback(struct inode *inode, loff_t start,
 					 loff_t end)
 {
 	struct address_space *mapping = inode->i_mapping;
@@ -311,11 +823,11 @@ static bool rustfs_range_needs_writeback(struct inode *inode, loff_t start,
 	       mapping_tagged(mapping, PAGECACHE_TAG_WRITEBACK);
 }
 
-static int rustfs_flush_range(struct inode *inode, loff_t start, loff_t end)
+static int tmpdskfs_flush_range(struct inode *inode, loff_t start, loff_t end)
 {
 	int err;
 
-	if (!rustfs_range_needs_writeback(inode, start, end))
+	if (!tmpdskfs_range_needs_writeback(inode, start, end))
 		return 0;
 	err = filemap_write_and_wait_range(inode->i_mapping, start, end);
 	/* A writeback error can arrive as a positive errno; callers return
@@ -323,133 +835,640 @@ static int rustfs_flush_range(struct inode *inode, loff_t start, loff_t end)
 	return err > 0 ? -err : err;
 }
 
-static ssize_t rustfs_read_iter(struct kiocb *iocb, struct iov_iter *to)
+static ssize_t tmpdskfs_backing_read(struct tmpdskfs_mount *m, u64 doff,
+				   struct iov_iter *to, size_t len)
+{
+	bool priv = doff >= TMPDSKFS_BASE_LIMIT;
+
+	return tmpdskfs_be_read_iov(m, priv,
+				  priv ? doff - TMPDSKFS_BASE_LIMIT : doff,
+				  to, len);
+}
+
+static ssize_t tmpdskfs_backing_write(struct tmpdskfs_mount *m, u64 doff,
+				    struct iov_iter *from, size_t len)
+{
+	bool priv = doff >= TMPDSKFS_BASE_LIMIT;
+
+	return tmpdskfs_be_write_iov(m, priv,
+				   priv ? doff - TMPDSKFS_BASE_LIMIT : doff,
+				   from, len);
+}
+
+/* Kernel-buffer variants for the mmap page-cache path. */
+static ssize_t tmpdskfs_backing_read_kbuf(struct tmpdskfs_mount *m, u64 doff,
+					void *buf, size_t len)
+{
+	bool priv = doff >= TMPDSKFS_BASE_LIMIT;
+
+	return tmpdskfs_be_read_kbuf(m, priv,
+				   priv ? doff - TMPDSKFS_BASE_LIMIT : doff,
+				   buf, len);
+}
+
+static ssize_t tmpdskfs_backing_write_kbuf(struct tmpdskfs_mount *m, u64 doff,
+					 const void *buf, size_t len)
+{
+	bool priv = doff >= TMPDSKFS_BASE_LIMIT;
+
+	return tmpdskfs_be_write_kbuf(m, priv,
+				    priv ? doff - TMPDSKFS_BASE_LIMIT : doff,
+				    buf, len);
+}
+
+/*
+ * Read a file range into a kernel buffer using the range snapshot API. The
+ * engine lock is released before backing I/O; holes and short backing reads
+ * are zero-filled without pre-zeroing mapped bytes.
+ */
+static ssize_t tmpdskfs_read_kbuf_direct(struct tmpdskfs_mount *m, u32 ctx,
+				       u32 h, u64 pos, void *buf, size_t len)
+{
+	size_t done = 0;
+
+	while (done < len) {
+		u64 doffs[TMPDSKFS_IO_SEGS], lens[TMPDSKFS_IO_SEGS];
+		u32 cnt = 0, i;
+		s64 cov;
+
+		cov = tmpdskfs_read_segments(ctx, h, pos + done, len - done,
+					   doffs, lens, TMPDSKFS_IO_SEGS, &cnt);
+		if (cov < 0)
+			return cov;
+		if (!cnt)
+			break;
+		for (i = 0; i < cnt && done < len; i++) {
+			size_t l = lens[i];
+			u8 *dst = (u8 *)buf + done;
+
+			if (l > len - done)
+				l = len - done;
+			if (doffs[i] == ~0ULL) {
+				memset(dst, 0, l);
+			} else {
+				ssize_t n = tmpdskfs_backing_read_kbuf(m, doffs[i],
+								     dst, l);
+
+				if (n < 0)
+					return n;
+				if ((size_t)n < l)
+					memset(dst + n, 0, l - (size_t)n);
+			}
+			done += l;
+		}
+	}
+	return (ssize_t)done;
+}
+
+/*
+ * Write a kernel buffer range through the direct extent path without holding
+ * the engine lock across backing I/O.
+ */
+static ssize_t tmpdskfs_write_kbuf_direct(struct tmpdskfs_mount *m, u32 ctx,
+					u32 h, u64 ino, u64 pos, const void *buf,
+					size_t len)
+{
+	size_t done = 0;
+
+	while (done < len) {
+		u64 doffs[TMPDSKFS_IO_SEGS], lens[TMPDSKFS_IO_SEGS];
+		u8 is_new[TMPDSKFS_IO_SEGS];
+		u32 cnt = 0, i;
+		s64 cov;
+
+		cov = tmpdskfs_write_prepare(ctx, h, pos + done, len - done,
+					   doffs, lens, is_new,
+					   TMPDSKFS_IO_SEGS, &cnt);
+		if (cov < 0)
+			return done ? (ssize_t)done : cov;
+		if (!cnt)
+			break;
+		for (i = 0; i < cnt && done < len; i++) {
+			size_t l = lens[i];
+			const u8 *src = (const u8 *)buf + done;
+			ssize_t n, cr;
+
+			if (l > len - done)
+				l = len - done;
+			n = tmpdskfs_backing_write_kbuf(m, doffs[i], src, l);
+			if (n < 0)
+				return done ? (ssize_t)done : n;
+			if (!n)
+				return done ? (ssize_t)done : -EIO;
+			if (is_new[i]) {
+				cr = tmpdskfs_write_commit(ctx, h, ino, pos + done,
+							 doffs[i], (u64)n);
+				if (cr < 0)
+					return done ? (ssize_t)done : cr;
+			}
+			done += (size_t)n;
+			if ((size_t)n < l)
+				return done ? (ssize_t)done : -EIO;
+		}
+	}
+	return (ssize_t)done;
+}
+
+/*
+ * Direct range read: take a segment snapshot under the ctx lock, then copy
+ * directly from the backing file page cache into the caller's iov without a
+ * bounce buffer or lock held across I/O.
+ */
+static ssize_t tmpdskfs_read_iter_direct(struct inode *inode,
+				       struct iov_iter *to, loff_t *ppos,
+				       size_t left)
+{
+	struct tmpdskfs_mount *m = inode->i_sb->s_fs_info;
+	u32 ctx = tmpdskfs_ctx(inode->i_sb);
+	u32 h = tmpdskfs_handle(inode);
+	loff_t pos = *ppos;
+	ssize_t done = 0;
+
+	while (left) {
+		u64 doffs[TMPDSKFS_IO_SEGS], lens[TMPDSKFS_IO_SEGS];
+		u32 cnt = 0, i;
+		s64 cov;
+
+		cov = tmpdskfs_read_segments(ctx, h, (u64)pos, (u64)left,
+					   doffs, lens, TMPDSKFS_IO_SEGS, &cnt);
+		if (cov < 0) {
+			if (!done)
+				return cov;
+			break;
+		}
+		if (!cnt)
+			break;
+		for (i = 0; i < cnt && left; i++) {
+			u64 l = lens[i];
+			u64 d = doffs[i];
+			ssize_t n;
+
+			if (l > left)
+				l = left;
+			if (d == ~0ULL) {
+				size_t z = iov_iter_zero(l, to);
+
+				if (z != l) {
+					pos += z;
+					done += z;
+					left -= z;
+					goto out;
+				}
+			} else {
+				n = tmpdskfs_backing_read(m, d, to, l);
+				if (n < 0) {
+					if (!done) {
+						*ppos = pos;
+						return n;
+					}
+					goto out;
+				}
+				if ((u64)n < l) {
+					size_t z = iov_iter_zero(l - (u64)n, to);
+
+					if (z != l - (u64)n) {
+						done += n + z;
+						pos += n + z;
+						goto out;
+					}
+				}
+			}
+			pos += l;
+			done += l;
+			left -= l;
+		}
+	}
+out:
+	*ppos = pos;
+	return done;
+}
+
+static ssize_t tmpdskfs_read_iter(struct kiocb *iocb, struct iov_iter *to)
 {
 	struct inode *inode = file_inode(iocb->ki_filp);
-	u8 kbuf[4096];
-	ssize_t done = 0;
 	size_t left = iov_iter_count(to);
 	loff_t pos = iocb->ki_pos;
 	loff_t size = i_size_read(inode);
+	ssize_t done;
 
 	if (pos < 0 || pos >= size)
 		return 0;
 	if (left > (size_t)(size - pos))
 		left = size - pos;
-	if (left) {
-		int err = rustfs_flush_range(inode, pos, pos + left - 1);
+	if (!left)
+		return 0;
+	{
+		int err = tmpdskfs_flush_range(inode, pos, pos + left - 1);
 
 		if (err)
 			return err;
 	}
-	while (left) {
-		size_t chunk = min_t(size_t, left, sizeof(kbuf));
-		ssize_t n = rustfs_read((u32)(unsigned long)inode->i_private,
-					kbuf, chunk, (u64)pos);
-		size_t copied;
-
-		if (n <= 0)
-			break;
-		copied = copy_to_iter(kbuf, n, to);
-		done += copied;
-		pos += copied;
-		left -= copied;
-		if (copied < (size_t)n)
-			break;
-	}
+	done = tmpdskfs_read_iter_direct(inode, to, &pos, left);
 	iocb->ki_pos = pos;
 	return done;
 }
 
-static ssize_t rustfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
+static ssize_t tmpdskfs_write_iter_direct(struct kiocb *iocb,
+					struct iov_iter *from, loff_t *ppos,
+					size_t *leftp, ssize_t *done_out,
+					ssize_t *err_out, u64 *committed_end)
 {
 	struct inode *inode = file_inode(iocb->ki_filp);
-	u8 kbuf[4096];
+	struct tmpdskfs_mount *m = inode->i_sb->s_fs_info;
+	u32 ctx = tmpdskfs_ctx(inode->i_sb);
+	u32 h = tmpdskfs_handle(inode);
+	loff_t pos = *ppos;
+	ssize_t done = *done_out;
+	size_t left = *leftp;
+
+	*committed_end = 0;
+	while (left) {
+		u64 doffs[TMPDSKFS_IO_SEGS], lens[TMPDSKFS_IO_SEGS];
+		u8 is_new[TMPDSKFS_IO_SEGS];
+		u32 cnt = 0, i;
+		s64 cov;
+
+		cov = tmpdskfs_write_prepare(ctx, h, (u64)pos, (u64)left,
+					   doffs, lens, is_new, TMPDSKFS_IO_SEGS,
+					   &cnt);
+		if (cov < 0) {
+			*err_out = cov;
+			break;
+		}
+		if (!cnt)
+			break;
+		for (i = 0; i < cnt && left; i++) {
+			u64 l = lens[i];
+			ssize_t n, cr;
+
+			if (l > left)
+				l = left;
+			n = tmpdskfs_backing_write(m, doffs[i], from, l);
+			if (n < 0) {
+				*err_out = n;
+				*ppos = pos;
+				*done_out = done;
+				*leftp = left;
+				return n;
+			}
+			if (is_new[i] && n > 0) {
+				cr = tmpdskfs_write_commit(ctx, h, inode->i_ino,
+							 (u64)pos, doffs[i],
+							 (u64)n);
+				if (cr < 0) {
+					*err_out = cr;
+					*ppos = pos;
+					*done_out = done;
+					*leftp = left;
+					return cr;
+				}
+				*committed_end = (u64)pos + (u64)n;
+			}
+			pos += n;
+			done += n;
+			left -= (size_t)n;
+			if ((u64)n < l) {
+				*ppos = pos;
+				*done_out = done;
+				*leftp = left;
+				return 0;
+			}
+		}
+	}
+	*ppos = pos;
+	*done_out = done;
+	*leftp = left;
+	return 0;
+}
+
+static ssize_t tmpdskfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
+{
+	struct inode *inode = file_inode(iocb->ki_filp);
 	ssize_t ret = generic_write_checks(iocb, from);
 	loff_t start = iocb->ki_pos;
 	loff_t pos = iocb->ki_pos;
+	loff_t old_size = i_size_read(inode);
+	u64 committed_end = 0;
 	ssize_t done = 0;
+	ssize_t derr = 0;
 	size_t left;
 
 	if (ret <= 0)
 		return ret;
-	/* mtime/ctime must move on write: cargo and make use them to decide
-	 * whether an incremental rebuild is needed. */
 	ret = file_modified(iocb->ki_filp);
 	if (ret)
 		return ret;
 	left = iov_iter_count(from);
-	/* Dirty mmap pages must reach the data path before this write can
-	 * overwrite or invalidate them. */
 	if (left) {
-		int err = rustfs_flush_range(inode, start, start + left - 1);
+		int err = tmpdskfs_flush_range(inode, start, start + left - 1);
 
 		if (err)
 			return err;
 	}
-	while (left) {
-		size_t chunk = min_t(size_t, left, sizeof(kbuf));
-		size_t got = copy_from_iter(kbuf, chunk, from);
-		ssize_t n;
-
-		if (!got)
-			break;
-		n = rustfs_write((u32)(unsigned long)inode->i_private, kbuf, got,
-				 (u64)pos);
-		if (n <= 0) {
-			ret = n;
-			break;
-		}
-		pos += n;
-		done += n;
-		left -= n;
-		if ((size_t)n < got)
-			break;
+	if (left) {
+		tmpdskfs_write_iter_direct(iocb, from, &pos, &left, &done, &derr,
+					 &committed_end);
+		if (derr < 0)
+			ret = derr;
 	}
-	if (pos > i_size_read(inode)) {
+	if (pos > old_size) {
+		if (done > 0 && committed_end < (u64)pos)
+			tmpdskfs_write_set_size(tmpdskfs_ctx(inode->i_sb),
+					      inode->i_ino, (u64)pos);
 		i_size_write(inode, pos);
-		rustfs_ns_set_size(inode->i_ino, (u64)pos);
 	}
-	/* mmap readers must not see a page cached before this write. */
 	if (done && !mapping_empty(inode->i_mapping)) {
 		long r = invalidate_inode_pages2_range(
 			inode->i_mapping, start >> PAGE_SHIFT,
 			(pos - 1) >> PAGE_SHIFT);
 
 		if (r == -EBUSY) {
-			/* A concurrent mmap write redirtied the range. */
 			filemap_write_and_wait_range(inode->i_mapping, start,
 						     pos - 1);
-			r = invalidate_inode_pages2_range(
+			invalidate_inode_pages2_range(
 				inode->i_mapping, start >> PAGE_SHIFT,
 				(pos - 1) >> PAGE_SHIFT);
 		}
-		if (r < 0)
-			t_inval_busy++;
-		else
-			t_inval_pages++;
 	}
+	/* Direct mappings share the backing page and need no unmap; only a
+	 * populated tmpdskfs folio cache (fallback mappings) can hold stale
+	 * pages, and that path also owns the range invalidation above. */
+	if (done && !mapping_empty(inode->i_mapping))
+		unmap_mapping_range(inode->i_mapping, start, pos - start, 1);
 	iocb->ki_pos = pos;
 	return done ? done : ret;
 }
 
-static int rustfs_fsync(struct file *file, loff_t start, loff_t end, int datasync)
+static int tmpdskfs_fsync(struct file *file, loff_t start, loff_t end, int datasync)
 {
+	struct super_block *sb = file_inode(file)->i_sb;
+	struct tmpdskfs_mount *m = sb->s_fs_info;
 	int err;
 
-	(void)datasync;
-	/* msync/fsync must first push dirty mmap pages into the data path. */
 	err = filemap_write_and_wait_range(file->f_mapping, start, end);
 	if (err)
 		return err;
-	return rustfs_backing ? vfs_fsync(rustfs_backing, 0) : 0;
+	if (!m)
+		return 0;
+	if (tmpdskfs_has_handle(file_inode(file))) {
+		u32 skip = 0;
+
+		for (;;) {
+			u64 offs[32], lens[32];
+			u32 n = 0, i;
+			u8 more = 0;
+			s64 r = tmpdskfs_file_fsync_ranges(
+				tmpdskfs_ctx(sb), tmpdskfs_handle(file_inode(file)),
+				skip, 32, offs, lens, &n, &more);
+
+			if (r < 0)
+				return (int)r;
+			if (!n && !more)
+				break;
+			for (i = 0; i < n; i++) {
+				bool priv = offs[i] >= TMPDSKFS_BASE_LIMIT;
+				u64 off = priv ? offs[i] - TMPDSKFS_BASE_LIMIT : offs[i];
+
+				if (!lens[i])
+					continue;
+				err = tmpdskfs_be_fsync_range(m, priv, off,
+							     (size_t)lens[i], datasync);
+				if (err)
+					return err;
+			}
+			if (!more)
+				break;
+			skip += n;
+		}
+		return 0;
+	}
+	return tmpdskfs_be_fsync(m);
 }
 
-static const struct file_operations rustfs_file_operations = {
-	.read_iter = rustfs_read_iter,
-	.write_iter = rustfs_write_iter,
-	.mmap = generic_file_mmap,
-	.fsync = rustfs_fsync,
+/*
+ * Direct mmap is the default: full page-aligned dense extents map the
+ * backing file's page-cache page into the process PTE (read-only and writable
+ * for single mounts), with no tmpdskfs folio cache copy. Small files, partial
+ * last pages, unaligned/multi-extent ranges, holes and writable COW mappings
+ * of clone mounts fall back to filemap_fault and the normal folio path.
+ */
+extern vm_fault_t filemap_fault(struct vm_fault *vmf);
+extern vm_fault_t filemap_page_mkwrite(struct vm_fault *vmf);
+
+#define TMPDSKFS_DIRECT_AROUND 16UL /* pages in an aligned fault-around window */
+
+static vm_fault_t tmpdskfs_direct_fault(struct vm_fault *vmf);
+static vm_fault_t tmpdskfs_direct_single(struct vm_fault *vmf);
+
+/* Resolve one file page to a backing page, optionally only when already
+ * uptodate in the backing page cache (fault-around uses that for neighbours
+ * so cold faults do not trigger extra disk reads). */
+static struct page *tmpdskfs_direct_page(struct tmpdskfs_mount *m, u64 doff,
+				       bool might_read)
+{
+	struct file *f;
+	loff_t off;
+	struct page *page;
+	bool priv = doff >= TMPDSKFS_BASE_LIMIT;
+
+	f = tmpdskfs_file_for(m, priv);
+	off = priv ? (loff_t)(doff - TMPDSKFS_BASE_LIMIT) : (loff_t)doff;
+	if (!f || (off & (PAGE_SIZE - 1)))
+		return ERR_PTR(-EIO);
+	if (might_read)
+		page = read_mapping_page(file_inode(f)->i_mapping,
+					 off >> PAGE_SHIFT, NULL);
+	else {
+		page = find_get_page(file_inode(f)->i_mapping,
+				     off >> PAGE_SHIFT);
+		if (page && !PageUptodate(page)) {
+			put_page(page);
+			page = NULL;
+		}
+		if (!page)
+			return ERR_PTR(-EAGAIN);
+	}
+	return page;
+}
+
+/* Read-only fault-around: map an aligned 16-page window of backing pages
+ * directly. Pages absent from the backing cache are left for their own
+ * faults (no synchronous extra I/O in the read-only fault path). */
+static vm_fault_t tmpdskfs_direct_fault_around(struct vm_fault *vmf)
+{
+	struct file *file = vmf->vma->vm_file;
+	struct inode *inode = file_inode(file);
+	struct tmpdskfs_mount *m = inode->i_sb->s_fs_info;
+	u32 ctx = tmpdskfs_ctx(inode->i_sb);
+	u32 h = tmpdskfs_handle(inode);
+	u64 fsz = (u64)i_size_read(inode);
+	unsigned long vstart = vmf->vma->vm_pgoff;
+	unsigned long vend = vstart + vma_pages(vmf->vma);
+	unsigned long fend = (unsigned long)(fsz >> PAGE_SHIFT);
+	unsigned long start = vmf->pgoff & ~(TMPDSKFS_DIRECT_AROUND - 1);
+	unsigned long end = start + TMPDSKFS_DIRECT_AROUND;
+	unsigned long p;
+	bool mapped_current = false;
+	vm_fault_t err = 0;
+
+	if (start < vstart)
+		start = vstart;
+	if (end > vstart + vma_pages(vmf->vma))
+		end = vstart + vma_pages(vmf->vma);
+	if (end > fend)
+		end = fend;
+	p = start;
+	while (p < end) {
+		u64 off = (u64)p << PAGE_SHIFT;
+		u64 doff = 0, avail = 0;
+		unsigned long run;
+		s64 r = tmpdskfs_extent_run(ctx, h, off, &doff, &avail);
+
+		if (r) {
+			p++;
+			continue;
+		}
+		run = (unsigned long)(avail >> PAGE_SHIFT);
+		if (!run)
+			run = 1;
+		if (run > end - p)
+			run = end - p;
+		while (run) {
+			struct page *page;
+			unsigned long addr;
+
+			page = tmpdskfs_direct_page(m, doff, p == vmf->pgoff);
+			if (IS_ERR(page)) {
+				if (PTR_ERR(page) != -EAGAIN &&
+				    p == vmf->pgoff && !err)
+					err = PTR_ERR(page) == -ENOMEM ?
+						VM_FAULT_OOM : VM_FAULT_SIGBUS;
+				goto next;
+			}
+			addr = vmf->vma->vm_start +
+			       ((p - vmf->vma->vm_pgoff) << PAGE_SHIFT);
+			if (vmf_insert_page(vmf->vma, addr, page) &
+			    (VM_FAULT_OOM | VM_FAULT_SIGBUS)) {
+				if (p == vmf->pgoff && !err)
+					err = VM_FAULT_SIGBUS;
+			} else if (p == vmf->pgoff) {
+				mapped_current = true;
+			}
+			put_page(page);
+next:
+			p++;
+			doff += PAGE_SIZE;
+			run--;
+		}
+	}
+	if (err)
+		return err;
+	if (mapped_current)
+		return VM_FAULT_NOPAGE;
+	/* Current page was not cached (or not mapped): fall back to one-page
+	 * fault handling so the page is read from backing. */
+	return tmpdskfs_direct_single(vmf);
+}
+
+static vm_fault_t tmpdskfs_direct_single(struct vm_fault *vmf)
+{
+	struct file *file = vmf->vma->vm_file;
+	struct inode *inode = file_inode(file);
+	struct tmpdskfs_mount *m = inode->i_sb->s_fs_info;
+	u32 ctx = tmpdskfs_ctx(inode->i_sb);
+	loff_t pos = (loff_t)vmf->pgoff << PAGE_SHIFT;
+	u64 doff = 0, avail = 0;
+	struct page *page;
+	s64 r;
+
+	r = tmpdskfs_extent_run(ctx, tmpdskfs_handle(inode), (u64)pos, &doff,
+			       &avail);
+	if (r || avail < PAGE_SIZE)
+		return filemap_fault(vmf);
+	page = tmpdskfs_direct_page(m, doff, true);
+	if (IS_ERR(page))
+		return PTR_ERR(page) == -ENOMEM ? VM_FAULT_OOM : VM_FAULT_SIGBUS;
+	vmf->page = page;
+	return 0;
+}
+
+static vm_fault_t tmpdskfs_direct_fault(struct vm_fault *vmf)
+{
+	struct inode *inode = file_inode(vmf->vma->vm_file);
+	struct tmpdskfs_mount *m = inode->i_sb->s_fs_info;
+	loff_t pos = (loff_t)vmf->pgoff << PAGE_SHIFT;
+	loff_t size = i_size_read(inode);
+
+	if (!m || !m->be || !tmpdskfs_has_handle(inode))
+		return VM_FAULT_SIGBUS;
+	if (pos >= size)
+		return VM_FAULT_SIGBUS;
+	/* Writable mappings may leave dirty folios in the inode's fallback
+	 * page cache. Direct backing-page mapping must not bypass them until
+	 * writeback has reached the extent data path. */
+	if (tmpdskfs_range_needs_writeback(inode, pos, pos + 1))
+		return filemap_fault(vmf);
+	if ((u64)(size - pos) < PAGE_SIZE)
+		return filemap_fault(vmf);
+	if (!(vmf->vma->vm_flags & VM_WRITE)) {
+		u64 doff = 0, avail = 0;
+		s64 r = tmpdskfs_extent_run(tmpdskfs_ctx(inode->i_sb),
+					  tmpdskfs_handle(inode), (u64)pos,
+					  &doff, &avail);
+
+		if (r || avail < PAGE_SIZE)
+			return filemap_fault(vmf);
+		return tmpdskfs_direct_fault_around(vmf);
+	}
+	return tmpdskfs_direct_single(vmf);
+}
+
+static vm_fault_t tmpdskfs_direct_page_mkwrite(struct vm_fault *vmf)
+{
+	struct file *file = vmf->vma->vm_file;
+	struct inode *inode = file_inode(file);
+	struct folio *folio = page_folio(vmf->page);
+
+	if (!folio || !folio->mapping)
+		return VM_FAULT_NOPAGE;
+	/* Partial/last or unaligned pages use the VFS folio fallback. */
+	if (folio->mapping == inode->i_mapping)
+		return filemap_page_mkwrite(vmf);
+	file_update_time(file);
+	folio_lock(folio);
+	folio_wait_stable(folio);
+	return VM_FAULT_LOCKED;
+}
+
+static const struct vm_operations_struct tmpdskfs_direct_vm_ops = {
+	.fault = tmpdskfs_direct_fault,
+	.page_mkwrite = tmpdskfs_direct_page_mkwrite,
+};
+
+static int tmpdskfs_mmap(struct file *file, struct vm_area_struct *vma)
+{
+	struct inode *inode = file_inode(file);
+	struct tmpdskfs_mount *m = inode->i_sb->s_fs_info;
+
+	if (S_ISREG(inode->i_mode) && m && m->be &&
+	    tmpdskfs_has_handle(inode) &&
+	    !((vma->vm_flags & VM_SHARED) && (vma->vm_flags & VM_WRITE) &&
+	      m->clone)) {
+		file_accessed(file);
+		vm_flags_set(vma, VM_MIXEDMAP);
+		vma->vm_ops = &tmpdskfs_direct_vm_ops;
+		return 0;
+	}
+	return generic_file_mmap(file, vma);
+}
+
+static const struct file_operations tmpdskfs_file_operations = {
+	.read_iter = tmpdskfs_read_iter,
+	.write_iter = tmpdskfs_write_iter,
+	.splice_read = filemap_splice_read,
+	.splice_write = iter_file_splice_write,
+	.mmap = tmpdskfs_mmap,
+	.fsync = tmpdskfs_fsync,
 	.llseek = generic_file_llseek,
 };
 
@@ -464,12 +1483,14 @@ static const struct file_operations rustfs_file_operations = {
  * path; without them folio_mark_dirty() oopses on a NULL a_ops->dirty_folio.
  *
  * write_begin/write_end are deliberately absent: buffered writes go through
- * rustfs_write_iter, not generic_perform_write, so nothing calls them. The
+ * tmpdskfs_write_iter, not generic_perform_write, so nothing calls them. The
  * mmap fault path calls read_folio, dirty_folio and writepages only.
  */
-static int rustfs_read_folio(struct file *file, struct folio *folio)
+static int tmpdskfs_read_folio(struct file *file, struct folio *folio)
 {
 	struct inode *inode = folio->mapping->host;
+	struct tmpdskfs_mount *m = inode->i_sb->s_fs_info;
+	u32 ctx = tmpdskfs_ctx(inode->i_sb);
 	loff_t pos = folio_pos(folio);
 	size_t len = folio_size(folio);
 	size_t want;
@@ -477,17 +1498,26 @@ static int rustfs_read_folio(struct file *file, struct folio *folio)
 	ssize_t n = 0;
 
 	(void)file;
-	memset(dst, 0, len);
+	if (READ_ONCE(tmpdskfs_stats_enabled)) {
+		atomic64_inc(&tmpdskfs_stat_mmap_read_folios);
+		atomic64_add(len, &tmpdskfs_stat_mmap_read_bytes);
+	}
 	want = (size_t)min_t(loff_t, len,
 			     max_t(loff_t, i_size_read(inode) - pos, 0));
-	if (want) {
-		n = rustfs_read((u32)(unsigned long)inode->i_private, dst, want,
-				(u64)pos);
+	if (!want) {
+		memset(dst, 0, len);
+	} else {
+		n = tmpdskfs_read_kbuf_direct(m, ctx, tmpdskfs_handle(inode),
+					    (u64)pos, dst, want);
 		if (n < 0) {
 			kunmap_local(dst);
 			folio_unlock(folio);
 			return (int)n;
 		}
+		if ((size_t)n < want)
+			memset(dst + n, 0, want - (size_t)n);
+		if (want < len)
+			memset(dst + want, 0, len - want);
 	}
 	flush_dcache_folio(folio);
 	kunmap_local(dst);
@@ -496,19 +1526,21 @@ static int rustfs_read_folio(struct file *file, struct folio *folio)
 	return 0;
 }
 
-static int rustfs_writepages(struct address_space *mapping,
+static int tmpdskfs_writepages(struct address_space *mapping,
 			     struct writeback_control *wbc)
 {
 	struct inode *inode = mapping->host;
-	u32 h = (u32)(unsigned long)inode->i_private;
+	struct tmpdskfs_mount *m = inode->i_sb->s_fs_info;
+	u32 ctx = tmpdskfs_ctx(inode->i_sb);
+	u32 h = tmpdskfs_handle(inode);
 	struct folio *folio = NULL;
 	int err = 0;
 
-	if (!inode->i_private)
+	if (!tmpdskfs_has_handle(inode))
 		return -EIO;
 	/*
 	 * Reclaim can call writepages while this task already holds the
-	 * engine lock (rustfs_write allocates under it), which would
+	 * engine lock (tmpdskfs_write allocates under it), which would
 	 * deadlock. iomap treats reclaim writeback as a VM bug and refuses
 	 * it; leave the folios dirty for normal writeback instead.
 	 */
@@ -528,9 +1560,14 @@ static int rustfs_writepages(struct address_space *mapping,
 		}
 		if ((u64)len > (u64)(isize - pos))
 			len = isize - pos;
+		if (READ_ONCE(tmpdskfs_stats_enabled)) {
+			atomic64_inc(&tmpdskfs_stat_mmap_wp_folios);
+			atomic64_add(len, &tmpdskfs_stat_mmap_wp_bytes);
+		}
 		folio_start_writeback(folio);
 		kaddr = kmap_local_folio(folio, 0);
-		n = rustfs_write(h, kaddr, len, (u64)pos);
+		n = tmpdskfs_write_kbuf_direct(m, ctx, h, inode->i_ino, (u64)pos,
+					     kaddr, len);
 		kunmap_local(kaddr);
 		folio_end_writeback(folio);
 		if (n != (ssize_t)len) {
@@ -544,20 +1581,20 @@ static int rustfs_writepages(struct address_space *mapping,
 	return err;
 }
 
-static const struct address_space_operations rustfs_aops = {
-	.read_folio = rustfs_read_folio,
+static const struct address_space_operations tmpdskfs_aops = {
+	.read_folio = tmpdskfs_read_folio,
 	.dirty_folio = filemap_dirty_folio,
-	.writepages = rustfs_writepages,
+	.writepages = tmpdskfs_writepages,
 };
 
 /* ---------------- inode bridge ---------------- */
 
-static umode_t rustfs_mode(u32 kind)
+static umode_t tmpdskfs_mode(u32 kind)
 {
 	switch (kind) {
-	case RUSTFS_KIND_DIR:
+	case TMPDSKFS_KIND_DIR:
 		return S_IFDIR | 0755;
-	case RUSTFS_KIND_LNK:
+	case TMPDSKFS_KIND_LNK:
 		return S_IFLNK | 0777;
 	default:
 		return S_IFREG | 0644;
@@ -567,29 +1604,11 @@ static umode_t rustfs_mode(u32 kind)
 /* One inode per namespace ino; the namespace node is held open while the
  * inode exists and closed on eviction. Regular-file data handles live in the
  * node's aux field, so an icache miss can reattach to the same data. */
-static struct inode *rustfs_iget(struct super_block *sb, u64 ino)
+static struct inode *tmpdskfs_iget_fill(struct super_block *sb, struct inode *inode,
+				     u64 ino, u32 ctx, u32 kind, u32 nlink,
+				     u64 size, u32 mode, u64 aux)
 {
-	struct inode *inode = iget_locked(sb, ino);
-	u32 kind = RUSTFS_KIND_REG, nlink = 1;
-	u32 mode = 0;
-	u64 size = 0;
-	s64 err;
-
-	if (!inode)
-		return ERR_PTR(-ENOMEM);
-	if (!(inode_state_read_once(inode) & I_NEW))
-		return inode;
-	err = rustfs_ns_stat(ino, &kind, &nlink, &size, &mode);
-	if (err) {
-		iget_failed(inode);
-		return ERR_PTR((int)err);
-	}
-	err = rustfs_ns_open(ino);
-	if (err) {
-		iget_failed(inode);
-		return ERR_PTR((int)err);
-	}
-	inode->i_mode = rustfs_mode(kind);
+	inode->i_mode = tmpdskfs_mode(kind);
 	if (mode)
 		inode->i_mode = (inode->i_mode & S_IFMT) | (mode & 07777);
 	set_nlink(inode, nlink);
@@ -598,28 +1617,47 @@ static struct inode *rustfs_iget(struct super_block *sb, u64 ino)
 	simple_inode_init_ts(inode);
 	inode->i_uid = current_fsuid();
 	inode->i_gid = current_fsgid();
-	if (kind == RUSTFS_KIND_DIR) {
-		inode->i_op = &rustfs_dir_inode_operations;
-		inode->i_fop = &rustfs_dir_operations;
+	if (kind == TMPDSKFS_KIND_DIR) {
+		inode->i_op = &tmpdskfs_dir_inode_operations;
+		inode->i_fop = &tmpdskfs_dir_operations;
 	} else {
-		inode->i_op = kind == RUSTFS_KIND_LNK ?
-			&rustfs_symlink_inode_operations :
-			&rustfs_file_inode_operations;
-		inode->i_fop = &rustfs_file_operations;
-		inode->i_mapping->a_ops = &rustfs_aops;
-		if (kind == RUSTFS_KIND_REG || kind == RUSTFS_KIND_LNK) {
-			u64 aux = rustfs_ns_aux(ino);
-
+		inode->i_op = kind == TMPDSKFS_KIND_LNK ?
+			&tmpdskfs_symlink_inode_operations :
+			&tmpdskfs_file_inode_operations;
+		inode->i_fop = &tmpdskfs_file_operations;
+		inode->i_mapping->a_ops = &tmpdskfs_aops;
+		if (kind == TMPDSKFS_KIND_REG || kind == TMPDSKFS_KIND_LNK) {
 			if (!aux) {
-				rustfs_ns_close(ino);
+				tmpdskfs_ns_close(ctx, ino);
 				iget_failed(inode);
 				return ERR_PTR(-EIO);
 			}
-			inode->i_private = (void *)(unsigned long)(aux - 1);
+			inode->i_private = (void *)(unsigned long)aux;
 		}
 	}
 	unlock_new_inode(inode);
 	return inode;
+}
+
+static struct inode *tmpdskfs_iget(struct super_block *sb, u64 ino)
+{
+	struct inode *inode = iget_locked(sb, ino);
+	u32 ctx = tmpdskfs_ctx(sb);
+	u32 kind = TMPDSKFS_KIND_REG, nlink = 1;
+	u32 mode = 0;
+	u64 size = 0, aux = 0;
+	s64 err;
+
+	if (!inode)
+		return ERR_PTR(-ENOMEM);
+	if (!(inode_state_read_once(inode) & I_NEW))
+		return inode;
+	err = tmpdskfs_ns_iget(ctx, ino, &kind, &nlink, &size, &mode, &aux);
+	if (err) {
+		iget_failed(inode);
+		return ERR_PTR((int)err);
+	}
+	return tmpdskfs_iget_fill(sb, inode, ino, ctx, kind, nlink, size, mode, aux);
 }
 
 /*
@@ -627,119 +1665,234 @@ static struct inode *rustfs_iget(struct super_block *sb, u64 ino)
  * eviction: a concurrent iget_locked() on the reused number finds this inode
  * with I_FREEING and waits in __wait_on_freeing_inode() until the VFS removes
  * it from the hash (evict() wakes __I_NEW afterwards). Freeing a handle
- * earlier would break that protocol. The engine/store calls themselves still
+ * earlier would break that protocol. The engine calls themselves still
  * assume one writer; the shim does not serialize them yet.
  */
-static void rustfs_evict_inode(struct inode *inode)
+static void tmpdskfs_evict_inode(struct inode *inode)
 {
-	u64 t0 = ktime_get_ns();
+	u32 ctx = tmpdskfs_ctx(inode->i_sb);
 
 	truncate_inode_pages_final(inode->i_mapping);
-	t_trunc_ns += ktime_get_ns() - t0;
 	/* A still-linked file keeps its data; aux reattaches it on re-iget. */
-	if ((S_ISREG(inode->i_mode) || S_ISLNK(inode->i_mode)) &&
-	    inode->i_private) {
-		u32 h = (u32)(unsigned long)inode->i_private;
-		u64 size = (u64)i_size_read(inode);
+	{
+		bool drop = (S_ISREG(inode->i_mode) || S_ISLNK(inode->i_mode)) &&
+			    tmpdskfs_has_handle(inode) && inode->i_nlink == 0;
+		u32 h = drop ? tmpdskfs_handle(inode) : TMPDSKFS_NO_HANDLE;
 
-		t0 = ktime_get_ns();
-		if (inode->i_nlink == 0) {
-			rustfs_drop_file(h, size);
+		tmpdskfs_release_inode(ctx, h, inode->i_ino, drop);
+		if (drop)
 			inode->i_private = NULL;
-		} else {
-			rustfs_record_file(h, size);
-		}
-		t_drop_ns += ktime_get_ns() - t0;
 	}
-	t0 = ktime_get_ns();
-	rustfs_ns_close(inode->i_ino);
-	t_close_ns += ktime_get_ns() - t0;
 	/* The VFS requires I_FREEING|I_CLEAR after evict_inode. */
 	clear_inode(inode);
 }
 
 /* ---------------- directory operations ---------------- */
 
-static struct dentry *rustfs_lookup(struct inode *dir, struct dentry *dentry,
+static struct dentry *tmpdskfs_lookup(struct inode *dir, struct dentry *dentry,
 				   unsigned int flags)
 {
 	struct inode *inode = NULL;
-	u64 ino;
+	u32 ctx = tmpdskfs_ctx(dir->i_sb);
+	u32 kind = TMPDSKFS_KIND_REG, nlink = 1, mode = 0;
+	u64 size = 0, aux = 0;
+	s64 ino;
 
 	(void)flags;
 	if (dentry->d_name.len > 255)
 		return ERR_PTR(-ENAMETOOLONG);
-	ino = rustfs_ns_lookup(dir->i_ino, (const u8 *)dentry->d_name.name,
-			       dentry->d_name.len);
+	ino = tmpdskfs_ns_lookup_iget(ctx, dir->i_ino,
+				   (const u8 *)dentry->d_name.name,
+				   dentry->d_name.len, &kind, &nlink,
+				   &size, &mode, &aux);
+	if (ino < 0)
+		return ERR_PTR((int)ino);
 	if (ino) {
-		inode = rustfs_iget(dir->i_sb, ino);
+		inode = iget_locked(dir->i_sb, (u64)ino);
+		if (!inode)
+			tmpdskfs_ns_close(ctx, (u64)ino);
+		else if (!(inode_state_read_once(inode) & I_NEW)) {
+			/* Another lookup instantiated this inode first. */
+			tmpdskfs_ns_close(ctx, (u64)ino);
+		} else {
+			inode = tmpdskfs_iget_fill(dir->i_sb, inode, (u64)ino,
+						 ctx, kind, nlink, size,
+						 mode, aux);
+		}
 		if (IS_ERR(inode))
 			return ERR_CAST(inode);
 	}
 	return d_splice_alias(inode, dentry);
 }
 
-static int rustfs_create(struct mnt_idmap *idmap, struct inode *dir,
+static struct inode *tmpdskfs_new_file_inode(struct super_block *sb, u64 ino,
+					   umode_t mode, u64 aux);
+
+/* atomic_open can receive either an in-lookup/unhashed dentry (d_splice_alias
+ * valid) or a hashed negative dentry from a prior failed lookup
+ * (d_instantiate valid). d_splice_alias BUGs on a hashed dentry in 7.0. */
+static struct dentry *tmpdskfs_instantiate(struct dentry *dentry,
+					 struct inode *inode)
+{
+	if (d_unhashed(dentry))
+		return d_splice_alias(inode, dentry);
+	d_instantiate(dentry, inode);
+	return NULL;
+}
+
+/*
+ * Atomic open fuses VFS lookup and create for a negative dentry: one Core
+ * lock covers lookup, stat/aux/open (or create + handle allocation + meta).
+ * Existing names return to the normal VFS open path via finish_no_open so
+ * VFS policy (O_EXCL, O_TRUNC, permissions) stays in the adapter.
+ */
+static int tmpdskfs_atomic_open(struct inode *dir, struct dentry *dentry,
+			      struct file *file, unsigned int open_flag,
+			      umode_t create_mode)
+{
+	struct inode *inode = NULL;
+	u32 ctx = tmpdskfs_ctx(dir->i_sb);
+	u32 kind = TMPDSKFS_KIND_REG, nlink = 1, mode = 0;
+	u64 size = 0, aux = 0;
+	u8 created = 0;
+	struct dentry *res;
+	s64 ino;
+	bool want_create = open_flag & O_CREAT;
+
+	if (dentry->d_name.len > 255)
+		return -ENAMETOOLONG;
+	ino = tmpdskfs_ns_lookup_or_create_file(ctx, dir->i_ino,
+					      (const u8 *)dentry->d_name.name,
+					      dentry->d_name.len,
+					      (u32)create_mode, want_create,
+					      &created, &kind, &nlink, &size,
+					      &mode, &aux);
+	if (ino < 0)
+		return (int)ino;
+	if (!ino)
+		return -ENOENT;
+	if (created) {
+		if (!want_create) {
+			tmpdskfs_drop_file(ctx, (u32)aux - 1, 0);
+			tmpdskfs_ns_close(ctx, (u64)ino);
+			tmpdskfs_ns_unlink(ctx, dir->i_ino,
+					 (const u8 *)dentry->d_name.name,
+					 dentry->d_name.len, false);
+			return -EIO;
+		}
+		inode = tmpdskfs_new_file_inode(dir->i_sb, (u64)ino,
+					      create_mode, aux);
+		if (IS_ERR(inode)) {
+			u32 h = (u32)aux - 1;
+			s64 err = PTR_ERR(inode);
+
+			tmpdskfs_drop_file(ctx, h, 0);
+			tmpdskfs_ns_close(ctx, (u64)ino);
+			tmpdskfs_ns_unlink(ctx, dir->i_ino,
+					 (const u8 *)dentry->d_name.name,
+					 dentry->d_name.len, false);
+			return (int)err;
+		}
+		file->f_mode |= FMODE_CREATED;
+		res = tmpdskfs_instantiate(dentry, inode);
+		if (IS_ERR(res))
+			return PTR_ERR(res);
+		return finish_no_open(file, res);
+	}
+	/* Existing name: enforce O_EXCL in the adapter, not Core. */
+	if (want_create && (open_flag & O_EXCL)) {
+		tmpdskfs_ns_close(ctx, (u64)ino);
+		return -EEXIST;
+	}
+	inode = iget_locked(dir->i_sb, (u64)ino);
+	if (!inode) {
+		tmpdskfs_ns_close(ctx, (u64)ino);
+		return -ENOMEM;
+	}
+	if (!(inode_state_read_once(inode) & I_NEW)) {
+		/* Another lookup instantiated this inode first. */
+		tmpdskfs_ns_close(ctx, (u64)ino);
+	} else {
+		inode = tmpdskfs_iget_fill(dir->i_sb, inode, (u64)ino, ctx,
+					 kind, nlink, size, mode, aux);
+	}
+	if (IS_ERR(inode))
+		return PTR_ERR(inode);
+	res = tmpdskfs_instantiate(dentry, inode);
+	if (IS_ERR(res))
+		return PTR_ERR(res);
+	return finish_no_open(file, res);
+}
+
+static struct inode *tmpdskfs_new_file_inode(struct super_block *sb, u64 ino,
+					   umode_t mode, u64 aux)
+{
+	struct inode *inode = iget_locked(sb, ino);
+
+	if (!inode)
+		return ERR_PTR(-ENOMEM);
+	if (!(inode_state_read_once(inode) & I_NEW))
+		return inode;
+	inode->i_mode = S_IFREG | (mode & 07777);
+	set_nlink(inode, 1);
+	i_size_write(inode, 0);
+	inode->i_blocks = 0;
+	simple_inode_init_ts(inode);
+	inode->i_uid = current_fsuid();
+	inode->i_gid = current_fsgid();
+	inode->i_op = &tmpdskfs_file_inode_operations;
+	inode->i_fop = &tmpdskfs_file_operations;
+	inode->i_mapping->a_ops = &tmpdskfs_aops;
+	inode->i_private = (void *)(unsigned long)aux;
+	unlock_new_inode(inode);
+	return inode;
+}
+
+static int tmpdskfs_create(struct mnt_idmap *idmap, struct inode *dir,
 			 struct dentry *dentry, umode_t mode, bool excl)
 {
 	const u8 *name = (const u8 *)dentry->d_name.name;
 	size_t len = dentry->d_name.len;
 	struct inode *inode;
-	s64 ino, err;
-	u32 fh;
+	u32 ctx = tmpdskfs_ctx(dir->i_sb);
+	u64 aux = 0;
+	s64 ino;
 
 	(void)idmap;
 	(void)excl;
-	ino = rustfs_ns_create(dir->i_ino, name, len, false);
+	ino = tmpdskfs_ns_create_file(ctx, dir->i_ino, name, len, mode, &aux);
 	if (ino < 0)
 		return (int)ino;
-	err = rustfs_ns_set_mode(ino, mode);
-	if (err) {
-		rustfs_ns_unlink(dir->i_ino, name, len, false);
-		return (int)err;
-	}
-	fh = rustfs_new_file();
-	if (fh == RUSTFS_NO_HANDLE) {
-		rustfs_ns_unlink(dir->i_ino, name, len, false);
-		return -ENOMEM;
-	}
-	/* aux = fh + 1: 0 means "no data handle". */
-	err = rustfs_ns_set_aux(ino, (u64)fh + 1);
-	if (err) {
-		rustfs_drop_file(fh, 0);
-		rustfs_ns_unlink(dir->i_ino, name, len, false);
-		return (int)err;
-	}
-	inode = rustfs_iget(dir->i_sb, ino);
+	inode = tmpdskfs_new_file_inode(dir->i_sb, (u64)ino, mode, aux);
 	if (IS_ERR(inode)) {
-		rustfs_drop_file(fh, 0);
-		rustfs_ns_unlink(dir->i_ino, name, len, false);
-		return PTR_ERR(inode);
+		u32 h = (u32)aux - 1;
+		s64 err = PTR_ERR(inode);
+
+		tmpdskfs_drop_file(ctx, h, 0);
+		tmpdskfs_ns_close(ctx, (u64)ino);
+		tmpdskfs_ns_unlink(ctx, dir->i_ino, name, len, false);
+		return (int)err;
 	}
 	d_instantiate(dentry, inode);
 	return 0;
 }
 
-static struct dentry *rustfs_mkdir(struct mnt_idmap *idmap, struct inode *dir,
+static struct dentry *tmpdskfs_mkdir(struct mnt_idmap *idmap, struct inode *dir,
 				  struct dentry *dentry, umode_t mode)
 {
 	const u8 *name = (const u8 *)dentry->d_name.name;
 	size_t len = dentry->d_name.len;
 	struct inode *inode;
-	s64 ino, err;
+	u32 ctx = tmpdskfs_ctx(dir->i_sb);
+	s64 ino;
 
 	(void)idmap;
-	ino = rustfs_ns_create(dir->i_ino, name, len, true);
+	ino = tmpdskfs_ns_create(ctx, dir->i_ino, name, len, true, mode);
 	if (ino < 0)
 		return ERR_PTR((int)ino);
-	err = rustfs_ns_set_mode(ino, mode);
-	if (err) {
-		rustfs_ns_unlink(dir->i_ino, name, len, true);
-		return ERR_PTR((int)err);
-	}
-	inode = rustfs_iget(dir->i_sb, ino);
+	inode = tmpdskfs_iget(dir->i_sb, ino);
 	if (IS_ERR(inode)) {
-		rustfs_ns_unlink(dir->i_ino, name, len, true);
+		tmpdskfs_ns_unlink(ctx, dir->i_ino, name, len, true);
 		return ERR_CAST(inode);
 	}
 	inc_nlink(dir);
@@ -747,27 +1900,28 @@ static struct dentry *rustfs_mkdir(struct mnt_idmap *idmap, struct inode *dir,
 	return NULL;
 }
 
-static int rustfs_unlink(struct inode *dir, struct dentry *dentry)
+static int tmpdskfs_unlink(struct inode *dir, struct dentry *dentry)
 {
-	u64 t0 = ktime_get_ns();
-	s64 err = rustfs_ns_unlink(dir->i_ino,
+	u32 ctx = tmpdskfs_ctx(dir->i_sb);
+	s64 err = tmpdskfs_ns_unlink(ctx, dir->i_ino,
 				  (const u8 *)dentry->d_name.name,
 				  dentry->d_name.len, false);
 
-	t_unlink_ns += ktime_get_ns() - t0;
 	if (err)
 		return (int)err;
 	__simple_unlink(dir, dentry);
 	return 0;
 }
 
-static int rustfs_link(struct dentry *old_dentry, struct inode *dir,
+static int tmpdskfs_link(struct dentry *old_dentry, struct inode *dir,
 		       struct dentry *dentry)
 {
 	struct inode *inode = d_inode(old_dentry);
+	u32 ctx = tmpdskfs_ctx(dir->i_sb);
 	s64 err;
 
-	err = rustfs_ns_link(dir->i_ino, (const u8 *)dentry->d_name.name,
+	err = tmpdskfs_ns_link(ctx, dir->i_ino,
+			     (const u8 *)dentry->d_name.name,
 			     dentry->d_name.len, inode->i_ino);
 	if (err)
 		return (int)err;
@@ -782,65 +1936,69 @@ static int rustfs_link(struct dentry *old_dentry, struct inode *dir,
  * handle in aux, and the target bytes in the normal data path. That keeps
  * one storage mechanism and lets the target survive eviction.
  */
-static void rustfs_free_link(void *p)
+static void tmpdskfs_free_link(void *p)
 {
 	kfree(p);
 }
 
-static const char *rustfs_get_link(struct dentry *dentry, struct inode *inode,
+static const char *tmpdskfs_get_link(struct dentry *dentry, struct inode *inode,
 				  struct delayed_call *done)
 {
 	size_t size = (size_t)i_size_read(inode);
+	u32 ctx = tmpdskfs_ctx(inode->i_sb);
 	char *buf;
 	ssize_t n;
 
 	if (!dentry)
 		return ERR_PTR(-ECHILD);
-	if (!inode->i_private)
+	if (!tmpdskfs_has_handle(inode))
 		return ERR_PTR(-EIO);
 	buf = kmalloc(size + 1, GFP_KERNEL);
 	if (!buf)
 		return ERR_PTR(-ENOMEM);
-	n = rustfs_read((u32)(unsigned long)inode->i_private, (u8 *)buf, size,
-			0);
+	n = tmpdskfs_read_kbuf_direct(tmpdskfs_mount_of(ctx), ctx,
+				    tmpdskfs_handle(inode), 0, buf, size);
 	if (n != (ssize_t)size) {
 		kfree(buf);
 		return ERR_PTR(-EIO);
 	}
 	buf[size] = '\0';
-	set_delayed_call(done, rustfs_free_link, buf);
+	set_delayed_call(done, tmpdskfs_free_link, buf);
 	return buf;
 }
 
-static int rustfs_symlink(struct mnt_idmap *idmap, struct inode *dir,
+static int tmpdskfs_symlink(struct mnt_idmap *idmap, struct inode *dir,
 			  struct dentry *dentry, const char *target)
 {
 	const u8 *name = (const u8 *)dentry->d_name.name;
 	size_t len = dentry->d_name.len;
 	size_t tlen = strlen(target);
 	struct inode *inode;
+	u32 ctx = tmpdskfs_ctx(dir->i_sb);
 	s64 ino, err;
+	ssize_t w;
 	u32 fh;
 
 	(void)idmap;
-	ino = rustfs_ns_symlink(dir->i_ino, name, len);
+	ino = tmpdskfs_ns_symlink(ctx, dir->i_ino, name, len);
 	if (ino < 0)
 		return (int)ino;
-	fh = rustfs_new_file();
-	if (fh == RUSTFS_NO_HANDLE) {
-		rustfs_ns_unlink(dir->i_ino, name, len, false);
+	fh = tmpdskfs_new_file(ctx);
+	if (fh == TMPDSKFS_NO_HANDLE) {
+		tmpdskfs_ns_unlink(ctx, dir->i_ino, name, len, false);
 		return -ENOMEM;
 	}
-	err = rustfs_ns_set_aux(ino, (u64)fh + 1);
+	err = tmpdskfs_ns_set_aux(ctx, ino, (u64)fh + 1);
 	if (err)
 		goto fail;
-	err = rustfs_write(fh, (const u8 *)target, tlen, 0);
-	if (err != (s64)tlen) {
-		err = err < 0 ? err : -EIO;
+	w = tmpdskfs_write_kbuf_direct(tmpdskfs_mount_of(ctx), ctx, fh, (u64)ino,
+				     0, target, tlen);
+	if (w != (ssize_t)tlen) {
+		err = w < 0 ? (s64)w : -EIO;
 		goto fail;
 	}
-	rustfs_ns_set_size(ino, tlen);
-	inode = rustfs_iget(dir->i_sb, ino);
+	tmpdskfs_ns_set_size(ctx, ino, tlen);
+	inode = tmpdskfs_iget(dir->i_sb, ino);
 	if (IS_ERR(inode)) {
 		err = PTR_ERR(inode);
 		goto fail;
@@ -848,18 +2006,19 @@ static int rustfs_symlink(struct mnt_idmap *idmap, struct inode *dir,
 	d_instantiate(dentry, inode);
 	return 0;
 fail:
-	rustfs_drop_file(fh, 0);
-	rustfs_ns_unlink(dir->i_ino, name, len, false);
+	tmpdskfs_drop_file(ctx, fh, 0);
+	tmpdskfs_ns_unlink(ctx, dir->i_ino, name, len, false);
 	return (int)err;
 }
 
-static int rustfs_rename(struct mnt_idmap *idmap, struct inode *old_dir,
+static int tmpdskfs_rename(struct mnt_idmap *idmap, struct inode *old_dir,
 			 struct dentry *old_dentry, struct inode *new_dir,
 			 struct dentry *new_dentry, unsigned int flags)
 {
 	struct inode *moved = d_inode(old_dentry);
 	struct inode *target = d_inode(new_dentry);
 	bool moved_is_dir = S_ISDIR(moved->i_mode);
+	u32 ctx = tmpdskfs_ctx(old_dir->i_sb);
 	s64 err;
 
 	(void)idmap;
@@ -867,7 +2026,7 @@ static int rustfs_rename(struct mnt_idmap *idmap, struct inode *old_dir,
 		return -EINVAL;
 	if (target && (flags & RENAME_NOREPLACE))
 		return -EEXIST;
-	err = rustfs_ns_rename(old_dir->i_ino,
+	err = tmpdskfs_ns_rename(ctx, old_dir->i_ino,
 			       (const u8 *)old_dentry->d_name.name,
 			       old_dentry->d_name.len, new_dir->i_ino,
 			       (const u8 *)new_dentry->d_name.name,
@@ -889,9 +2048,10 @@ static int rustfs_rename(struct mnt_idmap *idmap, struct inode *old_dir,
 	return 0;
 }
 
-static int rustfs_rmdir(struct inode *dir, struct dentry *dentry)
+static int tmpdskfs_rmdir(struct inode *dir, struct dentry *dentry)
 {
-	s64 err = rustfs_ns_unlink(dir->i_ino,
+	u32 ctx = tmpdskfs_ctx(dir->i_sb);
+	s64 err = tmpdskfs_ns_unlink(ctx, dir->i_ino,
 				  (const u8 *)dentry->d_name.name,
 				  dentry->d_name.len, true);
 
@@ -901,13 +2061,13 @@ static int rustfs_rmdir(struct inode *dir, struct dentry *dentry)
 	return 0;
 }
 
-static bool rustfs_dir_emit(void *ctx, u64 slot, u64 ino, u32 kind,
+static bool tmpdskfs_dir_emit(void *ctx, u64 slot, u64 ino, u32 kind,
 			    const u8 *name, size_t len)
 {
 	struct dir_context *dctx = ctx;
 	u64 pos = 2 + slot;
-	unsigned char dtype = kind == RUSTFS_KIND_DIR ? DT_DIR :
-			      kind == RUSTFS_KIND_LNK ? DT_LNK : DT_REG;
+	unsigned char dtype = kind == TMPDSKFS_KIND_DIR ? DT_DIR :
+			      kind == TMPDSKFS_KIND_LNK ? DT_LNK : DT_REG;
 
 	if (pos < dctx->pos)
 		return true; /* already returned */
@@ -918,9 +2078,10 @@ static bool rustfs_dir_emit(void *ctx, u64 slot, u64 ino, u32 kind,
 	return true;
 }
 
-static int rustfs_iterate_shared(struct file *file, struct dir_context *ctx)
+static int tmpdskfs_iterate_shared(struct file *file, struct dir_context *ctx)
 {
 	struct inode *inode = file_inode(file);
+	u64 start;
 	s64 err;
 
 	if (ctx->pos == 0) {
@@ -933,12 +2094,16 @@ static int rustfs_iterate_shared(struct file *file, struct dir_context *ctx)
 			return 0;
 		ctx->pos = 2;
 	}
-	err = rustfs_ns_readdir(inode->i_ino, ctx, rustfs_dir_emit);
+	/* dctx->pos = 2 + slot + 1 after an entry, or 2 + slot while an
+	 * entry did not fit. Resume at that slot instead of rescanning 0. */
+	start = ctx->pos > 2 ? ctx->pos - 2 : 0;
+	err = tmpdskfs_ns_readdir(tmpdskfs_ctx(inode->i_sb), inode->i_ino, start,
+				ctx, tmpdskfs_dir_emit);
 	return err < 0 ? (int)err : 0;
 }
 
-static const struct file_operations rustfs_dir_operations = {
-	.iterate_shared = rustfs_iterate_shared,
+static const struct file_operations tmpdskfs_dir_operations = {
+	.iterate_shared = tmpdskfs_iterate_shared,
 	.llseek = generic_file_llseek,
 };
 
@@ -948,10 +2113,11 @@ static const struct file_operations rustfs_dir_operations = {
  * resurrect old data. ftruncate is part of the writable-mmap workflow
  * (linkers size the output before mapping it).
  */
-static int rustfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
+static int tmpdskfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
 			  struct iattr *iattr)
 {
 	struct inode *inode = d_inode(dentry);
+	u32 ctx = tmpdskfs_ctx(inode->i_sb);
 	int err;
 
 	err = setattr_prepare(idmap, dentry, iattr);
@@ -959,68 +2125,539 @@ static int rustfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
 		return err;
 	if (iattr->ia_valid & ATTR_SIZE) {
 		loff_t size = iattr->ia_size;
+		loff_t old_size = i_size_read(inode);
 
 		truncate_setsize(inode, size);
 		if (S_ISREG(inode->i_mode)) {
-			if (inode->i_private)
-				rustfs_truncate_file(
-					(u32)(unsigned long)inode->i_private,
-					(u64)size);
-			rustfs_ns_set_size(inode->i_ino, (u64)size);
+			if (tmpdskfs_has_handle(inode))
+				tmpdskfs_truncate_file(ctx,
+					tmpdskfs_handle(inode),
+					inode->i_ino, (u64)size);
+			else
+				tmpdskfs_ns_set_size(ctx, inode->i_ino, (u64)size);
+			if (old_size > size)
+				unmap_mapping_range(inode->i_mapping,
+						    size & PAGE_MASK, 0, 1);
 		}
 	}
 	setattr_copy(idmap, inode, iattr);
 	if (iattr->ia_valid & ATTR_MODE)
-		rustfs_ns_set_mode(inode->i_ino, inode->i_mode & 07777);
+		tmpdskfs_ns_set_mode(ctx, inode->i_ino, inode->i_mode & 07777);
 	mark_inode_dirty(inode);
 	return 0;
 }
 
-static const struct inode_operations rustfs_dir_inode_operations = {
-	.lookup = rustfs_lookup,
-	.create = rustfs_create,
-	.mkdir = rustfs_mkdir,
-	.link = rustfs_link,
-	.symlink = rustfs_symlink,
-	.unlink = rustfs_unlink,
-	.rmdir = rustfs_rmdir,
-	.rename = rustfs_rename,
+static const struct inode_operations tmpdskfs_dir_inode_operations = {
+	.lookup = tmpdskfs_lookup,
+	.create = tmpdskfs_create,
+	.atomic_open = tmpdskfs_atomic_open,
+	.mkdir = tmpdskfs_mkdir,
+	.link = tmpdskfs_link,
+	.symlink = tmpdskfs_symlink,
+	.unlink = tmpdskfs_unlink,
+	.rmdir = tmpdskfs_rmdir,
+	.rename = tmpdskfs_rename,
 	.setattr = simple_setattr,
 };
 
-static const struct inode_operations rustfs_file_inode_operations = {
-	.setattr = rustfs_setattr,
+static const struct inode_operations tmpdskfs_file_inode_operations = {
+	.setattr = tmpdskfs_setattr,
 };
 
-static const struct inode_operations rustfs_symlink_inode_operations = {
-	.get_link = rustfs_get_link,
+static const struct inode_operations tmpdskfs_symlink_inode_operations = {
+	.get_link = tmpdskfs_get_link,
 };
+
+/* ---------------- direct image generation ---------------- */
+
+/*
+ * Ingest a tar stream straight into the namespace and data path, without
+ * creating a VFS inode or dentry per entry. `mount -o build=<tar>` turns an
+ * existing directory (`tar -cf - dir`) or a tar artifact into the normal
+ * checkpoint image, which is written on unmount. The engine calls are the
+ * same ones the VFS bridge uses; only the per-entry VFS layer is skipped.
+ */
+
+static u64 tmpdskfs_tar_number(const u8 *p, size_t n)
+{
+	u64 v = 0;
+	size_t i = 0;
+
+	if (n && (p[0] & 0x80)) {	/* GNU base-256 */
+		v = p[0] & 0x7f;
+		for (i = 1; i < n; i++)
+			v = (v << 8) | p[i];
+		return v;
+	}
+	while (i < n && (p[i] == ' ' || p[i] == 0))
+		i++;
+	for (; i < n && p[i] >= '0' && p[i] <= '7'; i++)
+		v = (v << 3) + (p[i] - '0');
+	return v;
+}
+
+static void tmpdskfs_tar_string(char *dst, size_t cap, const u8 *src, size_t n)
+{
+	size_t len = strnlen((const char *)src, n);
+
+	if (len >= cap)
+		len = cap - 1;
+	memcpy(dst, src, len);
+	dst[len] = 0;
+}
+
+/* Resolve `path` from the root, optionally creating missing directories. */
+static u64 tmpdskfs_tar_walk(u32 ctx, const char *path, bool create, u32 mode)
+{
+	u64 cur = tmpdskfs_ns_root(ctx);
+	const char *p = path;
+
+	while (*p == '/')
+		p++;
+	while (*p) {
+		const char *s = p;
+		size_t len;
+		u64 ino;
+
+		while (*p && *p != '/')
+			p++;
+		len = p - s;
+		while (*p == '/')
+			p++;
+		if (!len || (len == 1 && s[0] == '.'))
+			continue;
+		if (len > 255)
+			return 0;
+		ino = tmpdskfs_ns_lookup(ctx, cur, (const u8 *)s, len);
+		if (!ino) {
+			s64 r;
+
+			if (!create)
+				return 0;
+			r = tmpdskfs_ns_create(ctx, cur, (const u8 *)s, len, true,
+					     mode);
+			if (r < 0)
+				return 0;
+			ino = (u64)r;
+		}
+		cur = ino;
+	}
+	return cur;
+}
+
+static int tmpdskfs_tar_split(const char *path, char *parent, size_t pcap,
+			    const char **name, size_t *nlen)
+{
+	const char *slash = strrchr(path, '/');
+	size_t plen;
+
+	if (!slash) {
+		parent[0] = 0;
+		*name = path;
+	} else {
+		plen = slash - path;
+		if (plen >= pcap)
+			return -ENAMETOOLONG;
+		memcpy(parent, path, plen);
+		parent[plen] = 0;
+		*name = slash + 1;
+	}
+	*nlen = strlen(*name);
+	return *nlen ? 0 : -EINVAL;
+}
+
+static int tmpdskfs_tar_file(u32 ctx, const char *path, u32 mode, u64 size,
+			   struct file *f, loff_t *pos, u8 *buf, size_t bcap)
+{
+	char parent[512];
+	const char *name;
+	size_t nlen;
+	u64 dir, ino, done = 0;
+	s64 r;
+	u32 h;
+
+	r = tmpdskfs_tar_split(path, parent, sizeof(parent), &name, &nlen);
+	if (r)
+		return r;
+	dir = tmpdskfs_tar_walk(ctx, parent, true, 0755);
+	if (!dir)
+		return -ENOENT;
+	r = tmpdskfs_ns_create(ctx, dir, (const u8 *)name, nlen, false, mode);
+	if (r < 0)
+		return (int)r;
+	ino = (u64)r;
+	h = tmpdskfs_new_file(ctx);
+	if (h == TMPDSKFS_NO_HANDLE)
+		return -ENOMEM;
+	r = tmpdskfs_ns_set_aux(ctx, ino, (u64)h + 1);
+	if (r)
+		return (int)r;
+	while (done < size) {
+		size_t want = min_t(u64, size - done, bcap);
+		ssize_t got = kernel_read(f, buf, want, pos);
+		ssize_t w;
+
+		if (got <= 0)
+			return -EIO;
+		w = tmpdskfs_write_kbuf_direct(tmpdskfs_mount_of(ctx), ctx, h, ino,
+					     done, buf, got);
+		if (w != got)
+			return -EIO;
+		done += got;
+	}
+	*pos += (loff_t)((512 - size % 512) % 512);
+	tmpdskfs_ns_set_size(ctx, ino, size);
+	return 0;
+}
+
+static int tmpdskfs_tar_symlink(u32 ctx, const char *path, u32 mode,
+			      const char *target)
+{
+	char parent[512];
+	const char *name;
+	size_t nlen, tlen = strlen(target);
+	u64 dir, ino;
+	s64 r;
+	u32 h;
+
+	r = tmpdskfs_tar_split(path, parent, sizeof(parent), &name, &nlen);
+	if (r)
+		return r;
+	dir = tmpdskfs_tar_walk(ctx, parent, true, 0755);
+	if (!dir)
+		return -ENOENT;
+	r = tmpdskfs_ns_symlink(ctx, dir, (const u8 *)name, nlen);
+	if (r < 0)
+		return (int)r;
+	ino = (u64)r;
+	tmpdskfs_ns_set_mode(ctx, ino, mode ? mode : 0777);
+	h = tmpdskfs_new_file(ctx);
+	if (h == TMPDSKFS_NO_HANDLE)
+		return -ENOMEM;
+	r = tmpdskfs_ns_set_aux(ctx, ino, (u64)h + 1);
+	if (r)
+		return (int)r;
+	if (tmpdskfs_write_kbuf_direct(tmpdskfs_mount_of(ctx), ctx, h, ino, 0,
+				     target, tlen) != (ssize_t)tlen)
+		return -EIO;
+	tmpdskfs_ns_set_size(ctx, ino, tlen);
+	return 0;
+}
+
+static int tmpdskfs_tar_hardlink(u32 ctx, const char *path, const char *target)
+{
+	char parent[512];
+	const char *name;
+	size_t nlen;
+	u64 dir, ino;
+	s64 r;
+
+	r = tmpdskfs_tar_split(path, parent, sizeof(parent), &name, &nlen);
+	if (r)
+		return r;
+	dir = tmpdskfs_tar_walk(ctx, parent, true, 0755);
+	if (!dir)
+		return -ENOENT;
+	ino = tmpdskfs_tar_walk(ctx, target, false, 0);
+	if (!ino)
+		return -ENOENT;
+	return (int)tmpdskfs_ns_link(ctx, dir, (const u8 *)name, nlen, ino);
+}
+
+static int tmpdskfs_ingest_tar(u32 ctx, const char *tar_path)
+{
+	struct file *f;
+	u8 *hdr = NULL, *buf = NULL;
+	char *longname = NULL, *longlink = NULL;
+	loff_t pos = 0;
+	int err = 0;
+
+	f = filp_open(tar_path, O_RDONLY, 0);
+	if (IS_ERR(f))
+		return PTR_ERR(f);
+	hdr = kmalloc(512, GFP_KERNEL);
+	buf = kmalloc(65536, GFP_KERNEL);
+	if (!hdr || !buf) {
+		err = -ENOMEM;
+		goto out;
+	}
+	for (;;) {
+		char path[512], link[512], *p;
+		u64 size, mode, pad;
+		char type;
+		ssize_t n = kernel_read(f, hdr, 512, &pos);
+
+		if (n != 512 || hdr[0] == 0)
+			break;
+		size = tmpdskfs_tar_number(hdr + 124, 12);
+		pad = (512 - size % 512) % 512;
+		type = (char)hdr[156];
+		if (type == 'L' || type == 'K') {
+			char **slot = type == 'L' ? &longname : &longlink;
+
+			kfree(*slot);
+			*slot = NULL;
+			if (size && size < 65536) {
+				if (kernel_read(f, buf, size, &pos) != (ssize_t)size) {
+					err = -EIO;
+					break;
+				}
+				*slot = kstrndup((char *)buf, size, GFP_KERNEL);
+			} else {
+				pos += size;
+			}
+			pos += pad;
+			continue;
+		}
+		if (type == 'x' || type == 'g' || type == 'X') {
+			pos += size + pad;
+			continue;
+		}
+		if (longname) {
+			tmpdskfs_tar_string(path, sizeof(path), (const u8 *)longname,
+					  strlen(longname));
+		} else if (hdr[345]) {
+			scnprintf(path, sizeof(path), "%s/%s", hdr + 345, hdr);
+		} else {
+			tmpdskfs_tar_string(path, sizeof(path), hdr, 100);
+		}
+		if (longlink)
+			tmpdskfs_tar_string(link, sizeof(link), (const u8 *)longlink,
+					  strlen(longlink));
+		else
+			tmpdskfs_tar_string(link, sizeof(link), hdr + 157, 100);
+		kfree(longname);
+		longname = NULL;
+		kfree(longlink);
+		longlink = NULL;
+
+		p = path;
+		while (p[0] == '.' && p[1] == '/')
+			p += 2;
+		while (p[0] == '/')
+			p++;
+		if (!p[0]) {
+			pos += size + pad;
+			continue;
+		}
+		mode = tmpdskfs_tar_number(hdr + 100, 8) & 07777;
+		if (type == '5' || (type == '0' && p[strlen(p) - 1] == '/')) {
+			tmpdskfs_tar_walk(ctx, p, true, mode);
+			pos += size + pad;
+		} else if (type == '0' || type == 0 || type == '7') {
+			err = tmpdskfs_tar_file(ctx, p, mode, size, f, &pos, buf, 65536);
+			if (err)
+				break;
+		} else if (type == '2') {
+			err = tmpdskfs_tar_symlink(ctx, p, mode, link);
+			if (err)
+				break;
+			pos += size + pad;
+		} else if (type == '1') {
+			err = tmpdskfs_tar_hardlink(ctx, p, link);
+			if (err)
+				break;
+			pos += size + pad;
+		} else {
+			pos += size + pad;
+		}
+	}
+out:
+	kfree(hdr);
+	kfree(buf);
+	kfree(longname);
+	kfree(longlink);
+	filp_close(f, NULL);
+	return err;
+}
 
 /* ---------------- mount ---------------- */
 
-static void rustfs_put_super(struct super_block *sb)
+static void tmpdskfs_remove_private(struct tmpdskfs_mount *m)
 {
-	(void)sb;
-	rustfs_save_checkpoint();
-	if (rustfs_backing) {
-		filp_close(rustfs_backing, NULL);
-		rustfs_backing = NULL;
+	struct tmpdskfs_backend *be = m ? m->be : NULL;
+	struct path path;
+
+	if (!be)
+		return;
+	if (be->priv) {
+		filp_close(be->priv, NULL);
+		be->priv = NULL;
 	}
-	pr_info("rustfs: remove times ns_unlink=%llu vfs_unlink=%llu trunc=%llu drop=%llu close=%llu invalidated=%llu busy=%llu\n",
-		t_unlink_ns, t_vfs_unlink_ns, t_trunc_ns, t_drop_ns, t_close_ns,
-		t_inval_pages, t_inval_busy);
+	if (!be->priv_path)
+		return;
+	if (!kern_path(be->priv_path, 0, &path)) {
+		struct inode *dir = d_inode(path.dentry->d_parent);
+
+		inode_lock_nested(dir, I_MUTEX_PARENT);
+		if (d_really_is_positive(path.dentry))
+			vfs_unlink(mnt_idmap(path.mnt), dir, path.dentry, NULL);
+		inode_unlock(dir);
+		path_put(&path);
+	}
+	kfree(be->priv_path);
+	be->priv_path = NULL;
 }
 
-static const struct super_operations rustfs_super_operations = {
-	.statfs = simple_statfs,
-	.evict_inode = rustfs_evict_inode,
-	.put_super = rustfs_put_super,
+/*
+ * Workspace lifecycle: Allocate/Restore/Clone are mounts; Clear is the
+ * logical detach in put_super; Release is the physical teardown. With
+ * tmpdskfs_defer_release, Clear only moves the mount to a retired list (O(1))
+ * and a kthread does the file-proportional or chunk-proportional work later.
+ */
+static LIST_HEAD(tmpdskfs_retired);
+static DEFINE_MUTEX(tmpdskfs_retired_lock);
+static DECLARE_WAIT_QUEUE_HEAD(tmpdskfs_release_wait);
+static struct task_struct *tmpdskfs_release_task;
+
+static unsigned int tmpdskfs_defer_release;
+module_param(tmpdskfs_defer_release, uint, 0644);
+MODULE_PARM_DESC(tmpdskfs_defer_release, "defer physical workspace release");
+static unsigned int tmpdskfs_release_delay_ms;
+module_param(tmpdskfs_release_delay_ms, uint, 0644);
+MODULE_PARM_DESC(tmpdskfs_release_delay_ms, "delay before deferred release");
+static unsigned long tmpdskfs_release_pending;
+module_param(tmpdskfs_release_pending, ulong, 0444);
+static unsigned long long tmpdskfs_release_total_ns;
+module_param(tmpdskfs_release_total_ns, ullong, 0444);
+static unsigned long long tmpdskfs_release_last_ns;
+module_param(tmpdskfs_release_last_ns, ullong, 0444);
+static unsigned long long tmpdskfs_clear_total_ns;
+module_param(tmpdskfs_clear_total_ns, ullong, 0444);
+static unsigned long long tmpdskfs_clear_last_ns;
+module_param(tmpdskfs_clear_last_ns, ullong, 0444);
+
+static int tmpdskfs_live_ctx_get(char *buf, const struct kernel_param *kp)
+{
+	(void)kp;
+	return scnprintf(buf, PAGE_SIZE, "%u\n", tmpdskfs_ctx_live());
+}
+
+static const struct kernel_param_ops tmpdskfs_live_ctx_ops = {
+	.get = tmpdskfs_live_ctx_get,
 };
 
-static int rustfs_fill_super(struct super_block *sb, struct fs_context *fc)
+module_param_cb(tmpdskfs_live_ctx, &tmpdskfs_live_ctx_ops, NULL, 0444);
+MODULE_PARM_DESC(tmpdskfs_live_ctx, "live mount contexts in the fixed table");
+
+static void tmpdskfs_release_one(struct tmpdskfs_mount *m)
 {
+	u64 t0 = ktime_get_ns();
+	u64 dur;
+
+	tmpdskfs_ctx_destroy(m->ctx);
+	tmpdskfs_remove_private(m);
+	tmpdskfs_be_destroy(m);
+	tmpdskfs_detach_image(m->clone);
+	mutex_lock(&tmpdskfs_global_lock);
+	tmpdskfs_reserved[m->ctx] = false;
+	mutex_unlock(&tmpdskfs_global_lock);
+	kfree(m);
+	dur = ktime_get_ns() - t0;
+	mutex_lock(&tmpdskfs_retired_lock);
+	WRITE_ONCE(tmpdskfs_release_pending, tmpdskfs_release_pending - 1);
+	WRITE_ONCE(tmpdskfs_release_last_ns, dur);
+	WRITE_ONCE(tmpdskfs_release_total_ns, tmpdskfs_release_total_ns + dur);
+	mutex_unlock(&tmpdskfs_retired_lock);
+}
+
+static int tmpdskfs_ensure_release_thread(void);
+
+static int tmpdskfs_release_thread(void *unused)
+{
+	(void)unused;
+	while (!kthread_should_stop()) {
+		struct tmpdskfs_mount *m;
+		bool empty;
+
+		wait_event(tmpdskfs_release_wait,
+			   kthread_should_stop() ||
+				   !list_empty(&tmpdskfs_retired));
+		if (kthread_should_stop() && list_empty(&tmpdskfs_retired))
+			break;
+		if (tmpdskfs_release_delay_ms)
+			msleep(tmpdskfs_release_delay_ms);
+		mutex_lock(&tmpdskfs_retired_lock);
+		empty = list_empty(&tmpdskfs_retired);
+		m = empty ? NULL : list_first_entry(&tmpdskfs_retired,
+						    struct tmpdskfs_mount, node);
+		if (m)
+			list_del(&m->node);
+		mutex_unlock(&tmpdskfs_retired_lock);
+		if (m)
+			tmpdskfs_release_one(m);
+	}
+	return 0;
+}
+
+static void tmpdskfs_put_super(struct super_block *sb)
+{
+	struct tmpdskfs_mount *m = sb->s_fs_info;
+	u64 t0 = ktime_get_ns();
+
+	if (!m)
+		return;
+	if (!m->clone)
+		tmpdskfs_save_checkpoint(m->ctx);
+	if (tmpdskfs_defer_release) {
+		if (!tmpdskfs_ensure_release_thread()) {
+			sb->s_fs_info = NULL;
+			mutex_lock(&tmpdskfs_global_lock);
+			tmpdskfs_mounts[m->ctx] = NULL;
+			tmpdskfs_reserved[m->ctx] = true;
+			mutex_unlock(&tmpdskfs_global_lock);
+			mutex_lock(&tmpdskfs_retired_lock);
+			list_add_tail(&m->node, &tmpdskfs_retired);
+			WRITE_ONCE(tmpdskfs_release_pending,
+				   tmpdskfs_release_pending + 1);
+			{
+				u64 dur = ktime_get_ns() - t0;
+
+				WRITE_ONCE(tmpdskfs_clear_last_ns, dur);
+				WRITE_ONCE(tmpdskfs_clear_total_ns,
+					   tmpdskfs_clear_total_ns + dur);
+				pr_info("tmpdskfs: cleared ctx=%d in %llu ns (release deferred)\n",
+					m->ctx, dur);
+			}
+			mutex_unlock(&tmpdskfs_retired_lock);
+			wake_up(&tmpdskfs_release_wait);
+			return;
+		}
+		pr_warn("tmpdskfs: deferred release worker unavailable; releasing synchronously\n");
+	}
+	tmpdskfs_ctx_destroy(m->ctx);
+	mutex_lock(&tmpdskfs_global_lock);
+	tmpdskfs_mounts[m->ctx] = NULL;
+	mutex_unlock(&tmpdskfs_global_lock);
+	tmpdskfs_remove_private(m);
+	tmpdskfs_be_destroy(m);
+	tmpdskfs_detach_image(m->clone);
+	sb->s_fs_info = NULL;
+	kfree(m);
+	{
+		u64 dur = ktime_get_ns() - t0;
+
+		mutex_lock(&tmpdskfs_retired_lock);
+		WRITE_ONCE(tmpdskfs_clear_last_ns, dur);
+		WRITE_ONCE(tmpdskfs_clear_total_ns, tmpdskfs_clear_total_ns + dur);
+		mutex_unlock(&tmpdskfs_retired_lock);
+	}
+}
+
+static const struct super_operations tmpdskfs_super_operations = {
+	.statfs = simple_statfs,
+	.evict_inode = tmpdskfs_evict_inode,
+	.put_super = tmpdskfs_put_super,
+};
+
+static int tmpdskfs_fill_super(struct super_block *sb, struct fs_context *fc)
+{
+	struct tmpdskfs_fs_context *fctx = fc->fs_private;
+	const char *build = fctx ? fctx->build_path : NULL;
+	struct tmpdskfs_mount *m;
 	struct inode *inode;
-	int err;
+	bool clone = false;
+	int err, ctx = -1;
 
 	if (!fc->source)
 		return -EINVAL;
@@ -1040,83 +2677,237 @@ static int rustfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	err = super_setup_bdi(sb);
 	if (err)
 		return err;
-	err = rustfs_load_checkpoint();
+	sb->s_op = &tmpdskfs_super_operations;
+
+	m = kzalloc(sizeof(*m), GFP_KERNEL);
+	if (!m)
+		return -ENOMEM;
+	sb->s_fs_info = m;
+
+	err = tmpdskfs_attach_image(&clone);
 	if (err)
-		return err;
-	rustfs_backing = filp_open(fc->source, O_RDWR | O_CREAT | O_LARGEFILE, 0600);
-	if (IS_ERR(rustfs_backing)) {
-		err = PTR_ERR(rustfs_backing);
-		rustfs_backing = NULL;
-		return err;
+		goto fail_mount;
+	m->clone = clone;
+
+	if (clone && build) {
+		pr_info("tmpdskfs: build= needs a mount without a checkpoint\n");
+		err = -EINVAL;
+		goto fail_image;
 	}
-	inode = rustfs_iget(sb, rustfs_ns_root());
+
+	err = tmpdskfs_be_open(m, fc, clone);
+	if (err) {
+		pr_info("tmpdskfs: backend open failed: %d\n", err);
+		goto fail_image;
+	}
+
+	mutex_lock(&tmpdskfs_global_lock);
+	for (ctx = 0; ctx < TMPDSKFS_MAX_CTX; ctx++)
+		if (!tmpdskfs_mounts[ctx] && !tmpdskfs_reserved[ctx])
+			break;
+	if (ctx < TMPDSKFS_MAX_CTX) {
+		m->ctx = ctx;
+		WRITE_ONCE(tmpdskfs_mounts[ctx], m);
+	}
+	mutex_unlock(&tmpdskfs_global_lock);
+	if (ctx >= TMPDSKFS_MAX_CTX) {
+		pr_info("tmpdskfs: context table full (%d)\n", TMPDSKFS_MAX_CTX);
+		err = -ENOMEM;
+		goto fail_backend;
+	}
+
+	if (!tmpdskfs_ctx_create(m->ctx, clone)) {
+		err = -ENOMEM;
+		goto fail_ctx;
+	}
+	if (clone) {
+		u32 code = tmpdskfs_restore(m->ctx, tmpdskfs_image, tmpdskfs_image_len);
+
+		if (code) {
+			pr_info("tmpdskfs: checkpoint restore failed: %u\n", code);
+			err = -EINVAL;
+			goto fail_created;
+		}
+	}
+	if (build) {
+		err = tmpdskfs_ingest_tar(m->ctx, build);
+		if (err) {
+			pr_info("tmpdskfs: tar ingest failed: %d\n", err);
+			goto fail_created;
+		}
+	}
+	inode = tmpdskfs_iget(sb, tmpdskfs_ns_root(m->ctx));
 	if (IS_ERR(inode)) {
-		rustfs_put_super(sb);
-		return PTR_ERR(inode);
+		err = PTR_ERR(inode);
+		goto fail_created;
 	}
-	sb->s_op = &rustfs_super_operations;
 	sb->s_root = d_make_root(inode);
 	if (!sb->s_root) {
-		rustfs_put_super(sb);
-		return -ENOMEM;
+		err = -ENOMEM;
+		goto fail_created;
 	}
+	pr_info("tmpdskfs: mounted ctx=%d clone=%d image=%zu\n",
+		m->ctx, clone, tmpdskfs_image_len);
+	return 0;
+
+fail_created:
+	tmpdskfs_ctx_destroy(m->ctx);
+fail_ctx:
+	mutex_lock(&tmpdskfs_global_lock);
+	tmpdskfs_mounts[m->ctx] = NULL;
+	mutex_unlock(&tmpdskfs_global_lock);
+fail_backend:
+	tmpdskfs_remove_private(m);
+	tmpdskfs_be_destroy(m);
+fail_image:
+	tmpdskfs_detach_image(clone);
+fail_mount:
+	sb->s_fs_info = NULL;
+	kfree(m);
+	return err;
+}
+
+static int tmpdskfs_get_tree(struct fs_context *fc)
+{
+	return get_tree_nodev(fc, tmpdskfs_fill_super);
+}
+
+static int tmpdskfs_parse_monolithic(struct fs_context *fc, void *data)
+{
+	struct tmpdskfs_fs_context *fctx = fc->fs_private;
+	char *opts, *p, *next;
+
+	if (!data || !fctx)
+		return 0;
+	opts = kstrdup(data, GFP_KERNEL);
+	if (!opts)
+		return -ENOMEM;
+	for (p = opts; p && *p; p = next) {
+		next = strchr(p, ',');
+		if (next)
+			*next++ = 0;
+		if (!strncmp(p, "build=", 6) || !strncmp(p, "build_tar=", 10)) {
+			char *v = kstrdup(strchr(p, '=') + 1, GFP_KERNEL);
+
+			if (!v) {
+				kfree(opts);
+				return -ENOMEM;
+			}
+			kfree(fctx->build_path);
+			fctx->build_path = v;
+		} else if (strchr(p, '=')) {
+			pr_info("tmpdskfs: ignoring unsupported option '%s'\n", p);
+		}
+	}
+	kfree(opts);
 	return 0;
 }
 
-static int rustfs_get_tree(struct fs_context *fc)
+static void tmpdskfs_free_fs_context(struct fs_context *fc)
 {
-	return get_tree_nodev(fc, rustfs_fill_super);
+	struct tmpdskfs_fs_context *fctx = fc->fs_private;
+
+	if (!fctx)
+		return;
+	kfree(fctx->build_path);
+	kfree(fctx);
+	fc->fs_private = NULL;
 }
 
-static const struct fs_context_operations rustfs_context_ops = {
-	.get_tree = rustfs_get_tree,
+static const struct fs_context_operations tmpdskfs_context_ops = {
+	.parse_monolithic = tmpdskfs_parse_monolithic,
+	.get_tree = tmpdskfs_get_tree,
+	.free = tmpdskfs_free_fs_context,
 };
 
-static int rustfs_init_fs_context(struct fs_context *fc)
+static int tmpdskfs_init_fs_context(struct fs_context *fc)
 {
-	fc->ops = &rustfs_context_ops;
+	struct tmpdskfs_fs_context *fctx = kzalloc(sizeof(*fctx), GFP_KERNEL);
+
+	if (!fctx)
+		return -ENOMEM;
+	fc->fs_private = fctx;
+	fc->ops = &tmpdskfs_context_ops;
 	return 0;
 }
 
-static struct file_system_type rustfs_fs_type = {
+static struct file_system_type tmpdskfs_fs_type = {
 	.owner = THIS_MODULE,
-	.name = "rustfs",
-	.init_fs_context = rustfs_init_fs_context,
+	.name = "tmpdskfs",
+	.init_fs_context = tmpdskfs_init_fs_context,
 	.kill_sb = kill_anon_super,
 };
 
-static int __init rustfs_probe_init(void)
+/* Start the deferred-release worker only when a mount actually defers
+ * Clear. Normal CI/Agent mounts release synchronously and do not need a
+ * module-lifetime kthread. */
+static int tmpdskfs_ensure_release_thread(void)
 {
-	int ret;
+	int err = 0;
 
-	if (!rustfs_init((u64)rustfs_mem_blocks))
-		return -ENOMEM;
-	ret = register_filesystem(&rustfs_fs_type);
-	if (ret) {
-		rustfs_exit();
-		return ret;
+	mutex_lock(&tmpdskfs_retired_lock);
+	if (!tmpdskfs_release_task) {
+		struct task_struct *t = kthread_run(tmpdskfs_release_thread, NULL,
+						    "tmpdskfs-release");
+
+		if (IS_ERR(t)) {
+			err = PTR_ERR(t);
+		} else {
+			tmpdskfs_release_task = t;
+		}
 	}
-	pr_info("rustfs: registered\n");
+	mutex_unlock(&tmpdskfs_retired_lock);
+	return err;
+}
+
+static int __init tmpdskfs_module_init(void)
+{
+	int ret, i;
+	u64 ctx_size = tmpdskfs_ctx_size();
+	u64 ctx_max = tmpdskfs_ctx_max();
+
+	for (i = 0; i < TMPDSKFS_MAX_CTX; i++)
+		mutex_init(&tmpdskfs_ctx_locks[i]);
+	ret = register_filesystem(&tmpdskfs_fs_type);
+	if (ret)
+		return ret;
+	pr_info("tmpdskfs: registered ctx_size=%llu max=%llu prealloc_bytes=%llu\n",
+		ctx_size, ctx_max, ctx_size * ctx_max);
 	return 0;
 }
 
-static void __exit rustfs_probe_exit(void)
+static void __exit tmpdskfs_module_exit(void)
 {
 	int i;
 
-	unregister_filesystem(&rustfs_fs_type);
-	rustfs_stats();
-	rustfs_exit();
-	if (rustfs_image)
-		vfree(rustfs_image);
-	rustfs_image = NULL;
-	for (i = 0; i < rustfs_nchunks; i++)
-		kfree(rustfs_chunks[i]);
-	rustfs_nchunks = 0;
-	pr_info("rustfs: unregistered\n");
+	unregister_filesystem(&tmpdskfs_fs_type);
+	if (tmpdskfs_release_task) {
+		kthread_stop(tmpdskfs_release_task);
+		tmpdskfs_release_task = NULL;
+	}
+	tmpdskfs_exit();
+	mutex_lock(&tmpdskfs_global_lock);
+	if (tmpdskfs_image) {
+		vfree(tmpdskfs_image);
+		tmpdskfs_image = NULL;
+		tmpdskfs_image_len = 0;
+	}
+	mutex_unlock(&tmpdskfs_global_lock);
+	mutex_lock(&tmpdskfs_chunk_lock);
+	for (i = 0; i < tmpdskfs_nchunks; i++) {
+		if (tmpdskfs_chunks[i])
+			kfree(tmpdskfs_chunks[i]);
+		tmpdskfs_chunks[i] = NULL;
+	}
+	tmpdskfs_nchunks = 0;
+	tmpdskfs_nreuse = 0;
+	tmpdskfs_live_chunks = 0;
+	mutex_unlock(&tmpdskfs_chunk_lock);
+	pr_info("tmpdskfs: unregistered\n");
 }
 
-module_init(rustfs_probe_init);
-module_exit(rustfs_probe_exit);
+module_init(tmpdskfs_module_init);
+module_exit(tmpdskfs_module_exit);
 MODULE_LICENSE("GPL");
 MODULE_DESCRIPTION("minimal VFS shim over a freestanding Rust namespace and data path");
+MODULE_INFO(tmpdskfs_fs_rev, "1");

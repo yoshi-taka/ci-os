@@ -1,0 +1,7 @@
+fs,workload,rep,step,rc,elapsed_ms,elapsed_s,user_s,sys_s,maxrss_kb,fs_in_blocks,fs_out_blocks
+ext4,cargo,3,oss-clone,0,77,0.07,0.08,0.02,12576,8,9464
+ext4,cargo,3,oss-status,0,17,0.01,0.01,0.00,5276,0,48
+ext4,cargo,3,oss-checkout,0,27,0.02,0.01,0.00,5212,0,48
+ext4,cargo,3,oss-clean-build,0,10747,10.73,25.69,5.18,375800,0,969456
+ext4,cargo,3,oss-incremental-build,0,1900,1.84,1.07,0.51,331868,4880,166752
+ext4,cargo,3,oss-test,0,6790,6.78,10.56,2.04,362240,0,361184

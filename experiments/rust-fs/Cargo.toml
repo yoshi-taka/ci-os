@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/engine", "crates/bench", "crates/fusefs", "crates/kfs-engine", "crates/kfs-engine-kernel"]
+members = ["crates/engine", "crates/bench", "crates/fusefs", "crates/tmpdskfs-engine", "crates/tmpdskfs-engine-kernel", "crates/lazyfs"]
 resolver = "2"
 
 [profile.release]

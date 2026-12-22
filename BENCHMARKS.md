@@ -788,21 +788,21 @@ kfs は `buf_kb=64` 既定。
 - run 間のばらつきが ±25% 程度あり、差はノイズより小さい。**差なし**と判定する。
 - arm64 はモジュールの insmod が hang するため未計測（RCU stall、タスクは R 状態のまま NMI 不応答）。同じコードは userspace の arm64 では完走し、x86_64 カーネル内でも一致する。原因は未特定で、CI では arm64 を保留中。
 
-### 10.25 3者ライフサイクル比較: ext4 / C kfs / Rust rustfs（x86_64、2026-12-17 `[M]`）
+### 10.25 3者ライフサイクル比較: ext4 / C kfs / Rust tmpdskfs（x86_64、2026-12-17 `[M]`）
 
-`lifecycle.sh` に `RUSTFS_KO`（vfs_probe の rustfs、C shim + freestanding Rust データパス）を渡して同一ワークロードを実行。5000 小ファイル＋8 MiB blob（100 ディレクトリ）、`cp -a`、tar export、5 反復、`MEM_LIMIT=1G`、単位 ms の平均。
+`lifecycle.sh` に `TMPDSKFS_KO`（vfs_probe の tmpdskfs、C shim + freestanding Rust データパス）を渡して同一ワークロードを実行。5000 小ファイル＋8 MiB blob（100 ディレクトリ）、`cp -a`、tar export、5 反復、`MEM_LIMIT=1G`、単位 ms の平均。
 
 | fs | mount | populate | export | destroy | total |
 |---|---:|---:|---:|---:|---:|
 | ext4 | 4.8 | 79.2 | 7.8 | 55.6 | 147.4 |
 | kfs (C) | 2.2 | 56.4 | 7.2 | 26.0 | 91.8 |
-| rustfs (Rust) | 2.2 | 37.6 | 3.2 | 4.6 | 47.6 |
+| tmpdskfs (Rust) | 2.2 | 37.6 | 3.2 | 4.6 | 47.6 |
 
-**注意**: rustfs はこの段階では log・永続化・crash 耐性を持たない最小実装で、データはカーネル内の Rust pool にのみ存在する。この比較は VFS／データパスの上限値であり、kfs/ext4 と同じ耐久性意味論ではない。
+**注意**: tmpdskfs はこの段階では log・永続化・crash 耐性を持たない最小実装で、データはカーネル内の Rust pool にのみ存在する。この比較は VFS／データパスの上限値であり、kfs/ext4 と同じ耐久性意味論ではない。
 
-- rustfs の destroy は backing image の flush が無いため最小（4.6 ms）。
+- tmpdskfs の destroy は backing image の flush が無いため最小（4.6 ms）。
 - kfs の rep1 destroy は 92 ms（初回効果）。rep2 以降は 8–11 ms。
-- ライフサイクル全体では rustfs < kfs < ext4。
+- ライフサイクル全体では tmpdskfs < kfs < ext4。
 
 ### 10.26 データキャッシュ経路の比較（x86_64、2026-12-17 `[M]`）
 
@@ -934,8 +934,8 @@ density=100 は 10k 98–100 ms / 100k 1,029–1,062 ms（別 run のため絶�
 
 ### 10.30 Rust namespace engine のスケーリング（ユーザ空間、macOS aarch64、2026-12-18 `[M]`）
 
-`cargo test --release -p kfs-engine --test namespace_scale -- --ignored` と
-`... -p kfs-engine-kernel --test namespace_scale_kernel ...`。1M ファイル、create のみ、各 run の後に
+`cargo test --release -p tmpdskfs-engine --test namespace_scale -- --ignored` と
+`... -p tmpdskfs-engine-kernel --test namespace_scale_kernel ...`。1M ファイル、create のみ、各 run の後に
 全エントリ数とサンプル lookup を検証。単位 µs/file。
 
 | ストレージ | dirs=100 | dirs=10,000 | dirs=100,000 |
@@ -1048,11 +1048,11 @@ vfs_probe（名前空間は Rust、データは backing file）。単位 ms。
 | tmpfs | 10k | 114 / 113 | 62 / 61 | 82 / 83 |
 | ext4 | 10k | 264 / 264 | 73 / 85 | 162 / 163 |
 | kfs | 10k | 139 / 120 | 69 / 70 | 62 / 62 |
-| rustfs | 10k | 138 / 141 | 80 / 82 | 82 / 84 |
+| tmpdskfs | 10k | 138 / 141 | 80 / 82 | 82 / 84 |
 | tmpfs | 100k | 1090 / 1111 | 560 / 591 | 788 / 829 |
 | ext4 | 100k | 3736 / 3955 | 768 / 764 | 2231 / 2231 |
 | kfs | 100k | 3953 / 3618 | 651 / 647 | 576 / 578 |
-| rustfs | 100k | **1406 / 1408** | 787 / 781 | 831 / 831 |
+| tmpdskfs | 100k | **1406 / 1408** | 787 / 781 | 831 / 831 |
 
 lifecycle（3 rep 平均、ms）:
 
@@ -1060,18 +1060,18 @@ lifecycle（3 rep 平均、ms）:
 |---|---:|---:|---:|---:|---:|
 | ext4 | 9.3 | 227.7 | 14.3 | 217.0 | 468.3 |
 | tmpfs | 4.0 | 163.7 | 13.7 | 24.3 | 205.7 |
-| rustfs | 3.7 | 184.3 | 13.3 | 138.3 | 339.7 |
+| tmpdskfs | 3.7 | 184.3 | 13.3 | 138.3 | 339.7 |
 | kfs | 3.3 | 152.3 | 13.7 | 736.0 | 905.3 |
 
 **読み方**
 - Rust FS の create は 100k で ext4 / C kfs の約 1/2.6–1/2.8、tmpfs の 1.3 倍。remove は tmpfs 並みで
-  ext4 の約 1/2.7。ただし rustfs は journal・fsync を持たない probe なので、これは上限値であり
+  ext4 の約 1/2.7。ただし tmpdskfs は journal・fsync を持たない probe なので、これは上限値であり
   ext4 と同じ耐久性の比較ではない。
-- lifecycle は tmpfs < rustfs < ext4 < kfs の順（この run）。kfs の destroy 736 ms は
+- lifecycle は tmpfs < tmpdskfs < ext4 < kfs の順（この run）。kfs の destroy 736 ms は
   §10.23 の x86 25.6 ms と大きく違う。backing の書き戻しと runner 差が疑わしく、1 run の値で
   順位を断定しない。
 - メモリ: 4 者とも 1 GiB 予算で完走した（同一予算での成功率は同等）。cgroup 課金は異なり、
-  rustfs の backing page cache は cgroup ではなく global Cached に現れる（cached_kb 約 397 MB）。
+  tmpdskfs の backing page cache は cgroup ではなく global Cached に現れる（cached_kb 約 397 MB）。
   したがってメモリ使用量の優劣は主張しない。
 - scale_files は create/read/remove のみで、rename・churn・並行性は含まない（§10.32 で engine 単体を測定）。
 
@@ -1118,7 +1118,7 @@ close 0.02 s。
 |---|---:|---:|---:|
 | tmpfs | 400,000 | 4,096 | 61× |
 | ext4 | 386,048–421,300 | 3.95–4.31 KB | 59–64× |
-| rustfs | 396,632 | 4,059 | 61× |
+| tmpdskfs | 396,632 | 4,059 | 61× |
 | kfs (C) | 18,736 | 187 | 2.8× |
 
 - Rust FS は ext4 / tmpfs と同じ 4 KiB ブロック割り当て。C kfs だけがログへ密に書くため 2.8×。
@@ -1135,11 +1135,11 @@ close 0.02 s。
 | ext4 | 0.98 | 0.28 | 4.04 | 0.99 | 0.23 |
 | tmpfs | 0.68 | 0.34 | 0.54 | 0.44 | 0.11 |
 | kfs (C) | 0.73 | 0.56 | 0.53 | 0.45 | 0.08 |
-| rustfs | 1.24 | 0.68 | 0.81 | 0.73 | 0.08 |
+| tmpdskfs | 1.24 | 0.68 | 0.81 | 0.73 | 0.08 |
 
 - Rust FS は git を全ステップ完走（exit 0）。このために rename、呼び出しごとの直列化、
   読み取り専用 page cache（mmap）を追加した。
-- clone は rustfs が最も遅く、status も遅い。checkout は ext4 の 4.04 s に対して 0.81 s だが、
+- clone は tmpdskfs が最も遅く、status も遅い。checkout は ext4 の 4.04 s に対して 0.81 s だが、
   1 run で runner 差・writeback の影響も大きく、順位は断定しない。
 - これは journal / fsync を持たない probe の上限値で、ext4 と同じ耐久性の比較ではない。
 - C kfs は回帰確認用として同じ表に残した。
@@ -1154,7 +1154,7 @@ direct データパスを byte 粒度にした: 書き込み範囲をそのま�
 
 | fs | KB | 増幅 |
 |---|---:|---:|
-| **rustfs** | **6,252** | **1.0×** |
+| **tmpdskfs** | **6,252** | **1.0×** |
 | kfs (C) | 18,736 | 2.8× |
 | ext4 | 403,968 | 61× |
 | tmpfs | 400,000 | 61× |
@@ -1180,12 +1180,12 @@ MEM_LIMIT=1G、IMG 2 GiB、1 run。単位秒。
 | ext4 | 0.49 | 0.01 | 0.02 | 13.86 | 6.67 |
 | tmpfs | 0.41 | 0.01 | 0.02 | 12.01 | 6.42 |
 | kfs (C) | 0.42 | 0.01 | 0.02 | **exit 101** (2.19) | **exit 101** (2.93) |
-| rustfs | 0.43 | 0.01 | 0.00 | **30 分で未完了** | 未実行 |
+| tmpdskfs | 0.43 | 0.01 | 0.00 | **30 分で未完了** | 未実行 |
 
-**rustfs の原因（dmesg）**: `rust-lld` が出力ファイルを MAP_SHARED の書き込み可能 mmap で開き、
+**tmpdskfs の原因（dmesg）**: `rust-lld` が出力ファイルを MAP_SHARED の書き込み可能 mmap で開き、
 write fault が `filemap_page_mkwrite` → `folio_mark_dirty` → `mapping->a_ops->dirty_folio`（NULL）
 を呼んで RIP 0 の oops を繰り返す。読み取り専用 mmap は動くが、linker のような writable mmap には
-page cache の書き込み経路（dirty_folio と writepages）が要る。rustfs の build が終わらないのは
+page cache の書き込み経路（dirty_folio と writepages）が要る。tmpdskfs の build が終わらないのは
 このためで、FS の I/O 速度の問題ではない。
 
 - C kfs の cargo 失敗は別件（回帰確認用で、C 版は凍結）。
@@ -1198,9 +1198,9 @@ page cache の書き込み経路（dirty_folio と writepages）が要る。rust
 
 **原因と修正**
 - §10.40 の rust-lld oops: write fault が `folio_mark_dirty` → `a_ops->dirty_folio`（NULL）を呼ぶ。
-  a_ops に `dirty_folio = filemap_dirty_folio` と `writepages`（dirty folio を `rustfs_write` で
+  a_ops に `dirty_folio = filemap_dirty_folio` と `writepages`（dirty folio を `tmpdskfs_write` で
   データパスへ書き戻す）を追加した。
-- `write_begin` / `write_end` は不要。buffered write は `rustfs_write_iter` を通り
+- `write_begin` / `write_end` は不要。buffered write は `tmpdskfs_write_iter` を通り
   `generic_perform_write` を使わず、mmap fault が呼ぶのは `read_folio` / `dirty_folio` /
   `writepages` だけである（実装前に呼び出し経路を確認）。
 - dirty folio を作っても kernel が `writepages` を呼ばなかった。原因は nodev superblock の
@@ -1227,7 +1227,7 @@ page cache の書き込み経路（dirty_folio と writepages）が要る。rust
 
 ### 10.42 実 OSS CI 再実行: ripgrep（Rust FS、x86_64 CI、2026-12-18 `[M]`）
 
-run 50222987836 の `fs-workloads` artifact。`FS_LIST=rustfs MODE=git-oss`、MEM_LIMIT=1G、
+run 50222987836 の `fs-workloads` artifact。`FS_LIST=tmpdskfs MODE=git-oss`、MEM_LIMIT=1G、
 IMG 4 GiB、1 run。runner は 7.0.0-1018-aws。§10.40 で 30 分未完了だった同じ workload。
 
 | step | elapsed | exit |
@@ -1267,19 +1267,19 @@ runner、上限間は runner が異なる（絶対値を横断比較しない）
 |---|---|---:|---:|---:|---:|---:|
 | 512M | ext4 | 1/5 | 12.61 | 2.44 | 6.92 | 22.2 |
 | 512M | tmpfs | 0/5 | - | - | - | 10.6 |
-| 512M | rustfs | 1/5 | 12.84 | 2.85 | 8.16 | 25.8 |
+| 512M | tmpdskfs | 1/5 | 12.84 | 2.85 | 8.16 | 25.8 |
 | 512M | kfs | 0/5 | - | - | - | 6.0 |
 | 1G | ext4 | 5/5 | 8.55 | 0.46 | 4.64 | 13.9 |
 | 1G | tmpfs | 5/5 | 8.33 | 0.46 | 4.55 | 13.5 |
-| 1G | rustfs | 5/5 | 8.50 | 0.49 | 4.64 | 13.9 |
+| 1G | tmpdskfs | 5/5 | 8.50 | 0.49 | 4.64 | 13.9 |
 | 1G | kfs | 0/5 | - | - | - | 4.4 |
 | 2G | ext4 | 5/5 | 12.33 | 0.73 | 6.44 | 20.0 |
 | 2G | tmpfs | 5/5 | 12.24 | 0.66 | 6.42 | 19.6 |
-| 2G | rustfs | 5/5 | 12.41 | 0.73 | 6.48 | 20.5 |
+| 2G | tmpdskfs | 5/5 | 12.41 | 0.73 | 6.48 | 20.5 |
 | 2G | kfs | 0/5 | - | - | - | 6.1 |
 | 4G | ext4 | 5/5 | 7.83 | 0.47 | 4.12 | 14.3 |
 | 4G | tmpfs | 5/5 | 7.79 | 0.49 | 4.01 | 12.7 |
-| 4G | rustfs | 5/5 | 7.98 | 0.51 | 4.24 | 15.0 |
+| 4G | tmpdskfs | 5/5 | 7.98 | 0.51 | 4.24 | 15.0 |
 | 4G | kfs | 0/5 | - | - | - | 4.8 |
 
 run: 512M 50309001686、1G 50309011998、2G 50309022351、4G 50309032203。
@@ -1304,8 +1304,8 @@ strace プロファイル（1G、1 反復）は 50308997453 で、時間の表�
   write_bytes ≈ alloc_bytes（増幅 1.000）で、差は追記型配置と folio 単位の mmap 書き戻し。
 - PSI io (some): Rust FS 72 / 159 / 1,676 ms、ext4 197 / 217 / 2,012 ms（1G/2G/4G）。
   PSI cpu は同程度、PSI memory は小さい。
-- 512M: すべての FS がほぼ失敗する（ext4 1/5、rustfs 1/5、tmpfs 0/5 で OOM 5–8 回、
-  kfs 0/5 は cargo 101）。前回の rustfs 4/5 は再現せず、この上限は不安定。成功 cell の
+- 512M: すべての FS がほぼ失敗する（ext4 1/5、tmpdskfs 1/5、tmpfs 0/5 で OOM 5–8 回、
+  kfs 0/5 は cargo 101）。前回の tmpdskfs 4/5 は再現せず、この上限は不安定。成功 cell の
   cgroup peak は上限に張り付くので、メモリの優劣の根拠にしない。
 - kfs は全上限で 0/5（C 版は凍結、別件）。
 
@@ -1318,11 +1318,11 @@ strace プロファイル（1G、1 反復）は 50308997453 で、時間の表�
 
 ### 10.44 FS 依存の実 workload: pnpm と agent（x86_64 CI、2026-12-18 `[M]`）
 
-`scale.yml` + `fs_workloads.sh`、FS_LIST="ext4 rustfs"、MEM_LIMIT=1G、IMG 4 GiB。
+`scale.yml` + `fs_workloads.sh`、FS_LIST="ext4 tmpdskfs"、MEM_LIMIT=1G、IMG 4 GiB。
 単位秒、`time -v` の elapsed。pnpm は 4 run（初回 50325162816 ＋ 反復
 50330781173 / 50330792912 / 50330805271）、agent は 1 run（50318832623）。
 
-| workload | ext4 | rustfs | 備考 |
+| workload | ext4 | tmpdskfs | 備考 |
 |---|---:|---:|---|
 | pnpm install cold | 1.78（4 run 中央値） | **0.35** | 各 run の比は 3.8–7.9 倍 |
 | pnpm install warm | 0.10 | 0.10 | node_modules 削除後、差なし |
@@ -1331,7 +1331,7 @@ strace プロファイル（1G、1 反復）は 50308997453 で、時間の表�
 | agent read 5000 files | 0.05 | 0.06 | |
 | agent edit 200 files | 0.02 | 0.02 | |
 
-- pnpm cold の各 run: ext4 1.54 / 1.66 / 1.89 / 2.09、rustfs 0.24 / 0.33 / 0.37 / 0.41。
+- pnpm cold の各 run: ext4 1.54 / 1.66 / 1.89 / 2.09、tmpdskfs 0.24 / 0.33 / 0.37 / 0.41。
   比は run ごとの runner が違うため中央値で 5.1 倍。方向は再現し、大きさは 4–8 倍で振れる。
 - pnpm の書き込み（File system outputs）は全 run で ext4 301,776 blocks、
   Rust FS 49,944 blocks（一定）。ツリーは 1,192 files / 29 dirs / 25 MB。
@@ -1342,7 +1342,7 @@ strace プロファイル（1G、1 反復）は 50308997453 で、時間の表�
 
 ### 10.45 P1 checkpoint の実カーネル利用と cache restore 比較（x86_64 CI、2026-12-19 `[M]`）
 
-**checkpoint の検証**: `vfs-probe` run 50464993069（最終コード; 初回は 50461464677）が成功。`rustfs_checkpoint=<path>` で
+**checkpoint の検証**: `vfs-probe` run 50464993069（最終コード; 初回は 50461464677）が成功。`tmpdskfs_checkpoint=<path>` で
 mount 時に image を復元し、umount 時に書き出す。3 回 mount して、
 `d/e/f` の内容、symlink、mode 0640、hard link の nlink が復元され、
 復元後の追記・unlink・新規作成が次の mount でも見えることを確認した。
@@ -1390,7 +1390,7 @@ mmap、writable mmap、truncate、並行 create/write/unlink の回帰も同じ 
 
 ### 10.46 共有 image からの clone（Rust namespace engine、ユーザ空間、macOS aarch64、2026-12-19 `[M]`）
 
-`crates/kfs-engine-kernel/tests/clone.rs`。100k files（200 dirs × 500）、namespace image
+`crates/tmpdskfs-engine-kernel/tests/clone.rs`。100k files（200 dirs × 500）、namespace image
 8.34 MB を 1 つ作り、同じ image を複数の Namespace が直接参照する。
 
 | 項目 | 結果 |

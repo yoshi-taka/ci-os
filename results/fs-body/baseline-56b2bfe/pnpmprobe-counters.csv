@@ -1,0 +1,3 @@
+fs,run,reps,locks,extents,backing_calls,copy_events,copy_bytes,bounce_bytes,temp_alloc_bytes
+rustfs,clean,10,32540,9284,4899,4899,77550278,0,0
+rustfs,strace,10,32550,9284,4899,4899,77550278,0,0
