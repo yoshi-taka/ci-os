@@ -6,7 +6,7 @@ set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 OUT="${1:-$HERE/vfs-probe-results}"
 MNT="${MNT:-/tmp/tmpdskfs-mnt}"
-RIMG=/tmp/tmpdskfs-backing.img
+RIMG=${RIMG:-/tmp/tmpdskfs-backing.img}
 
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
 dmesg -c > /dev/null 2>&1 || true

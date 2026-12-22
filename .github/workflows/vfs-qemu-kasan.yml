@@ -1,0 +1,160 @@
+name: vfs-qemu-kasan
+
+# Boot a KASAN + lockdep x86_64 kernel under QEMU and run the VFS probe in it.
+# The guest root is the runner root exported over 9p, so no cloud image is
+# needed. Audit-only; not part of the release-candidate path.
+on:
+  push:
+    branches: ["qemu-kasan/**"]
+    paths:
+      - ".github/workflows/vfs-qemu-kasan.yml"
+      - "experiments/bench/kasan-init.c"
+      - "experiments/rust-freestanding/vfs_probe/**"
+      - "experiments/rust-fs/crates/tmpdskfs-engine/**"
+      - "experiments/rust-fs/crates/tmpdskfs-engine-kernel/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # Separate job so the built kernel is cached even when the probe fails:
+  # actions/cache saves only after a successful job.
+  kernel:
+    name: qemu-kasan-kernel
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: install tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential bc flex bison \
+            libelf-dev libssl-dev
+      - name: cache QEMU kernel
+        uses: actions/cache@v4
+        with:
+          path: /tmp/linux
+          key: qemu-kasan-v7.0-k1
+      - name: build x86_64 kernel with KASAN and lockdep
+        run: |
+          if [ ! -d /tmp/linux ]; then
+            git clone -q --depth 1 --branch v7.0 \
+              https://github.com/torvalds/linux.git /tmp/linux
+          fi
+          if [ ! -f /tmp/linux/.config ]; then
+            make -C /tmp/linux ARCH=x86_64 defconfig
+            /tmp/linux/scripts/config --file /tmp/linux/.config \
+              -e MODULES -e MODULE_UNLOAD -e KASAN -e KASAN_INLINE \
+              -e PROVE_LOCKING -e DEBUG_SPINLOCK -e DEBUG_MUTEXES \
+              -e DEBUG_LIST -e DEBUG_KERNEL -e BINFMT_SCRIPT \
+              -e DEVTMPFS -e TMPFS -e NET_9P -e NET_9P_VIRTIO \
+              -e 9P_FS -e VIRTIO -e VIRTIO_PCI -e PCI \
+              -e BLK_DEV_INITRD -e RD_GZIP \
+              -d DEBUG_INFO -e DEBUG_INFO_NONE
+            make -C /tmp/linux ARCH=x86_64 olddefconfig
+          fi
+          grep -E 'CONFIG_(KASAN|PROVE_LOCKING|LOCKDEP|MODULES|9P_FS|NET_9P_VIRTIO)=' \
+            /tmp/linux/.config
+          make -C /tmp/linux ARCH=x86_64 -j"$(nproc)" bzImage
+
+  probe:
+    name: qemu-kasan-x86_64
+    needs: kernel
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+
+      - name: install tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential qemu-system-x86 \
+            cpio time util-linux python3
+          ls -l /dev/kvm || true
+
+      - name: restore QEMU kernel
+        uses: actions/cache@v4
+        with:
+          path: /tmp/linux
+          key: qemu-kasan-v7.0-k1
+
+      - name: build module and initramfs
+        run: |
+          test -f /tmp/linux/arch/x86/boot/bzImage || {
+            echo "QEMU kernel cache missing"; exit 1; }
+          make -C experiments/rust-freestanding/vfs_probe \
+            KDIR=/tmp/linux -j"$(nproc)"
+          modinfo experiments/rust-freestanding/vfs_probe/tmpdskfs.ko
+          rm -rf /tmp/ir && mkdir -p /tmp/ir
+          gcc -static -O2 -o /tmp/ir/init experiments/bench/kasan-init.c
+          ( cd /tmp/ir && find . | cpio -o -H newc 2>/dev/null | gzip ) \
+            > /tmp/initramfs.cpio.gz
+          ls -l /tmp/initramfs.cpio.gz
+
+      - name: run vfs probe under QEMU KASAN
+        run: |
+          cat > /tmp/qemu-init.sh <<'EOF'
+          #!/bin/bash
+          set -u
+          p() { echo "$*" >> /tmp/qemu-progress; }
+          p start
+          export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+          mount -t tmpfs tmpfs /run; p "tmpfs rc=$?"
+          export RIMG=/run/tmpdskfs-backing.img
+          cd __REPO__; p "cd rc=$?"
+          export KDIR=/tmp/linux
+          insmod experiments/rust-freestanding/vfs_probe/tmpdskfs.ko; p "insmod rc=$?"
+          mkdir -p /tmp/kasan-mnt
+          truncate -s 256M "$RIMG"; p "truncate rc=$?"
+          mount -t tmpdskfs "$RIMG" /tmp/kasan-mnt; p "mount rc=$?"
+          echo hello > /tmp/kasan-mnt/a; p "write rc=$?"
+          grep -q hello /tmp/kasan-mnt/a; p "read rc=$?"
+          dd if=/dev/zero of=/tmp/kasan-mnt/b bs=1M count=16 status=none; p "dd rc=$?"
+          sync
+          umount /tmp/kasan-mnt; p "umount rc=$?"
+          rmmod tmpdskfs; p "rmmod rc=$?"
+          rm -rf /tmp/vfs-kasan-out
+          timeout -k 30 3600 bash experiments/rust-freestanding/vfs_probe/run.sh \
+            /tmp/vfs-kasan-out
+          rc=$?
+          p "run.sh rc=$rc"
+          echo "$rc" > /tmp/qemu-status
+          poweroff -f
+          EOF
+          sed -i "s|__REPO__|$GITHUB_WORKSPACE|" /tmp/qemu-init.sh
+          chmod +x /tmp/qemu-init.sh
+          rm -f /tmp/qemu-status /tmp/qemu-progress /tmp/qemu-console.txt
+          timeout -k 30 5400 qemu-system-x86_64 \
+            -machine pc,accel=kvm:tcg -m 4G -smp 4 \
+            -kernel /tmp/linux/arch/x86/boot/bzImage \
+            -initrd /tmp/initramfs.cpio.gz \
+            -append "console=ttyS0 panic=60" \
+            -nographic -no-reboot \
+            -virtfs local,path=/,mount_tag=hostshare,security_model=none,multidevs=remap \
+            2>&1 | tee /tmp/qemu-console.txt || true
+          echo "--- guest progress ---"
+          cat /tmp/qemu-progress 2>/dev/null || echo missing
+          echo "guest status: $(cat /tmp/qemu-status 2>/dev/null || echo missing)"
+          test "$(cat /tmp/qemu-status 2>/dev/null)" = 0
+
+      - name: kernel log
+        if: always()
+        run: |
+          mkdir -p vfs-qemu-kasan-out
+          cp -a /tmp/vfs-kasan-out/. vfs-qemu-kasan-out/ 2>/dev/null || true
+          cp /tmp/qemu-progress /tmp/qemu-console.txt \
+            vfs-qemu-kasan-out/ 2>/dev/null || true
+          dmesg > vfs-qemu-kasan-out/dmesg-host.txt || true
+
+      - name: upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vfs-qemu-kasan-x86_64
+          path: vfs-qemu-kasan-out/
+          retention-days: 30
+          if-no-files-found: warn
