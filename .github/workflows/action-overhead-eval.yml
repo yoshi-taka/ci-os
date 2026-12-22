@@ -85,12 +85,12 @@ jobs:
       - name: remote-empty-js-first
         if: matrix.variant == 'remote-empty-first'
         id: empty_cold
-        uses: yoshi-taka/tmpdskfs/experiments/bench/empty_js_action@action-overhead
+        uses: yoshi-taka/tmpdskfs/experiments/bench/empty_js_action@main
 
       - name: tmpdskfs-cold
         if: matrix.variant == 'remote-cold'
         id: rfs_cold
-        uses: yoshi-taka/tmpdskfs@instant-clone-kernel
+        uses: yoshi-taka/tmpdskfs@main
         with:
           mount-point: ${{ runner.temp }}/ws
           fallback: false
@@ -137,7 +137,7 @@ jobs:
       - name: tmpdskfs-warm-remote
         if: matrix.variant == 'remote-warm'
         id: rfs_warm_remote
-        uses: yoshi-taka/tmpdskfs@instant-clone-kernel
+        uses: yoshi-taka/tmpdskfs@main
         with:
           mount-point: ${{ runner.temp }}/ws
           fallback: false

@@ -105,7 +105,7 @@ jobs:
     steps:
       - name: mount tmpdskfs workspace (public Action)
         id: rfs
-        uses: yoshi-taka/tmpdskfs@instant-clone-kernel
+        uses: yoshi-taka/tmpdskfs@main
         with:
           mount-point: ${{ github.workspace }}
           fallback: false

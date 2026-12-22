@@ -64,7 +64,7 @@ jobs:
     steps:
       - name: tmpdskfs-only
         id: rfs_only
-        uses: yoshi-taka/tmpdskfs@instant-clone-kernel
+        uses: yoshi-taka/tmpdskfs@main
         with:
           mount-point: ${{ runner.temp }}/ws
           fallback: false
@@ -95,6 +95,6 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: remote-empty-js-only
-        uses: yoshi-taka/tmpdskfs/experiments/bench/empty_js_action@action-overhead
+        uses: yoshi-taka/tmpdskfs/experiments/bench/empty_js_action@main
       - name: normal-shell-after-empty-js
         run: echo normal-shell-after-empty-js

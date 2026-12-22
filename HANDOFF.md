@@ -8,7 +8,7 @@
 mount type `tmpdskfs`、GitHub Action `tmpdskfs`、第三者テスト
 `yoshi-taka/tmpdskfs-action-test`。FS 本体のアルゴリズムは clean baseline `86a0bc8`
 + sparse linear direct mapping（product code `3383750`）から変えていない。
-既定ブランチ `main` は従来 workflow のみの同期で product code が旧 `4cb28eb` のままだったため、2026-12-22 に `instant-clone-kernel` を merge し、`main`（merge commit `4c2c94b`）が最新 product tree を持つように修正した（`tmpdskfs-action.yml` on `main` run `51002239632` 10/10 成功）。改名後の product branch は `instant-clone-kernel`（最新 `d3f112b`）。2026-12-22 の独立ベンチ調査で
+既定ブランチ `main` は従来 workflow のみの同期で product code が旧 `4cb28eb` のままだったため、2026-12-22 に `instant-clone-kernel` を merge し、`main`（merge commit `4c2c94b`）が最新 product tree を持つように修正した（`tmpdskfs-action.yml` on `main` run `51002239632` 10/10 成功）。改名後の product branch は `instant-clone-kernel`（最新 `1930090`、2026-12-22 に `main` へ統合済み）。2026-12-22 の独立ベンチ調査で
 `4cb28eb` が旧 main snapshot であること、旧 LRU の fsync 非耐久性、最新 tmpdskfs の read/fsync 同等性、
 複数 extent 間の別ファイル dirty data を flush する range fsync バグを確認し、`6912195` で extent ごとの
 `vfs_fsync_range` に修正した。修正後の最終検証: `vfs-probe` `51001617112`（x86_64/arm64、fsync scope
@@ -140,7 +140,7 @@ regression 含む）、`module-release` `50999318399`（新 bundle 3 種）、`t
 
 ## ブランチと状態
 
-- 作業ブランチ: `instant-clone-kernel`（`main` は workflow 登録用の commit を含む）。
+- ブランチ: `main` のみ（product / workflow / docs を統合済み）。旧作業ブランチは archive tag に保存して削除。
 - 権威ある文書: `REQUIREMENTS.md` §11（完了条件と実測値）、`GITHUB_ACTIONS.md`、
   `results/phase1/`。
 
@@ -244,29 +244,29 @@ ext4/tmpfs と再評価した。詳細は `research/fs-body.md`、集約は
 
 ```sh
 # VFS integration
-gh workflow run vfs-probe.yml --ref instant-clone-kernel -f clones=64
+gh workflow run vfs-probe.yml --ref main -f clones=64
 
 # Action self-test (behavior) / third-party (behavior)
-gh workflow run tmpdskfs-action.yml --ref instant-clone-kernel
+gh workflow run tmpdskfs-action.yml --ref main
 gh workflow run use.yml --repo yoshi-taka/tmpdskfs-action-test
 
 # Prebuilt introduction performance (<1 s target; separate from behavior)
-gh workflow run action-intro-perf.yml --ref instant-clone-kernel
+gh workflow run action-intro-perf.yml --ref main
 
 # Prebuilt module release
-gh workflow run module-release.yml --ref instant-clone-kernel
+gh workflow run module-release.yml --ref main
 
 # Lifecycle / action comparison
-gh workflow run lifecycle-sweep.yml --ref instant-clone-kernel
-gh workflow run action-compare.yml --ref instant-clone-kernel \
+gh workflow run lifecycle-sweep.yml --ref main
+gh workflow run action-compare.yml --ref main \
   -f reps=5 -f n_files=100000
 
 # FS body evaluation (checkpoint/clone excluded)
-gh workflow run fs-body-eval.yml --ref instant-clone-kernel
-gh workflow run fs-body-eval.yml --ref instant-clone-kernel -f suites=micro
+gh workflow run fs-body-eval.yml --ref main
+gh workflow run fs-body-eval.yml --ref main -f suites=micro
 
 # Workspace matrix
-gh workflow run clone-matrix.yml --ref instant-clone-kernel \
+gh workflow run clone-matrix.yml --ref main \
   -f files="10000" -f clones="1 4 16" -f pcts="0 10" \
   -f patterns="concentrated random" -f methods="tmpdskfs ext4-copy erofs-overlay"
 
@@ -274,14 +274,14 @@ gh workflow run clone-matrix.yml --ref instant-clone-kernel \
 cd experiments/rust-fs && cargo test -p tmpdskfs-engine -p tmpdskfs-engine-kernel --release
 
 # Research Round 1/2/3 harnesses
-gh workflow run hotpath-eval.yml --ref instant-clone-kernel
-gh workflow run ws-eval.yml --ref instant-clone-kernel
-gh workflow run extent-eval.yml --ref instant-clone-kernel
-gh workflow run extent-trace.yml --ref extent-direct-clean
-gh workflow run extent-direct-eval.yml --ref extent-direct-clean
-gh workflow run parallel-write-eval.yml --ref extent-direct-clean
-gh workflow run direct-final-eval.yml --ref extent-direct-clean
-gh workflow run namespace-fingerprint-eval.yml --ref namespace-fingerprint
+gh workflow run hotpath-eval.yml --ref main
+gh workflow run ws-eval.yml --ref main
+gh workflow run extent-eval.yml --ref main
+gh workflow run extent-trace.yml --ref main
+gh workflow run extent-direct-eval.yml --ref main
+gh workflow run parallel-write-eval.yml --ref main
+gh workflow run direct-final-eval.yml --ref main
+gh workflow run namespace-fingerprint-eval.yml --ref main
 ```
 
 ## Backlog（現行 RC は固定。追加するのは実 CI/Agent で効果が見込めるものだけ）

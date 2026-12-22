@@ -28,7 +28,7 @@ jobs:
     steps:
       - name: mount bundled prebuilt workspace through the action
         id: ws
-        uses: yoshi-taka/tmpdskfs@instant-clone-kernel
+        uses: yoshi-taka/tmpdskfs@main
         with:
           mount-point: ${{ runner.temp }}/ws
 

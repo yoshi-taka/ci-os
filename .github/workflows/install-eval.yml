@@ -44,7 +44,7 @@ jobs:
     steps:
       - name: mount through public Action (real uses:)
         id: rfs
-        uses: yoshi-taka/tmpdskfs@instant-clone-kernel
+        uses: yoshi-taka/tmpdskfs@main
         with:
           mount-point: ${{ runner.temp }}/ws
           fallback: false

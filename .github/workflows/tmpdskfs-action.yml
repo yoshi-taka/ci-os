@@ -152,7 +152,7 @@ jobs:
 
       - name: mount bundled workspace
         id: ws
-        uses: yoshi-taka/tmpdskfs@instant-clone-kernel
+        uses: yoshi-taka/tmpdskfs@main
         with:
           mount-point: ${{ runner.temp }}/ws
 
