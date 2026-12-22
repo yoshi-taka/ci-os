@@ -33,7 +33,19 @@ ext4)
 	timeout 120 mkfs.ext4 -q -F "$EXT4_IMG" || exit 1
 	timeout 120 mount -o loop "$EXT4_IMG" "$MNT" || exit 1
 	;;
+xfs)
+	XFS_IMG=${XFS_IMG:-${EXT4_IMG%.img}-xfs.img}
+	rm -f "$XFS_IMG"
+	truncate -s "${IMG_MB}M" "$XFS_IMG"
+	timeout 120 mkfs.xfs -q -f "$XFS_IMG" || exit 1
+	timeout 120 mount -o loop "$XFS_IMG" "$MNT" || exit 1
+	;;
 tmpfs)
+	timeout 120 mount -t tmpfs -o size=8G tmpfs "$MNT" || exit 1
+	;;
+tmpfs_swap)
+	# Same mount as tmpfs; the caller allows swap in the memory cgroup and
+	# the job has a swap file enabled.
 	timeout 120 mount -t tmpfs -o size=8G tmpfs "$MNT" || exit 1
 	;;
 kfs)
@@ -57,8 +69,10 @@ mount_ms=$(ms "$start" "$(now)")
 
 mkdir -p "$MNT/work"
 start=$(now)
-CI_OS_WORK="$MNT/work" OSS_REF="$OSS_REF" OSS_COMMIT="$OSS_COMMIT" \
-	timeout -k 10 "$WORK_TIMEOUT" bash "$HERE/oss_ci.sh" "$rd/work"
+WORKLOAD=${WORKLOAD:-$HERE/oss_ci.sh}
+CI_OS_WORK="$MNT/work" OSS_REF="${OSS_REF:-}" OSS_COMMIT="${OSS_COMMIT:-}" \
+	IMMICH_REF="${IMMICH_REF:-}" IMMICH_SHA="${IMMICH_SHA:-}" \
+	timeout -k 10 "$WORK_TIMEOUT" bash "$WORKLOAD" "$rd/work"
 work_rc=$?
 work_ms=$(ms "$start" "$(now)")
 
@@ -75,7 +89,9 @@ case $fs in
 kfs) timeout 120 rmmod kfs ;;
 tmpdskfs) timeout 120 rmmod tmpdskfs ;;
 ext4) rm -f "$EXT4_IMG" ;;
+xfs) rm -f "${XFS_IMG:-${EXT4_IMG%.img}-xfs.img}" ;;
 tmpfs) : ;;
+tmpfs_swap) : ;;
 esac
 rm -f "$IMG"
 destroy_ms=$(ms "$start" "$(now)")

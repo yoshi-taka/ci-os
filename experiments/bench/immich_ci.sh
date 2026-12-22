@@ -40,6 +40,16 @@ cd "$W" || exit 1
 
 timeit install timeout -k 10 "$INSTALL_TIMEOUT" \
 	pnpm install --filter immich --frozen-lockfile || true
+# The server build resolves the workspace plugin packages and the native
+# addon; immich's own CI builds them before the server.
+timeit plugins timeout -k 10 "$INSTALL_TIMEOUT" sh -c '
+	pnpm --filter @immich/sdk --filter @immich/plugin-sdk \
+		--filter @immich/plugin-core install --frozen-lockfile &&
+	pnpm --filter @immich/sdk --filter @immich/plugin-sdk \
+		--filter @immich/plugin-core build' || true
+timeit native timeout -k 10 "$BUILD_TIMEOUT" sh -c '
+	pnpm --filter @immich/native-core install --frozen-lockfile &&
+	pnpm --filter @immich/native-core build' || true
 timeit build timeout -k 10 "$BUILD_TIMEOUT" \
 	pnpm --filter immich build || true
 timeit test timeout -k 10 "$TEST_TIMEOUT" \
