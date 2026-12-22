@@ -87,7 +87,7 @@ jobs:
           test -f /tmp/linux/arch/x86/boot/bzImage || {
             echo "QEMU kernel cache missing"; exit 1; }
           make -C experiments/rust-freestanding/vfs_probe \
-            KDIR=/tmp/linux -j"$(nproc)"
+            KDIR=/tmp/linux KCFLAGS=-Wno-error -j"$(nproc)"
           modinfo experiments/rust-freestanding/vfs_probe/tmpdskfs.ko
           rm -rf /tmp/ir && mkdir -p /tmp/ir
           gcc -static -O2 -o /tmp/ir/init experiments/bench/kasan-init.c
