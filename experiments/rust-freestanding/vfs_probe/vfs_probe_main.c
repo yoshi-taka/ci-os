@@ -65,7 +65,7 @@ extern s64 tmpdskfs_write_prepare(u32 ctx, u32 h, u64 pos, u64 len,
 extern s64 tmpdskfs_write_commit(u32 ctx, u32 h, u64 ino, u64 pos, u64 doff,
 			      u64 len);
 extern s64 tmpdskfs_write_set_size(u32 ctx, u64 ino, u64 size);
-extern s64 tmpdskfs_file_fsync_range(u32 ctx, u32 h, u64 *off, u64 *len);
+extern s64 tmpdskfs_file_fsync_ranges(u32 ctx, u32 h, u32 skip, u32 max, u64 *off, u64 *len, u32 *count, u8 *more);
 extern s64 tmpdskfs_extent_run(u32 ctx, u32 h, u64 pos, u64 *out_off, u64 *out_len);
 extern void tmpdskfs_truncate_file(u32 ctx, u32 h, u64 ino, u64 size);
 
@@ -1205,29 +1205,41 @@ static int tmpdskfs_fsync(struct file *file, loff_t start, loff_t end, int datas
 	struct tmpdskfs_mount *m = sb->s_fs_info;
 	int err;
 
-	(void)datasync;
 	err = filemap_write_and_wait_range(file->f_mapping, start, end);
 	if (err)
 		return err;
 	if (!m)
 		return 0;
 	if (tmpdskfs_has_handle(file_inode(file))) {
-		u64 off = 0, len = 0;
-		s64 r = tmpdskfs_file_fsync_range(tmpdskfs_ctx(sb),
-					       tmpdskfs_handle(file_inode(file)),
-					       &off, &len);
+		u32 skip = 0;
 
-		if (r < 0)
-			return (int)r;
-		if (!len)
-			return 0;
-		{
-			bool priv = off >= TMPDSKFS_BASE_LIMIT;
+		for (;;) {
+			u64 offs[64], lens[64];
+			u32 n = 0, more = 0, i;
+			s64 r = tmpdskfs_file_fsync_ranges(
+				tmpdskfs_ctx(sb), tmpdskfs_handle(file_inode(file)),
+				skip, 64, offs, lens, &n, &more);
 
-			return tmpdskfs_be_fsync_range(m, priv,
-						     priv ? off - TMPDSKFS_BASE_LIMIT : off,
-						     (size_t)len, datasync);
+			if (r < 0)
+				return (int)r;
+			if (!n && !more)
+				break;
+			for (i = 0; i < n; i++) {
+				bool priv = offs[i] >= TMPDSKFS_BASE_LIMIT;
+				u64 off = priv ? offs[i] - TMPDSKFS_BASE_LIMIT : offs[i];
+
+				if (!lens[i])
+					continue;
+				err = tmpdskfs_be_fsync_range(m, priv, off,
+							     (size_t)lens[i], datasync);
+				if (err)
+					return err;
+			}
+			if (!more)
+				break;
+			skip += n;
 		}
+		return 0;
 	}
 	return tmpdskfs_be_fsync(m);
 }

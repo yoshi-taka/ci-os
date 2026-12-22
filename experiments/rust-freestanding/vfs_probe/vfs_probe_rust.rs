@@ -1288,43 +1288,59 @@ pub extern "C" fn tmpdskfs_file_hist(ctx: u32, counts: *mut u64, n: u32) -> i64 
     total
 }
 
-/// Backing-file data range of one file for range-scoped fsync.
+/// Backing-file data ranges of one file for range-scoped fsync.
+/// Returns up to `max` extents starting after `skip`. Each call is
+/// stateless: the caller advances `skip` when `more` is set, so a
+/// fragmented file never forces a flush of another file packed between
+/// its extents. Clone base extents are skipped because they are read-only.
 #[no_mangle]
-pub extern "C" fn tmpdskfs_file_fsync_range(
+pub extern "C" fn tmpdskfs_file_fsync_ranges(
     ctx: u32,
     h: u32,
+    skip: u32,
+    max: u32,
     out_off: *mut u64,
     out_len: *mut u64,
+    out_count: *mut u32,
+    out_more: *mut u8,
 ) -> i64 {
     let _g = Guard::new(ctx);
-    if out_off.is_null() || out_len.is_null() {
+    if out_off.is_null()
+        || out_len.is_null()
+        || out_count.is_null()
+        || out_more.is_null()
+        || max == 0
+    {
         return -22;
     }
     let Some(files) = files_of(ctx) else { return -5 };
     let Some(fd) = files.get(h as usize) else { return -5 };
     let clone = clone_of(ctx);
-    let mut lo = u64::MAX;
-    let mut hi = 0u64;
+    let mut seen = 0u32;
+    let mut n = 0u32;
+    let mut more = 0u8;
     for e in fd.map.extents_ctx(&ctx) {
         if e.len == 0 || (clone && e.doff < BASE_LIMIT) {
             continue;
         }
-        if e.doff < lo {
-            lo = e.doff;
+        if seen < skip {
+            seen += 1;
+            continue;
         }
-        let end = e.doff.saturating_add(e.len);
-        if end > hi {
-            hi = end;
+        if n >= max {
+            more = 1;
+            break;
         }
+        unsafe {
+            out_off.add(n as usize).write(e.doff);
+            out_len.add(n as usize).write(e.len);
+        }
+        n += 1;
+        seen += 1;
     }
     unsafe {
-        if hi <= lo {
-            *out_off = 0;
-            *out_len = 0;
-        } else {
-            *out_off = lo;
-            *out_len = hi - lo;
-        }
+        *out_count = n;
+        *out_more = more;
     }
     0
 }
