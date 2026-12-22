@@ -1725,6 +1725,68 @@ pub extern "C" fn tmpdskfs_truncate_file(ctx: u32, h: u32, ino: u64, size: u64) 
     }
 }
 
+/// Remove `[off, off + len)` from a file's extent map and return the private
+/// backing ranges that became holes. Base-image extents of a clone are removed
+/// from the clone's map but never returned: the shared image is read-only.
+/// Fills up to `max` ranges; `more` asks the caller to punch them and call
+/// again with the same range.
+#[no_mangle]
+pub extern "C" fn tmpdskfs_punch_file(
+    ctx: u32,
+    h: u32,
+    off: u64,
+    len: u64,
+    out_off: *mut u64,
+    out_len: *mut u64,
+    max: u32,
+    out_count: *mut u32,
+    out_more: *mut u8,
+) -> i64 {
+    let _g = Guard::new(ctx);
+    if out_off.is_null() || out_len.is_null() || out_count.is_null() || out_more.is_null() || max == 0
+    {
+        return -22;
+    }
+    let end = match off.checked_add(len) {
+        Some(e) if len > 0 => e,
+        _ => return -22,
+    };
+    let Some(files) = files_of(ctx) else { return -5 };
+    let Some(fd) = files.get_mut(h as usize) else { return -5 };
+    let clone = clone_of(ctx);
+    let mut n = 0u32;
+    let mut cut = off;
+    let mut more = 0u8;
+    for e in fd.map.extents_ctx(&ctx) {
+        if e.foff >= end {
+            break;
+        }
+        if e.end() <= off {
+            continue;
+        }
+        let s = core::cmp::max(e.foff, off);
+        let t = core::cmp::min(e.end(), end);
+        if n >= max {
+            more = 1;
+            break;
+        }
+        if !clone || e.doff >= BASE_LIMIT {
+            unsafe {
+                out_off.add(n as usize).write(e.doff + (s - e.foff));
+                out_len.add(n as usize).write(t - s);
+            }
+            n += 1;
+        }
+        cut = t;
+    }
+    fd.map.punch_ctx(off, if more == 1 { cut } else { end }, &ctx);
+    unsafe {
+        *out_count = n;
+        *out_more = more;
+    }
+    0
+}
+
 // ---------------- cold metadata table ----------------
 
 fn meta_hash(ino: u32) -> usize {

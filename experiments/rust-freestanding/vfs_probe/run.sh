@@ -380,6 +380,40 @@ run_mode() {
 		    assert os.pread(fd, 8, i * 8192) == want, i
 		os.close(fd)
 	PY
+	# fallocate punch hole: the range becomes a hole, size is kept, a
+	# straddling extent is split, and unsupported modes are rejected rather
+	# than faked.
+	stamp "== $label: fallocate punch =="
+	python3 - "$MNT/fp" <<-'PY' || fail "$label fallocate punch"
+		import errno, fcntl, os, sys
+		path = sys.argv[1]
+		data = bytes(range(256)) * (1024 * 1024 // 256)  # 1 MiB
+		with open(path, "wb") as f:
+		    f.write(data)
+		fd = os.open(path, os.O_RDWR)
+		size = os.fstat(fd).st_size
+		PH = 0x02 | 0x01  # PUNCH_HOLE | KEEP_SIZE
+		fcntl.fallocate(fd, PH, 1000, 3000)
+		assert os.fstat(fd).st_size == size
+		got = os.pread(fd, size, 0)
+		assert got[:1000] == data[:1000]
+		assert got[1000:4000] == b"\0" * 3000, got[1000:1010]
+		assert got[4000:] == data[4000:]
+		fcntl.fallocate(fd, PH, 0, 2500)
+		got = os.pread(fd, size, 0)
+		assert got[:4000] == b"\0" * 4000
+		assert got[4000:] == data[4000:]
+		fcntl.fallocate(fd, PH, size + 4096, 8192)
+		assert os.fstat(fd).st_size == size
+		try:
+		    fcntl.fallocate(fd, 0, 0, 4096)
+		    raise AssertionError("mode 0 succeeded")
+		except OSError as e:
+		    assert e.errno == errno.EOPNOTSUPP, e
+		assert os.pwrite(fd, b"rewrite", 1500) == 7
+		assert os.pread(fd, 7, 1500) == b"rewrite"
+		os.close(fd)
+	PY
 	# Last-unlink reclaim (module param, default off): page-aligned extents
 	# return backing blocks, while hardlinks and open fds keep their data.
 	stamp "== $label: punch on unlink =="
