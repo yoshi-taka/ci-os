@@ -329,7 +329,8 @@ run_mode() {
 		os.setxattr(p, "user.alpha", b"one")
 		os.setxattr(p, "user.beta", b"two" * 100)
 		assert os.getxattr(p, "user.alpha") == b"one"
-		assert sorted(os.listxattr(p)) == ["user.alpha", "user.beta"]
+		got = sorted(os.listxattr(p))
+		assert got == ["user.alpha", "user.beta"], got
 		os.setxattr(p, "user.alpha", b"ONE")
 		assert os.getxattr(p, "user.alpha") == b"ONE"
 		try:
