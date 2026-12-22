@@ -230,6 +230,51 @@ run_mode() {
 		os.close(fd)
 	PY
 	[ "$("$MNT/y")" = create-ok ] || fail "$label exec y"
+	# A write by a non-privileged user to a setuid file goes through
+	# file_modified -> file_remove_privs -> notify_change, which requires
+	# i_rwsem. Missing it triggers WARN_ON_ONCE(!inode_is_locked(inode)).
+	stamp "== $label: write to setuid file =="
+	printf 'suid\n' > "$MNT/suid" || fail "$label write suid"
+	chown 65534:65534 "$MNT/suid" || fail "$label chown suid"
+	chmod 4755 "$MNT/suid" || fail "$label chmod suid"
+	setpriv --reuid=65534 --regid=65534 --clear-groups \
+		sh -c "printf 'more\n' >> '$MNT/suid'" || fail "$label append suid"
+	[ ! -u "$MNT/suid" ] || fail "$label setuid not cleared"
+	rm -f "$MNT/suid"
+	# POSIX timestamp updates. pjdfstest found the create/mkdir/symlink/link
+	# parent-directory updates and the link/truncate inode ctime missing.
+	stamp "== $label: timestamp updates =="
+	python3 - "$MNT" <<-'PY' || fail "$label timestamp updates"
+		import os, sys, time
+		d = sys.argv[1]
+		def snap(p):
+		    s = os.stat(p)
+		    return s.st_mtime_ns, s.st_ctime_ns
+		def check(what, op, p=d):
+		    before = snap(p)
+		    time.sleep(0.05)
+		    op()
+		    after = snap(p)
+		    assert after[0] > before[0] and after[1] > before[1], \
+		        (what, before, after)
+		f = os.path.join(d, "ts-file")
+		check("create", lambda: os.close(
+		    os.open(f, os.O_CREAT | os.O_WRONLY, 0o644)))
+		check("mkdir", lambda: os.mkdir(os.path.join(d, "ts-dir")))
+		check("symlink", lambda: os.symlink(
+		    "target", os.path.join(d, "ts-link")))
+		check("link", lambda: os.link(f, os.path.join(d, "ts-hard")))
+		before = snap(f)[1]
+		time.sleep(0.05)
+		os.link(f, os.path.join(d, "ts-hard2"))
+		assert snap(f)[1] > before, "link did not update inode ctime"
+		check("unlink", lambda: os.unlink(os.path.join(d, "ts-hard")))
+		check("rmdir", lambda: os.rmdir(os.path.join(d, "ts-dir")))
+		check("truncate", lambda: os.truncate(f, 123), p=f)
+		os.unlink(os.path.join(d, "ts-hard2"))
+		os.unlink(os.path.join(d, "ts-link"))
+		os.unlink(f)
+	PY
 	# Hard links: cargo hard-links build artifacts and falls back to
 	# copying files when link() is unsupported.
 	stamp "== $label: hard link =="

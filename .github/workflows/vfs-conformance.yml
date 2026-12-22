@@ -1,0 +1,136 @@
+name: vfs-conformance
+
+# External POSIX conformance audit (xfstests fsx/fsstress, pjdfstest) on
+# tmpdskfs with an ext4 control on the same runner. Audit-only; not part of
+# the release-candidate path.
+on:
+  push:
+    branches: ["conformance/**"]
+    paths:
+      - ".github/workflows/vfs-conformance.yml"
+      - "experiments/bench/posix_conformance.sh"
+      - "experiments/rust-freestanding/vfs_probe/**"
+      - "experiments/rust-fs/crates/tmpdskfs-engine/**"
+      - "experiments/rust-fs/crates/tmpdskfs-engine-kernel/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  conformance:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+            rust_target: x86_64-unknown-none
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            rust_target: aarch64-unknown-none
+    name: conformance-${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - name: install tools and headers
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential autoconf automake \
+            libtool libtool-bin perl time util-linux bc pkg-config gettext \
+            uuid-dev libacl1-dev xfslibs-dev xfsprogs \
+            "linux-headers-$(uname -r)"
+          sudo apt-get install -y -qq libaio-dev liburing-dev libcap-dev \
+            libgdbm-dev zlib1g-dev libssl-dev || true
+
+      - name: build module and conformance tools
+        run: |
+          make -C experiments/rust-freestanding/vfs_probe
+          # Pin the external suites so a result can be reproduced from the
+          # report. Both are the commits used by the first green audit.
+          git clone -q https://git.kernel.org/pub/scm/fs/xfs/xfstests-dev.git /tmp/xfstests-dev
+          git -C /tmp/xfstests-dev checkout -q 71641219a506ac62bfa231592394265ca812670e
+          make -C /tmp/xfstests-dev -j2 -k > /tmp/xfstests-build.log 2>&1 || true
+          test -x /tmp/xfstests-dev/ltp/fsx -a -x /tmp/xfstests-dev/ltp/fsstress || {
+            tail -80 /tmp/xfstests-build.log; exit 1; }
+          git clone -q https://github.com/pjd/pjdfstest.git /tmp/pjdfstest
+          git -C /tmp/pjdfstest checkout -q 85a8aea9e685999ef0540392fd80535f873d7ff7
+          # The special-file type matrices cascade into ENOENT once mkfifo /
+          # mknod fail, hiding the result for regular files, directories and
+          # symlinks. Special files are a documented unsupported surface and
+          # are skipped, not made to pass.
+          find /tmp/pjdfstest/tests -name '*.t' -exec sed -i \
+            -e 's/fifo block char socket //g' \
+            -e 's/fifo block char socket//g' {} +
+          # test_check() prints only the subtest number on failure; include the
+          # condition so a failure is attributable without a verbose rerun.
+          sed -i 's|echo "not ok ${ntest}"|echo "not ok ${ntest} - test_check $*"|' \
+            /tmp/pjdfstest/tests/misc.sh
+          cd /tmp/pjdfstest
+          autoreconf -ifs
+          ./configure
+          make pjdfstest CFLAGS="-O2 -Wno-error"
+
+      - name: measure tmpdskfs
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            FSX=/tmp/xfstests-dev/ltp/fsx \
+            FSSTRESS=/tmp/xfstests-dev/ltp/fsstress \
+            PJDFSTEST_DIR=/tmp/pjdfstest \
+            bash -euxo pipefail <<'EOF'
+          WORK="$PWD/conf-work"
+          OUT="$PWD/conformance-${{ matrix.arch }}"
+          rm -rf "$WORK"; mkdir -p "$WORK/mnt" "$OUT/tmpdskfs"
+          truncate -s 2G "$WORK/backing.img"
+          insmod experiments/rust-freestanding/vfs_probe/tmpdskfs.ko
+          mount -t tmpdskfs "$WORK/backing.img" "$WORK/mnt"
+          dmesg -c > /dev/null || true
+          bash experiments/bench/posix_conformance.sh \
+            "$WORK/mnt" tmpdskfs "$OUT/tmpdskfs"
+          dmesg > "$OUT/tmpdskfs/dmesg.txt" || true
+          umount "$WORK/mnt"
+          rmmod tmpdskfs
+          if grep -E 'WARNING:|BUG:|Oops|general protection|Unable to handle' \
+              "$OUT/tmpdskfs/kernel-log.txt" "$OUT/tmpdskfs/dmesg.txt"; then
+            echo "kernel errors after tmpdskfs conformance"
+            exit 1
+          fi
+          EOF
+
+      - name: measure ext4 control
+        if: always()
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            FSX=/tmp/xfstests-dev/ltp/fsx \
+            FSSTRESS=/tmp/xfstests-dev/ltp/fsstress \
+            PJDFSTEST_DIR=/tmp/pjdfstest \
+            bash -euxo pipefail <<'EOF'
+          WORK="$PWD/conf-work"
+          OUT="$PWD/conformance-${{ matrix.arch }}"
+          mkdir -p "$WORK/ext4" "$OUT/ext4"
+          truncate -s 2G "$WORK/ext4.img"
+          mkfs.ext4 -F -q "$WORK/ext4.img"
+          mount -o loop "$WORK/ext4.img" "$WORK/ext4"
+          bash experiments/bench/posix_conformance.sh \
+            "$WORK/ext4" ext4 "$OUT/ext4"
+          umount "$WORK/ext4"
+          EOF
+
+      - name: fix artifact ownership
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "conformance-${{ matrix.arch }}" 2>/dev/null || true
+
+      - name: upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: conformance-${{ matrix.arch }}
+          path: conformance-${{ matrix.arch }}/
+          retention-days: 30
+          if-no-files-found: warn
