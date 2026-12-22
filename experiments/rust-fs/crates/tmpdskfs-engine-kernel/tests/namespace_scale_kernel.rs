@@ -168,3 +168,25 @@ fn scale() {
         }
     }
 }
+
+/// The product's chunk budget (vfs_probe_rust.rs NS_* consts): one directory
+/// must still reach 1M entries after the arena has already grown to a smaller
+/// workload's high-water mark (the real probe reuses one mount).
+#[test]
+#[ignore]
+fn product_table_capacity() {
+    type ProdNs = KernelNamespace<LeakSource, 2, 48, 2, 64, 2, 32>;
+
+    let mut ns = ProdNs::new(LeakSource).unwrap();
+    for round in [100_000u32, 1_000_000] {
+        let d = ns.mkdir(ROOT, b"d").unwrap();
+        for i in 0..round {
+            ns.create(d, format!("f{i:07}").as_bytes(), Kind::File)
+                .unwrap();
+        }
+        for i in 0..round {
+            ns.unlink(d, format!("f{i:07}").as_bytes()).unwrap();
+        }
+        ns.rmdir(ROOT, b"d").unwrap();
+    }
+}
