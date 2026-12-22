@@ -45,6 +45,8 @@ jobs:
             -v "$PWD/immich-work:/work" \
             -v "$PWD/immich-out:/out" \
             -v /tmp/immich-src:/immich-src:ro \
+            -v "$HOME/.rustup:/root/.rustup" \
+            -v "$HOME/.cargo:/root/.cargo" \
             -w /work \
             -e CI_OS_WORK=/work \
             -e IMMICH_REF=/immich-src \
@@ -52,7 +54,9 @@ jobs:
             --entrypoint bash \
             "$IMMICH_DEV_IMAGE" \
             -uc '
-              echo "PATH=$PATH"
+              export PATH=/root/.cargo/bin:$PATH
+              apt-get update -qq
+              apt-get install -y -qq time
               for c in pnpm node npm git time cargo rustc; do
                 printf "%s: " "$c"; command -v "$c" || echo missing
               done
