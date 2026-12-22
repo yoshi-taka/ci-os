@@ -50,6 +50,35 @@ for n in $NS; do
 	echo "linkbench fs=$label n=$n rm_rf_ms=$(ms "$t0" "$t1")"
 done
 
+# ---------------------------------------------------------------- punch A/B
+# 2 MiB files are page aligned, so a last unlink can release their blocks.
+# `sync` is inside the timed region: the point is writeback that never has to
+# happen, not just the unlink syscall.
+if [ -n "$params" ] && [ -e "$params/tmpdskfs_punch_hole" ]; then
+	for mode in 0 1; do
+		echo "$mode" > "$params/tmpdskfs_punch_hole"
+		rm -rf "$dir/pa"
+		mkdir -p "$dir/pa"
+		python3 - "$dir/pa" <<'PY'
+import os, sys
+d = sys.argv[1]
+for i in range(50):
+    with open(f"{d}/f{i}", "wb") as f:
+        f.write(bytes([i]) * (2 << 20))
+        f.flush()
+        os.fsync(f.fileno())
+PY
+		b0=$(stat -c %b "$backing" 2>/dev/null || echo 0)
+		t0=$(t)
+		rm -rf "$dir/pa"
+		sync
+		t1=$(t)
+		b1=$(stat -c %b "$backing" 2>/dev/null || echo 0)
+		echo "punch fs=$label mode=$mode delete_sync_ms=$(ms "$t0" "$t1") backing_blocks_before=$b0 after=$b1"
+	done
+	echo 0 > "$params/tmpdskfs_punch_hole"
+fi
+
 # ---------------------------------------------------------------- pnpm/npm
 command -v pnpm > /dev/null || { echo "pnpm missing, skip"; exit 0; }
 ws=$dir/ws
