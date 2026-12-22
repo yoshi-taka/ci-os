@@ -72,6 +72,9 @@ extern s64 tmpdskfs_write_set_size(u32 ctx, u64 ino, u64 size);
 extern s64 tmpdskfs_file_fsync_ranges(u32 ctx, u32 h, u32 skip, u32 max, u64 *off, u64 *len, u32 *count, u8 *more);
 extern s64 tmpdskfs_extent_run(u32 ctx, u32 h, u64 pos, u64 *out_off, u64 *out_len);
 extern void tmpdskfs_truncate_file(u32 ctx, u32 h, u64 ino, u64 size);
+extern s64 tmpdskfs_punch_file(u32 ctx, u32 h, u64 off, u64 len,
+			    u64 *out_off, u64 *out_len, u32 max,
+			    u32 *out_count, u8 *out_more);
 
 extern u64 tmpdskfs_ns_root(u32 ctx);
 extern u64 tmpdskfs_ns_lookup(u32 ctx, u64 parent, const u8 *name, size_t len);
@@ -1299,6 +1302,79 @@ static ssize_t tmpdskfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	return ret;
 }
 
+/*
+ * fallocate: only hole punch is supported. Mode 0 would have to reserve real
+ * space; the data path allocates lazily, so claiming success would be a lie.
+ * Direct mappings pin backing folios that truncation cannot unmap from the
+ * tmpdskfs inode, so a busy mount gets -EBUSY instead of a freed page that is
+ * still mapped.
+ */
+static long tmpdskfs_fallocate(struct file *file, int mode, loff_t offset,
+			      loff_t len)
+{
+	struct inode *inode = file_inode(file);
+	struct tmpdskfs_mount *m = inode->i_sb->s_fs_info;
+	u32 ctx = tmpdskfs_ctx(inode->i_sb);
+	loff_t end = offset + len;
+	long ret;
+
+	if ((mode & FALLOC_FL_MODE_MASK) != FALLOC_FL_PUNCH_HOLE)
+		return -EOPNOTSUPP;
+	if (!m || !tmpdskfs_has_handle(inode))
+		return -EIO;
+	if (offset >= i_size_read(inode))
+		return 0;
+	if (end > i_size_read(inode))
+		end = i_size_read(inode);
+
+	inode_lock(inode);
+	ret = file_modified(file);
+	if (ret)
+		goto out_unlock;
+	if (!down_write_trylock(&m->direct_lock)) {
+		ret = -EBUSY;
+		goto out_unlock;
+	}
+	ret = filemap_write_and_wait_range(inode->i_mapping, offset, end - 1);
+	if (ret)
+		goto out_direct;
+	truncate_pagecache_range(inode, offset, end - 1);
+	while (offset < end) {
+		u64 offs[64], lens[64];
+		u32 n = 0, i;
+		u8 more = 0;
+		s64 r = tmpdskfs_punch_file(ctx, tmpdskfs_handle(inode),
+					   (u64)offset, (u64)(end - offset),
+					   offs, lens, 64, &n, &more);
+
+		if (r < 0) {
+			ret = (long)r;
+			break;
+		}
+		for (i = 0; i < n; i++) {
+			bool priv = offs[i] >= TMPDSKFS_BASE_LIMIT;
+			u64 off = priv ? offs[i] - TMPDSKFS_BASE_LIMIT : offs[i];
+			struct file *bf = tmpdskfs_file_for(m, priv);
+
+			if (!bf || !lens[i])
+				continue;
+			invalidate_mapping_pages(file_inode(bf)->i_mapping,
+						 off >> PAGE_SHIFT,
+						 (off + lens[i] - 1) >> PAGE_SHIFT);
+			vfs_fallocate(bf,
+				      FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
+				      (loff_t)off, (loff_t)lens[i]);
+		}
+		if (!more)
+			break;
+	}
+out_direct:
+	up_write(&m->direct_lock);
+out_unlock:
+	inode_unlock(inode);
+	return ret;
+}
+
 static int tmpdskfs_fsync(struct file *file, loff_t start, loff_t end, int datasync)
 {
 	struct super_block *sb = file_inode(file)->i_sb;
@@ -1607,6 +1683,7 @@ static const struct file_operations tmpdskfs_file_operations = {
 	.splice_write = iter_file_splice_write,
 	.mmap = tmpdskfs_mmap,
 	.fsync = tmpdskfs_fsync,
+	.fallocate = tmpdskfs_fallocate,
 	.llseek = generic_file_llseek,
 };
 

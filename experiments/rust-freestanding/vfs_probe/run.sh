@@ -380,6 +380,67 @@ run_mode() {
 		    assert os.pread(fd, 8, i * 8192) == want, i
 		os.close(fd)
 	PY
+	# fallocate punch hole: the range becomes a hole, size is kept, a
+	# straddling extent is split, and unsupported modes are rejected rather
+	# than faked.
+		stamp "== $label: fallocate punch =="
+		python3 - "$MNT/fp" "$RIMG" <<-'PY' || fail "$label fallocate punch"
+		import ctypes, errno, os, sys
+		path, img = sys.argv[1:]
+		libc = ctypes.CDLL(None, use_errno=True)
+		def fallocate(fd, mode, off, length):
+		    r = libc.fallocate(fd, mode, ctypes.c_longlong(off),
+		                       ctypes.c_longlong(length))
+		    if r != 0:
+		        e = ctypes.get_errno()
+		        raise OSError(e, os.strerror(e))
+		data = bytes(range(256)) * (1024 * 1024 // 256)  # 1 MiB
+		with open(path, "wb") as f:
+		    f.write(data)
+		fd = os.open(path, os.O_RDWR)
+		size = os.fstat(fd).st_size
+		PH = 0x02 | 0x01  # PUNCH_HOLE | KEEP_SIZE
+		fallocate(fd, PH, 1000, 3000)
+		assert os.fstat(fd).st_size == size
+		got = os.pread(fd, size, 0)
+		assert got[:1000] == data[:1000]
+		assert got[1000:4000] == b"\0" * 3000, got[1000:1010]
+		assert got[4000:] == data[4000:]
+		fallocate(fd, PH, 0, 2500)
+		got = os.pread(fd, size, 0)
+		assert got[:4000] == b"\0" * 4000
+		assert got[4000:] == data[4000:]
+		fallocate(fd, PH, size + 4096, 8192)
+		assert os.fstat(fd).st_size == size
+		try:
+		    fallocate(fd, 0, 0, 4096)
+		    raise AssertionError("mode 0 succeeded")
+		except OSError as e:
+		    assert e.errno == errno.EOPNOTSUPP, e
+		assert os.pwrite(fd, b"rewrite", 1500) == 7
+		assert os.pread(fd, 7, 1500) == b"rewrite"
+		os.close(fd)
+		# A fully covered, page-aligned range is returned to the backing
+		# file while its neighbours stay intact. Punch 256 KiB so the
+		# freed data dominates host extent-tree metadata.
+		p2 = path + "-aligned"
+		with open(p2, "wb") as f:
+		    f.write(data)
+		    f.flush()
+		    os.fsync(f.fileno())
+		b0 = os.stat(img).st_blocks
+		fd = os.open(p2, os.O_RDWR)
+		plen = 256 * 1024
+		fallocate(fd, PH, 4096, plen)
+		os.fsync(fd)
+		assert os.pread(fd, 4096, 0) == data[:4096]
+		assert os.pread(fd, plen, 4096) == b"\0" * plen
+		assert os.pread(fd, 4096, 4096 + plen) == data[4096 + plen:8192 + plen]
+		os.close(fd)
+		os.sync()
+		b1 = os.stat(img).st_blocks
+		assert b1 + 400 <= b0, (b0, b1)
+	PY
 	# Last-unlink reclaim (module param, default off): page-aligned extents
 	# return backing blocks, while hardlinks and open fds keep their data.
 	stamp "== $label: punch on unlink =="

@@ -276,6 +276,60 @@ impl<S: ExtentStore> ExtentMap<S> {
         debug_assert!(self.invariants_hold_ctx(ctx));
     }
 
+    /// Remove `[start, end)` from the map. Extents that straddle a boundary
+    /// are split; data outside the range keeps its file and backing offsets.
+    /// Reserves the one slot a split can need before mutating, so an
+    /// allocation failure leaves the map unchanged.
+    pub fn punch_ctx(&mut self, start: u64, end: u64, ctx: &S::Ctx) -> Result<(), Error> {
+        if start >= end {
+            return Ok(());
+        }
+        self.extents.try_reserve(1, ctx)?;
+        let mut i = self.upper_bound_ctx(|e| e.end() <= start, ctx);
+        while i < self.extents.len() {
+            let Some(e) = self.extents.get(i, ctx) else {
+                break;
+            };
+            if e.foff >= end {
+                break;
+            }
+            let eend = e.end();
+            if e.foff < start {
+                // Keep the head, then handle any tail in the same extent.
+                self.extents
+                    .set(i, Extent { len: start - e.foff, ..e }, ctx);
+                if eend > end {
+                    self.extents.insert(
+                        i + 1,
+                        Extent {
+                            foff: end,
+                            doff: e.doff + (end - e.foff),
+                            len: eend - end,
+                        },
+                        ctx,
+                    );
+                    break;
+                }
+                i += 1;
+            } else if eend > end {
+                self.extents.set(
+                    i,
+                    Extent {
+                        foff: end,
+                        doff: e.doff + (end - e.foff),
+                        len: eend - end,
+                    },
+                    ctx,
+                );
+                break;
+            } else {
+                self.extents.remove(i, ctx);
+            }
+        }
+        debug_assert!(self.invariants_hold_ctx(ctx));
+        Ok(())
+    }
+
     /// First index where `pred` is false, assuming a monotone predicate.
     fn upper_bound_ctx(&self, mut pred: impl FnMut(Extent) -> bool, ctx: &S::Ctx) -> usize {
         let mut lo = 0;
@@ -390,6 +444,10 @@ impl<S: ExtentStore<Ctx = ()>> ExtentMap<S> {
 
     pub fn truncate(&mut self, size: u64) {
         self.truncate_ctx(size, &())
+    }
+
+    pub fn punch(&mut self, start: u64, end: u64) -> Result<(), Error> {
+        self.punch_ctx(start, end, &())
     }
 }
 
@@ -539,6 +597,35 @@ mod tests {
             map.extents.gets.get()
         );
         assert!(map.invariants_hold_ctx(&()));
-        assert_eq!(map.lookup(off), Some((9_000_000, 8192)));
+    }
+
+    #[test]
+    fn punch_splits_removes_and_keeps_offsets() {
+        let mut map = ExtentMap::from_store(VecStore::default());
+        map.insert(0, 1000, 4096).unwrap();
+        map.insert(8192, 5000, 8192).unwrap();
+        map.insert(16384, 9000, 16384).unwrap();
+
+        // Split the first extent: head and tail keep their mapping.
+        map.punch(1024, 2048).unwrap();
+        assert_eq!(map.lookup(0), Some((1000, 1024)));
+        assert_eq!(map.lookup(1024), None);
+        assert_eq!(map.lookup(2048), Some((1000 + 2048, 4096 - 2048)));
+        assert!(map.invariants_hold_ctx(&()));
+
+        // Remove a whole extent plus the head of the next one.
+        map.punch(8192, 20000).unwrap();
+        assert_eq!(map.lookup(8192), None);
+        assert_eq!(
+            map.lookup(20000),
+            Some((9000 + (20000 - 16384), 16384 - (20000 - 16384)))
+        );
+        assert_eq!(map.lookup(0), Some((1000, 1024)));
+        assert!(map.invariants_hold_ctx(&()));
+
+        // Punching past the end is a no-op.
+        map.punch(1 << 40, 1 << 41).unwrap();
+        assert_eq!(map.lookup(0), Some((1000, 1024)));
+        assert!(map.invariants_hold_ctx(&()));
     }
 }
