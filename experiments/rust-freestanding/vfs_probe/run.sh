@@ -350,25 +350,29 @@ run_mode() {
 		assert os.getxattr(p, "user.alpha") == b"ONE"
 		os.unlink(p)
 	PY
-	stamp "== $label: overlayfs upper =="
-	mkdir -p "$MNT/ovl/lower" "$MNT/ovl/upper" "$MNT/ovl/work" \
-		"$MNT/ovl/merged"
-	printf 'lower\n' > "$MNT/ovl/lower/base" || fail "$label ovl lower"
-	mount -t overlay overlay \
-		-o "lowerdir=$MNT/ovl/lower,upperdir=$MNT/ovl/upper,workdir=$MNT/ovl/work" \
-		"$MNT/ovl/merged" || fail "$label overlay mount"
-	[ "$(cat "$MNT/ovl/merged/base")" = lower ] || fail "$label ovl read lower"
-	printf 'upper\n' > "$MNT/ovl/merged/new" || fail "$label ovl write"
-	[ -f "$MNT/ovl/upper/new" ] || fail "$label ovl upper entry"
-	# Writing a lower file forces a copy-up into the upper layer.
-	printf 'more\n' >> "$MNT/ovl/merged/base" || fail "$label ovl copy-up"
-	[ "$(cat "$MNT/ovl/merged/base")" = "$(printf 'lower\nmore')" ] || \
-		fail "$label ovl copy-up read"
-	[ -f "$MNT/ovl/upper/base" ] || fail "$label ovl copy-up entry"
-	mkdir "$MNT/ovl/merged/dir" || fail "$label ovl mkdir"
-	mv "$MNT/ovl/merged/new" "$MNT/ovl/merged/renamed" || fail "$label ovl rename"
-	[ -f "$MNT/ovl/upper/renamed" ] || fail "$label ovl rename entry"
-	umount "$MNT/ovl/merged" || fail "$label overlay umount"
+	if grep -qw overlay /proc/filesystems; then
+		stamp "== $label: overlayfs upper =="
+		mkdir -p "$MNT/ovl/lower" "$MNT/ovl/upper" "$MNT/ovl/work" \
+			"$MNT/ovl/merged"
+		printf 'lower\n' > "$MNT/ovl/lower/base" || fail "$label ovl lower"
+		mount -t overlay overlay \
+			-o "lowerdir=$MNT/ovl/lower,upperdir=$MNT/ovl/upper,workdir=$MNT/ovl/work" \
+			"$MNT/ovl/merged" || fail "$label overlay mount"
+		[ "$(cat "$MNT/ovl/merged/base")" = lower ] || fail "$label ovl read lower"
+		printf 'upper\n' > "$MNT/ovl/merged/new" || fail "$label ovl write"
+		[ -f "$MNT/ovl/upper/new" ] || fail "$label ovl upper entry"
+		# Writing a lower file forces a copy-up into the upper layer.
+		printf 'more\n' >> "$MNT/ovl/merged/base" || fail "$label ovl copy-up"
+		[ "$(cat "$MNT/ovl/merged/base")" = "$(printf 'lower\nmore')" ] || \
+			fail "$label ovl copy-up read"
+		[ -f "$MNT/ovl/upper/base" ] || fail "$label ovl copy-up entry"
+		mkdir "$MNT/ovl/merged/dir" || fail "$label ovl mkdir"
+		mv "$MNT/ovl/merged/new" "$MNT/ovl/merged/renamed" || fail "$label ovl rename"
+		[ -f "$MNT/ovl/upper/renamed" ] || fail "$label ovl rename entry"
+		umount "$MNT/ovl/merged" || fail "$label overlay umount"
+	else
+		echo "overlayfs not available; skip overlay upper test"
+	fi
 	# Symlinks: pnpm links node_modules entries to its virtual store.
 	stamp "== $label: symlink =="
 	printf 'target\n' > "$MNT/t1" || fail "$label write t1"
