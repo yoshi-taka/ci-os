@@ -2145,8 +2145,8 @@ static ssize_t tmpdskfs_listxattr(struct dentry *dentry, char *list,
 			nl, vl, nl, n);
 		need += nl;
 	}
-	pr_info("tmpdskfs: xattr list total=%zd need=%zu list=%d\n",
-		total, need, list != NULL);
+	pr_info("tmpdskfs: xattr list total=%zd need=%zu list=%d size=%zu used=%zu\n",
+		total, need, list != NULL, size, used);
 	if (!list) {
 		ret = need;
 	} else if (size < need) {
