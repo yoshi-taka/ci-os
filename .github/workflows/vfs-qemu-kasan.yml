@@ -23,7 +23,7 @@ jobs:
   kernel:
     name: qemu-kasan-kernel
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 180
     steps:
       - name: install tools
         run: |
@@ -34,7 +34,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /tmp/linux
-          key: qemu-kasan-v7.0-k1
+          key: qemu-kasan-v7.0-k2
       - name: build x86_64 kernel with KASAN and lockdep
         run: |
           if [ ! -d /tmp/linux ]; then
@@ -55,13 +55,13 @@ jobs:
           fi
           grep -E 'CONFIG_(KASAN|PROVE_LOCKING|LOCKDEP|MODULES|9P_FS|NET_9P_VIRTIO)=' \
             /tmp/linux/.config
-          make -C /tmp/linux ARCH=x86_64 -j"$(nproc)" bzImage
+          make -C /tmp/linux ARCH=x86_64 -j"$(nproc)"
 
   probe:
     name: qemu-kasan-x86_64
     needs: kernel
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
 
@@ -80,24 +80,12 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /tmp/linux
-          key: qemu-kasan-v7.0-k1
+          key: qemu-kasan-v7.0-k2
 
       - name: build module and initramfs
         run: |
-          test -f /tmp/linux/arch/x86/boot/bzImage || {
+          test -f /tmp/linux/arch/x86/boot/bzImage -a -s /tmp/linux/Module.symvers || {
             echo "QEMU kernel cache missing"; exit 1; }
-          # bzImage does not run modpost, so Module.symvers is absent. The
-          # vmlinux side is already built: generate vmlinux.symvers from it
-          # and use it as the external-module symbol table.
-          make -C /tmp/linux ARCH=x86_64 -j"$(nproc)" vmlinux.o
-          make -C /tmp/linux ARCH=x86_64 modpost || true
-          if [ ! -s /tmp/linux/Module.symvers ]; then
-            cp /tmp/linux/vmlinux.symvers /tmp/linux/Module.symvers 2>/dev/null || true
-          fi
-          if [ ! -s /tmp/linux/Module.symvers ]; then
-            make -C /tmp/linux ARCH=x86_64 -j"$(nproc)" modules
-          fi
-          test -s /tmp/linux/Module.symvers
           make -C experiments/rust-freestanding/vfs_probe \
             KDIR=/tmp/linux KCFLAGS=-Wno-error -j"$(nproc)"
           modinfo experiments/rust-freestanding/vfs_probe/tmpdskfs.ko
