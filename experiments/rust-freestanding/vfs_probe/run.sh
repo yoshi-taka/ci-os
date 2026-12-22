@@ -230,6 +230,17 @@ run_mode() {
 		os.close(fd)
 	PY
 	[ "$("$MNT/y")" = create-ok ] || fail "$label exec y"
+	# A write by a non-privileged user to a setuid file goes through
+	# file_modified -> file_remove_privs -> notify_change, which requires
+	# i_rwsem. Missing it triggers WARN_ON_ONCE(!inode_is_locked(inode)).
+	stamp "== $label: write to setuid file =="
+	printf 'suid\n' > "$MNT/suid" || fail "$label write suid"
+	chown 65534:65534 "$MNT/suid" || fail "$label chown suid"
+	chmod 4755 "$MNT/suid" || fail "$label chmod suid"
+	setpriv --reuid=65534 --regid=65534 --clear-groups \
+		sh -c "printf 'more\n' >> '$MNT/suid'" || fail "$label append suid"
+	[ ! -u "$MNT/suid" ] || fail "$label setuid not cleared"
+	rm -f "$MNT/suid"
 	# Hard links: cargo hard-links build artifacts and falls back to
 	# copying files when link() is unsupported.
 	stamp "== $label: hard link =="

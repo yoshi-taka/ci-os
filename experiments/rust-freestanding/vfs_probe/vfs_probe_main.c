@@ -1225,7 +1225,7 @@ static ssize_t tmpdskfs_write_iter_direct(struct kiocb *iocb,
 	return 0;
 }
 
-static ssize_t tmpdskfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
+static ssize_t tmpdskfs_write_iter_locked(struct kiocb *iocb, struct iov_iter *from)
 {
 	struct inode *inode = file_inode(iocb->ki_filp);
 	ssize_t ret = generic_write_checks(iocb, from);
@@ -1281,6 +1281,22 @@ static ssize_t tmpdskfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 		unmap_mapping_range(inode->i_mapping, start, pos - start, 1);
 	iocb->ki_pos = pos;
 	return done ? done : ret;
+}
+
+/*
+ * The VFS does not take i_rwsem for ->write_iter; the filesystem must.
+ * file_modified() -> file_remove_privs() -> notify_change() warns without it,
+ * and generic_write_checks() updates ki_pos/i_size under the same lock.
+ */
+static ssize_t tmpdskfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
+{
+	struct inode *inode = file_inode(iocb->ki_filp);
+	ssize_t ret;
+
+	inode_lock(inode);
+	ret = tmpdskfs_write_iter_locked(iocb, from);
+	inode_unlock(inode);
+	return ret;
 }
 
 static int tmpdskfs_fsync(struct file *file, loff_t start, loff_t end, int datasync)
