@@ -43,7 +43,11 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq build-essential autoconf automake \
-            libtool perl time util-linux "linux-headers-$(uname -r)"
+            libtool libtool-bin perl time util-linux bc pkg-config gettext \
+            uuid-dev libacl1-dev xfslibs-dev xfsprogs \
+            "linux-headers-$(uname -r)"
+          sudo apt-get install -y -qq libaio-dev liburing-dev libcap-dev \
+            libgdbm-dev zlib1g-dev libssl-dev || true
 
       - name: build module and conformance tools
         run: |
@@ -56,7 +60,7 @@ jobs:
           cd /tmp/pjdfstest
           autoreconf -ifs
           ./configure
-          make pjdfstest
+          make pjdfstest CFLAGS="-O2 -Wno-error"
 
       - name: measure tmpdskfs
         run: |
