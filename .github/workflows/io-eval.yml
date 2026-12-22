@@ -1,0 +1,126 @@
+name: io-eval
+
+# Focused read / fsync / write-phase investigation and revision audit.
+# Every job validates exit status and raw artifacts before the job ends.
+on:
+  workflow_dispatch:
+    inputs:
+      sync_iters:
+        description: "fsync/write iterations per sync probe"
+        default: "200"
+      read_mb:
+        description: "sequential read file size in MiB"
+        default: "512"
+
+permissions:
+  contents: read
+
+jobs:
+  revision-audit:
+    name: revision-audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+      - name: build current and 4cb28eb modules and audit features
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential "linux-headers-$(uname -r)"
+          OUT=revision-audit
+          mkdir -p "$OUT"
+          make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
+          cp experiments/rust-freestanding/vfs_probe/tmpdskfs.ko "$OUT/current.ko"
+          rm -rf /tmp/old-4cb28eb && mkdir -p /tmp/old-4cb28eb
+          git archive 4cb28eb | tar -x -C /tmp/old-4cb28eb
+          make -j"$(nproc)" -C /tmp/old-4cb28eb/experiments/rust-freestanding/vfs_probe
+          cp /tmp/old-4cb28eb/experiments/rust-freestanding/vfs_probe/rustfs_probe.ko "$OUT/old-4cb28eb.ko"
+          {
+            echo "current_commit=$(git rev-parse HEAD)"
+            echo "old_commit=$(git rev-parse 4cb28eb)"
+            echo "old_merge_base=$(git merge-base 4cb28eb HEAD)"
+            echo "kernel=$(uname -r) arch=$(uname -m)"
+            for k in current old-4cb28eb; do
+              echo "${k}_sha256=$(sha256sum "$OUT/$k.ko" | cut -d' ' -f1)"
+              echo "${k}_name=$(modinfo -F name "$OUT/$k.ko")"
+              echo "${k}_rev_key_value=$(modinfo "$OUT/$k.ko" | grep -E 'fs_rev|vermagic' | tr '\n' ';')"
+              echo "${k}_size=$(stat -c %s "$OUT/$k.ko")"
+            done
+            echo "-- feature audit current --"
+            for p in 'BlockStore' 'lru' 'read_iter_direct' 'bounce' 'fsync_range' 'vfs_fsync_range' 'direct_fault' 'fault_around' 'sparse' 'direct_write_prepare' 'INLINE_EXTENTS'; do
+              printf '%s current=%s old=%s\n' "$p" "$(grep -Rci -- "$p" experiments/rust-freestanding/vfs_probe/vfs_probe_main.c experiments/rust-freestanding/vfs_probe/vfs_probe_rust.rs | awk -F: '{s+=$2} END{print s+0}')" "$(grep -Rci -- "$p" /tmp/old-4cb28eb/experiments/rust-freestanding/vfs_probe/vfs_probe_main.c /tmp/old-4cb28eb/experiments/rust-freestanding/vfs_probe/vfs_probe_rust.rs | awk -F: '{s+=$2} END{print s+0}')"
+            done
+          } > "$OUT/revision-audit.txt"
+          cat "$OUT/revision-audit.txt"
+          test -s "$OUT/current.ko" && test -s "$OUT/old-4cb28eb.ko"
+      - name: validate revision audit
+        run: |
+          set -euo pipefail
+          test -s revision-audit/revision-audit.txt
+          grep -q '^current_sha256=' revision-audit/revision-audit.txt
+          grep -q '^old-4cb28eb_sha256=' revision-audit/revision-audit.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: revision-audit
+          path: revision-audit/
+          retention-days: 30
+          if-no-files-found: error
+
+  io-eval:
+    name: io-eval-${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: x86_64 }
+          - { runner: ubuntu-24.04-arm, arch: arm64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.arch == 'arm64' && 'aarch64-unknown-none' || 'x86_64-unknown-none' }}
+      - name: build module and io_probe
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential util-linux procps e2fsprogs time
+          sudo apt-get install -y -qq "linux-headers-$(uname -r)" || true
+          make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
+          cc -O2 -Wall -Wextra -o experiments/bench/io_probe experiments/bench/io_probe.c
+      - name: run io evaluation
+        id: run
+        continue-on-error: true
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            READ_SIZE=$(( ${{ inputs.read_mb || '512' }} * 1024 * 1024 )) \
+            SYNC_ITERS="${{ inputs.sync_iters || '200' }}" \
+            bash experiments/bench/io_eval.sh "io-eval-${{ matrix.arch }}"
+          sudo chown -R "$(id -u):$(id -g)" "io-eval-${{ matrix.arch }}" || true
+      - name: upload raw io evaluation
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: io-eval-${{ matrix.arch }}
+          path: io-eval-${{ matrix.arch }}/
+          retention-days: 30
+          if-no-files-found: error
+      - name: validate io evaluation output
+        if: always()
+        run: |
+          set -euo pipefail
+          OUT="io-eval-${{ matrix.arch }}"
+          test "${{ steps.run.outcome }}" = success
+          test -s "$OUT/validation.txt"
+          grep -q 'complete=true' "$OUT/validation.txt"
+          test -s "$OUT/loaded-module.txt"
+          test -s "$OUT/io-eval-raw.tar.gz"
+          ( cd "$OUT" && sha256sum -c manifest.sha256 )
+          echo "validated $OUT: $(cat "$OUT/validation.txt")"
