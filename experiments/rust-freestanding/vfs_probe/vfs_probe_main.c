@@ -1910,8 +1910,6 @@ static ssize_t tmpdskfs_xattr_load(struct inode *inode, void *buf, size_t cap)
 	n = tmpdskfs_read_kbuf_direct(m, ctx, h1 - 1, 0, &total, 4);
 	if (n != 4 || total < 4)
 		return -EIO;
-	pr_info("tmpdskfs: xattr load ino=%lu h1=%u total=%u\n",
-		inode->i_ino, h1, total);
 	if (total > cap)
 		return -ERANGE;
 	n = tmpdskfs_read_kbuf_direct(m, ctx, h1 - 1, 0, buf, total);
@@ -2141,12 +2139,8 @@ static ssize_t tmpdskfs_listxattr(struct dentry *dentry, char *list,
 		if (nl > 8 && !memcmp(n, XATTR_TRUSTED_PREFIX, 8) &&
 		    !capable(CAP_SYS_ADMIN))
 			continue;
-		pr_info("tmpdskfs: xattr list entry nl=%u vl=%u name=%.*s\n",
-			nl, vl, nl, n);
-		need += nl;
+		need += nl + 1; /* names are NUL separated */
 	}
-	pr_info("tmpdskfs: xattr list total=%zd need=%zu list=%d size=%zu used=%zu\n",
-		total, need, list != NULL, size, used);
 	if (!list) {
 		ret = need;
 	} else if (size < need) {
@@ -2158,7 +2152,8 @@ static ssize_t tmpdskfs_listxattr(struct dentry *dentry, char *list,
 			    !capable(CAP_SYS_ADMIN))
 				continue;
 			memcpy(list + used, n, nl);
-			used += nl;
+			list[used + nl] = '\0';
+			used += nl + 1;
 		}
 		ret = need;
 	}
