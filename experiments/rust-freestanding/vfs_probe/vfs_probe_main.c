@@ -134,12 +134,15 @@ struct tmpdskfs_mount {
 	bool clone;
 	struct tmpdskfs_backend *be;
 	/*
-	 * Each direct VMA holds this shared for its lifetime; punch takes it
-	 * exclusively. A backing folio mapped by such a VMA must never be
-	 * truncated: the VMA sits under the tmpdskfs inode, not the backing
-	 * inode's i_mmap, so the truncate path cannot unmap its PTE.
+	 * Backing folios mapped by a direct VMA must never be truncated: the
+	 * VMA sits under the tmpdskfs inode, not the backing inode's i_mmap,
+	 * so the truncate path cannot unmap its PTE. This short mutex guards
+	 * the counters below and is never held across a return to userspace
+	 * (holding a lock for the VMA lifetime trips lockdep).
 	 */
-	struct rw_semaphore direct_lock;
+	struct mutex direct_lock;
+	u32 direct_maps;
+	bool direct_punch;
 	struct list_head node;
 };
 
@@ -831,6 +834,33 @@ module_param_named(tmpdskfs_punch_hole, tmpdskfs_punch_hole, uint, 0644);
 MODULE_PARM_DESC(tmpdskfs_punch_hole,
 		 "release backing blocks when the last link to a file is removed");
 
+/*
+ * A punch may not run while a direct VMA maps backing folios. The mutex is
+ * only a guard for the counters, so it is released before returning to
+ * userspace; a VMA-lifetime lock would be flagged by lockdep.
+ */
+static bool tmpdskfs_direct_punch_begin(struct tmpdskfs_mount *m)
+{
+	if (!m)
+		return false;
+	if (!mutex_trylock(&m->direct_lock))
+		return false;
+	if (m->direct_maps || m->direct_punch) {
+		mutex_unlock(&m->direct_lock);
+		return false;
+	}
+	m->direct_punch = true;
+	return true;
+}
+
+static void tmpdskfs_direct_punch_end(struct tmpdskfs_mount *m)
+{
+	if (!m)
+		return;
+	m->direct_punch = false;
+	mutex_unlock(&m->direct_lock);
+}
+
 static void tmpdskfs_punch_ranges(struct tmpdskfs_mount *m, u32 ctx, u32 h)
 {
 	u32 skip = 0;
@@ -847,7 +877,7 @@ static void tmpdskfs_punch_ranges(struct tmpdskfs_mount *m, u32 ctx, u32 h)
 	/* A backing folio may span adjacent files; if a direct mapping of any
 	 * of them exists, truncating it would hit a mapped folio. New direct
 	 * mappings wait for the punch instead. */
-	if (!down_write_trylock(&m->direct_lock))
+	if (!tmpdskfs_direct_punch_begin(m))
 		return;
 	for (;;) {
 		u64 offs[32], lens[32];
@@ -881,7 +911,7 @@ static void tmpdskfs_punch_ranges(struct tmpdskfs_mount *m, u32 ctx, u32 h)
 			break;
 		skip += n;
 	}
-	up_write(&m->direct_lock);
+	tmpdskfs_direct_punch_end(m);
 }
 
 /* i_private holds aux = handle + 1, so handle 0 is a valid file. */
@@ -1332,7 +1362,7 @@ static long tmpdskfs_fallocate(struct file *file, int mode, loff_t offset,
 	ret = file_modified(file);
 	if (ret)
 		goto out_unlock;
-	if (!down_write_trylock(&m->direct_lock)) {
+	if (!tmpdskfs_direct_punch_begin(m)) {
 		ret = -EBUSY;
 		goto out_unlock;
 	}
@@ -1370,7 +1400,7 @@ static long tmpdskfs_fallocate(struct file *file, int mode, loff_t offset,
 			break;
 	}
 out_direct:
-	up_write(&m->direct_lock);
+	tmpdskfs_direct_punch_end(m);
 out_unlock:
 	inode_unlock(inode);
 	return ret;
@@ -1632,22 +1662,31 @@ static vm_fault_t tmpdskfs_direct_page_mkwrite(struct vm_fault *vmf)
 	return VM_FAULT_LOCKED;
 }
 
-/* One read reference per direct VMA: taken at mmap, copied on fork/split,
+/* One reference per direct VMA: taken at mmap, copied on fork/split,
  * dropped when the VMA goes away. */
 static void tmpdskfs_direct_open(struct vm_area_struct *vma)
 {
 	struct tmpdskfs_mount *m = file_inode(vma->vm_file)->i_sb->s_fs_info;
 
-	if (m)
-		down_read(&m->direct_lock);
+	if (!m)
+		return;
+	mutex_lock(&m->direct_lock);
+	m->direct_maps++;
+	mutex_unlock(&m->direct_lock);
 }
 
 static void tmpdskfs_direct_close(struct vm_area_struct *vma)
 {
 	struct tmpdskfs_mount *m = file_inode(vma->vm_file)->i_sb->s_fs_info;
 
-	if (m)
-		up_read(&m->direct_lock);
+	if (!m)
+		return;
+	mutex_lock(&m->direct_lock);
+	if (WARN_ON_ONCE(!m->direct_maps))
+		m->direct_maps = 0;
+	else
+		m->direct_maps--;
+	mutex_unlock(&m->direct_lock);
 }
 
 static const struct vm_operations_struct tmpdskfs_direct_vm_ops = {
@@ -1665,9 +1704,18 @@ static int tmpdskfs_mmap(struct file *file, struct vm_area_struct *vma)
 	if (S_ISREG(inode->i_mode) && m && m->be &&
 	    tmpdskfs_has_handle(inode) &&
 	    !((vma->vm_flags & VM_SHARED) && (vma->vm_flags & VM_MAYWRITE))) {
+		bool direct = false;
+
 		/* Never block under mmap_lock: if a punch is running, this
 		 * VMA uses the folio path instead. */
-		if (down_read_trylock(&m->direct_lock)) {
+		if (mutex_trylock(&m->direct_lock)) {
+			if (!m->direct_punch) {
+				m->direct_maps++;
+				direct = true;
+			}
+			mutex_unlock(&m->direct_lock);
+		}
+		if (direct) {
 			file_accessed(file);
 			vm_flags_set(vma, VM_MIXEDMAP);
 			vma->vm_ops = &tmpdskfs_direct_vm_ops;
@@ -3113,7 +3161,7 @@ static int tmpdskfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	m = kzalloc(sizeof(*m), GFP_KERNEL);
 	if (!m)
 		return -ENOMEM;
-	init_rwsem(&m->direct_lock);
+	mutex_init(&m->direct_lock);
 	sb->s_fs_info = m;
 
 	err = tmpdskfs_attach_image(&clone);
