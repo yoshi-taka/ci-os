@@ -51,6 +51,11 @@ jobs:
             timeout -k 10 300 bash experiments/rust-freestanding/vfs_probe/run.sh "vfs-probe-${{ matrix.arch }}"
           sudo chown -R "$(id -u):$(id -g)" "vfs-probe-${{ matrix.arch }}"
 
+      - name: fsync scope regression
+        run: |
+          cc -O2 -Wall -Wextra -o experiments/bench/io_probe experiments/bench/io_probe.c
+          sudo env "PATH=$PATH" "HOME=$HOME" bash experiments/bench/fsync_scope_check.sh
+
       - name: rust x18 ABI guard (arm64)
         if: matrix.arch == 'arm64'
         run: |
