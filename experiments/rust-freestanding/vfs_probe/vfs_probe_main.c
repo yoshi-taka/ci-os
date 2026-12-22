@@ -2141,8 +2141,12 @@ static ssize_t tmpdskfs_listxattr(struct dentry *dentry, char *list,
 		if (nl > 8 && !memcmp(n, XATTR_TRUSTED_PREFIX, 8) &&
 		    !capable(CAP_SYS_ADMIN))
 			continue;
+		pr_info("tmpdskfs: xattr list entry nl=%u vl=%u name=%.*s\n",
+			nl, vl, nl, n);
 		need += nl;
 	}
+	pr_info("tmpdskfs: xattr list total=%zd need=%zu list=%d\n",
+		total, need, list != NULL);
 	if (!list) {
 		ret = need;
 	} else if (size < need) {
