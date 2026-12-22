@@ -480,7 +480,7 @@ struct Meta {
 
 const _: () = assert!(core::mem::size_of::<Meta>() == 40);
 
-type MetaVec = chunked::ChunkedVec<KernelSource, Meta, 2, 32>;
+type MetaVec = chunked::ChunkedVec<KernelSource, Meta, 2, 64>;
 
 const META_EMPTY: Meta = Meta {
     ino: 0,
