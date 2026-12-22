@@ -419,18 +419,18 @@ static int cmd_dir_fsync(int argc, char **argv)
 	int dfd = open(dir, O_RDONLY | O_DIRECTORY);
 	if (dfd < 0) { perror("open dir"); return 1; }
 	uint64_t t0 = now_ns();
-	int src = 0;
-	if (!strcmp(sync_mode, "fsync")) src = fsync(dfd);
-	else if (!strcmp(sync_mode, "fdatasync")) src = fdatasync(dfd);
-	else if (!strcmp(sync_mode, "sync")) { sync(); src = 0; }
+	int sync_err = 0;
+	if (!strcmp(sync_mode, "fsync")) { if (fsync(dfd) != 0) sync_err = errno; }
+	else if (!strcmp(sync_mode, "fdatasync")) { if (fdatasync(dfd) != 0) sync_err = errno; }
+	else if (!strcmp(sync_mode, "sync")) { sync(); }
 	uint64_t t1 = now_ns();
 	long long dw1 = disk_write_bytes();
 	long long dirty1 = meminfo_dirty_kb();
-	printf("mode=dir_fsync,nfiles=%" PRIu64 ",file_bytes=%" PRIu64 ",sync=%s,errors=%d,dirty_before_kb=%lld,dirty_after_kb=%lld,disk_write_delta=%lld,sync_wall_ns=%" PRIu64 "\n",
-	       nfiles, size, sync_mode, src != 0, dirty0, dirty1, dw1 - dw0, t1 - t0);
+	printf("mode=dir_fsync,nfiles=%" PRIu64 ",file_bytes=%" PRIu64 ",sync=%s,errors=%d,errno=%d,dirty_before_kb=%lld,dirty_after_kb=%lld,disk_write_delta=%lld,sync_wall_ns=%" PRIu64 "\n",
+	       nfiles, size, sync_mode, sync_err != 0, sync_err, dirty0, dirty1, dw1 - dw0, t1 - t0);
 	close(dfd);
 	free(buf);
-	return src != 0;
+	return 0;
 }
 
 int main(int argc, char **argv)
