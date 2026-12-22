@@ -1214,11 +1214,12 @@ static int tmpdskfs_fsync(struct file *file, loff_t start, loff_t end, int datas
 		u32 skip = 0;
 
 		for (;;) {
-			u64 offs[64], lens[64];
-			u32 n = 0, more = 0, i;
+			u64 offs[32], lens[32];
+			u32 n = 0, i;
+			u8 more = 0;
 			s64 r = tmpdskfs_file_fsync_ranges(
 				tmpdskfs_ctx(sb), tmpdskfs_handle(file_inode(file)),
-				skip, 64, offs, lens, &n, &more);
+				skip, 32, offs, lens, &n, &more);
 
 			if (r < 0)
 				return (int)r;
