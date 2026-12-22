@@ -317,6 +317,58 @@ run_mode() {
 		os.close(fd)
 		os.rmdir(d)
 	PY
+	# xattrs survive inode eviction (the cold Meta record) and overlayfs can
+	# use this filesystem as its upper layer.
+	stamp "== $label: xattr =="
+	python3 - "$MNT" <<-'PY' || fail "$label xattr"
+		import errno, os, sys
+		root = sys.argv[1]
+		p = os.path.join(root, "xa")
+		with open(p, "wb") as f:
+		    f.write(b"data")
+		os.setxattr(p, "user.alpha", b"one")
+		os.setxattr(p, "user.beta", b"two" * 100)
+		assert os.getxattr(p, "user.alpha") == b"one"
+		got = sorted(os.listxattr(p))
+		assert got == ["user.alpha", "user.beta"], got
+		os.setxattr(p, "user.alpha", b"ONE")
+		assert os.getxattr(p, "user.alpha") == b"ONE"
+		try:
+		    os.setxattr(p, "user.alpha", b"x", os.XATTR_CREATE)
+		    raise AssertionError("XATTR_CREATE on existing")
+		except OSError as e:
+		    assert e.errno == errno.EEXIST, e
+		try:
+		    os.setxattr(p, "user.missing", b"x", os.XATTR_REPLACE)
+		    raise AssertionError("XATTR_REPLACE on missing")
+		except OSError as e:
+		    assert e.errno == errno.ENODATA, e
+		os.removexattr(p, "user.beta")
+		assert os.listxattr(p) == ["user.alpha"]
+		with open("/proc/sys/vm/drop_caches", "w") as f:
+		    f.write("3\n")
+		assert os.getxattr(p, "user.alpha") == b"ONE"
+		os.unlink(p)
+	PY
+	stamp "== $label: overlayfs upper =="
+	mkdir -p "$MNT/ovl/lower" "$MNT/ovl/upper" "$MNT/ovl/work" \
+		"$MNT/ovl/merged"
+	printf 'lower\n' > "$MNT/ovl/lower/base" || fail "$label ovl lower"
+	mount -t overlay overlay \
+		-o "lowerdir=$MNT/ovl/lower,upperdir=$MNT/ovl/upper,workdir=$MNT/ovl/work" \
+		"$MNT/ovl/merged" || fail "$label overlay mount"
+	[ "$(cat "$MNT/ovl/merged/base")" = lower ] || fail "$label ovl read lower"
+	printf 'upper\n' > "$MNT/ovl/merged/new" || fail "$label ovl write"
+	[ -f "$MNT/ovl/upper/new" ] || fail "$label ovl upper entry"
+	# Writing a lower file forces a copy-up into the upper layer.
+	printf 'more\n' >> "$MNT/ovl/merged/base" || fail "$label ovl copy-up"
+	[ "$(cat "$MNT/ovl/merged/base")" = "$(printf 'lower\nmore')" ] || \
+		fail "$label ovl copy-up read"
+	[ -f "$MNT/ovl/upper/base" ] || fail "$label ovl copy-up entry"
+	mkdir "$MNT/ovl/merged/dir" || fail "$label ovl mkdir"
+	mv "$MNT/ovl/merged/new" "$MNT/ovl/merged/renamed" || fail "$label ovl rename"
+	[ -f "$MNT/ovl/upper/renamed" ] || fail "$label ovl rename entry"
+	umount "$MNT/ovl/merged" || fail "$label overlay umount"
 	# Symlinks: pnpm links node_modules entries to its virtual store.
 	stamp "== $label: symlink =="
 	printf 'target\n' > "$MNT/t1" || fail "$label write t1"
