@@ -63,6 +63,7 @@ jobs:
               if ! command -v pnpm > /dev/null; then
                 npm install -g pnpm@12.29.0
               fi
+              git config --global --add safe.directory /immich-src
               bash /repo/experiments/bench/immich_ci.sh /out
             '
           cat immich-out/stages.csv 2>/dev/null || true
