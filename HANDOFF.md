@@ -48,6 +48,11 @@ regression 含む）、`module-release` `50999318399`（新 bundle 3 種）、`t
   write_iter の i_rwsem 欠落（`fs/attr.c:436` WARNING）と
   create/mkdir/symlink/link/truncate の timestamp 更新漏れ。
   詳細は `results/investigation/2026-12-23-posix-conformance.md`。
+- POSIX 追加操作（2026-12-23）: `fallocate(PUNCH_HOLE|KEEP_SIZE)` を実装
+  （`vfs-probe` / `vfs-conformance` run `51131478888` / `51131479166` 成功、
+  punch の extent model test も追加）と `O_TMPFILE`（同 `51136085521` /
+  `51136085526` 成功）。punch 中に extent の tail を reserve せず落とす
+  silent loss も修正した。
 - audit-links（2026-12-23、run `51111051232`）: 1M hardlinks が x86_64 /
   arm64 とも完走（link 5.0 / 2.8 µs/op、rm -rf 6.2 / 5.2 s。ext4 は
   28.4 / 16.2 µs、90.6 / 61.3 s）。pnpm の drop_caches 後 install は ext4 と同等。
