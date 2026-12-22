@@ -45,9 +45,10 @@ for n in $NS; do
 	t1=$(t)
 	echo "linkbench fs=$label n=$n total_ms=$(ms "$t0" "$t1") rc=$rc"
 	t0=$(t)
-	rm -rf "$d"
+	timeout 300 rm -rf "$d"
+	rc=$?
 	t1=$(t)
-	echo "linkbench fs=$label n=$n rm_rf_ms=$(ms "$t0" "$t1")"
+	echo "linkbench fs=$label n=$n rm_rf_ms=$(ms "$t0" "$t1") rc=$rc"
 done
 
 # ---------------------------------------------------------------- punch A/B
