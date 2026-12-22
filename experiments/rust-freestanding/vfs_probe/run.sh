@@ -1010,8 +1010,13 @@ mount -t tmpdskfs "$CKBACK" "$CMNT/l1" || fail "lifecycle mount1"
 echo "from-b" > "$CMNT/l1/secret" || fail "lifecycle write b"
 [ "$(cat "$CMNT/l1/secret")" = from-b ] || fail "lifecycle data aliased"
 umount "$CMNT/l1" || fail "lifecycle clear1"
-[ "$(cat "$LP/tmpdskfs_release_pending")" -ge 2 ] || fail "lifecycle pending growth"
-sleep 4
+# The exact backlog depth is timing dependent (a slow instrumented kernel can
+# release the first workspace before the second clear). The first clear proved
+# deferral; now require that the thread drains both and leaves nothing behind.
+for _ in $(seq 1 60); do
+	[ "$(cat "$LP/tmpdskfs_release_pending")" = 0 ] && break
+	sleep 1
+done
 [ "$(cat "$LP/tmpdskfs_release_pending")" = 0 ] || fail "lifecycle release stuck"
 total=$(cat "$LP/tmpdskfs_release_total_ns")
 echo "lifecycle allocate_ms=$(( (t1 - t0) / 1000000 )) clear_ms=$(( (t2 - t1) / 1000000 )) release_total_ns=$total"
@@ -1088,7 +1093,7 @@ rmmod tmpdskfs || fail "checkpoint rmmod"
 insmod "$HERE/tmpdskfs.ko" tmpdskfs_checkpoint="$CIMG" || fail "drain insmod"
 LP=/sys/module/tmpdskfs/parameters
 echo 1 > "$LP/tmpdskfs_defer_release" || fail "drain defer"
-echo 50 > "$LP/tmpdskfs_release_delay_ms" || fail "drain delay"
+echo 5000 > "$LP/tmpdskfs_release_delay_ms" || fail "drain delay"
 mkdir -p "$CMNT/leak"
 mount -t tmpdskfs "$CKBACK" "$CMNT/leak" || fail "drain mount"
 umount "$CMNT/leak" || fail "drain clear"
