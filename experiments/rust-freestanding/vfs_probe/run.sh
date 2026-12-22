@@ -385,28 +385,35 @@ run_mode() {
 	# than faked.
 	stamp "== $label: fallocate punch =="
 	python3 - "$MNT/fp" <<-'PY' || fail "$label fallocate punch"
-		import errno, fcntl, os, sys
+		import ctypes, errno, os, sys
 		path = sys.argv[1]
+		libc = ctypes.CDLL(None, use_errno=True)
+		def fallocate(fd, mode, off, length):
+		    r = libc.fallocate(fd, mode, ctypes.c_longlong(off),
+		                       ctypes.c_longlong(length))
+		    if r != 0:
+		        e = ctypes.get_errno()
+		        raise OSError(e, os.strerror(e))
 		data = bytes(range(256)) * (1024 * 1024 // 256)  # 1 MiB
 		with open(path, "wb") as f:
 		    f.write(data)
 		fd = os.open(path, os.O_RDWR)
 		size = os.fstat(fd).st_size
 		PH = 0x02 | 0x01  # PUNCH_HOLE | KEEP_SIZE
-		fcntl.fallocate(fd, PH, 1000, 3000)
+		fallocate(fd, PH, 1000, 3000)
 		assert os.fstat(fd).st_size == size
 		got = os.pread(fd, size, 0)
 		assert got[:1000] == data[:1000]
 		assert got[1000:4000] == b"\0" * 3000, got[1000:1010]
 		assert got[4000:] == data[4000:]
-		fcntl.fallocate(fd, PH, 0, 2500)
+		fallocate(fd, PH, 0, 2500)
 		got = os.pread(fd, size, 0)
 		assert got[:4000] == b"\0" * 4000
 		assert got[4000:] == data[4000:]
-		fcntl.fallocate(fd, PH, size + 4096, 8192)
+		fallocate(fd, PH, size + 4096, 8192)
 		assert os.fstat(fd).st_size == size
 		try:
-		    fcntl.fallocate(fd, 0, 0, 4096)
+		    fallocate(fd, 0, 0, 4096)
 		    raise AssertionError("mode 0 succeeded")
 		except OSError as e:
 		    assert e.errno == errno.EOPNOTSUPP, e
