@@ -58,7 +58,8 @@ jobs:
           npm install -g pnpm@$PNPM_VERSION
           sudo apt-get update -qq
           sudo apt-get install -y -qq build-essential python3 time git \
-            util-linux xfsprogs e2fsprogs procps "linux-headers-$(uname -r)" || true
+            util-linux xfsprogs e2fsprogs procps \
+            libvips-dev libglib2.0-dev "linux-headers-$(uname -r)" || true
 
       - name: build module
         run: |

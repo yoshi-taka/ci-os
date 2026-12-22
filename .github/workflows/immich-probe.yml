@@ -35,7 +35,8 @@ jobs:
           pnpm --version
           node --version
           sudo apt-get update -qq
-          sudo apt-get install -y -qq build-essential python3 time git
+          sudo apt-get install -y -qq build-essential python3 time git \
+            libvips-dev libglib2.0-dev
 
       - name: prepare pinned immich reference
         run: |
