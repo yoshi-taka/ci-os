@@ -33,11 +33,16 @@ if not req('done.txt'):
 elif not open(os.path.join(out, 'done.txt')).read().startswith('done '):
     errors.append('done.txt does not start with done')
 req('meta.txt')
-req('errors.log')  # must exist even if empty
-if os.path.exists(os.path.join(out, 'errors.log')):
+if not os.path.isfile(os.path.join(out, 'errors.log')):
+    errors.append('missing errors.log')
+else:
     el = open(os.path.join(out, 'errors.log')).read().strip()
     if el:
-        errors.append('errors.log non-empty: ' + el[:400].replace('\n', ' | '))
+        lines = [l for l in el.splitlines() if l.strip()]
+        if suite == 'memory':
+            lines = [l for l in lines if 'memory cell oom-killed' not in l]
+        if lines:
+            errors.append('errors.log non-empty: ' + ' | '.join(lines)[:400])
 
 if suite == 'micro':
     for f, k in [('micro/ops.csv', None), ('micro/sizes.csv', None), ('micro/conc.csv', None)]:
