@@ -34,7 +34,12 @@ jobs:
           git -C /tmp/immich-src rev-parse pinned
 
       - name: pull immich dev image
-        run: docker pull "$IMMICH_DEV_IMAGE"
+        run: |
+          for i in 1 2 3 4 5; do
+            docker pull "$IMMICH_DEV_IMAGE" && break
+            sleep $((i * 30))
+          done
+          docker image inspect "$IMMICH_DEV_IMAGE" > /dev/null
 
       - name: run immich server CI in the dev container
         run: |
