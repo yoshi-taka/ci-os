@@ -23,20 +23,20 @@ env:
 
 jobs:
   test:
-    name: xfstests-${{ matrix.fs }}-${{ replace(matrix.test, '/', '_') }}
+    name: xfstests-${{ matrix.fs }}-${{ matrix.test }}
     strategy:
       fail-fast: false
       matrix:
         fs: [tmpdskfs, ext4]
         test:
-          - generic/001
-          - generic/002
-          - generic/003
-          - generic/005
-          - generic/007
-          - generic/009
-          - generic/010
-          - generic/011
+          - "001"
+          - "002"
+          - "003"
+          - "005"
+          - "007"
+          - "009"
+          - "010"
+          - "011"
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -73,7 +73,7 @@ jobs:
 
       - name: run one xfstests test
         run: |
-          sudo env "PATH=$PATH" "HOME=$HOME" "TESTS=${{ matrix.test }}" \
+          sudo env "PATH=$PATH" "HOME=$HOME" "TESTS=generic/${{ matrix.test }}" \
             "TEST_TIMEOUT=$TEST_TIMEOUT" "FS=${{ matrix.fs }}" \
             bash -euxo pipefail <<'EOF'
           mkdir -p /mnt/test /mnt/scratch /var/tmp/xfstests xfstests-out
@@ -103,7 +103,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: xfstests-${{ matrix.fs }}-${{ replace(matrix.test, '/', '_') }}
+          name: xfstests-${{ matrix.fs }}-${{ matrix.test }}
           path: xfstests-out/
           retention-days: 30
           if-no-files-found: warn
