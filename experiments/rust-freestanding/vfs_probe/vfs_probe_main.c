@@ -1901,7 +1901,7 @@ static int tmpdskfs_read_folio(struct file *file, struct folio *folio)
  * backing write happen in writepages, so nothing reaches the device before
  * writeback and a file removed while dirty writes no data at all.
  */
-static int tmpdskfs_write_begin(struct kiocb *iocb, struct address_space *mapping,
+static int tmpdskfs_write_begin(const struct kiocb *iocb, struct address_space *mapping,
 			       loff_t pos, unsigned len, struct folio **foliop,
 			       void **fsdata)
 {
@@ -1927,7 +1927,7 @@ static int tmpdskfs_write_begin(struct kiocb *iocb, struct address_space *mappin
 	return 0;
 }
 
-static int tmpdskfs_write_end(struct kiocb *iocb, struct address_space *mapping,
+static int tmpdskfs_write_end(const struct kiocb *iocb, struct address_space *mapping,
 			      loff_t pos, unsigned len, unsigned copied,
 			      struct folio *folio, void *fsdata)
 {
