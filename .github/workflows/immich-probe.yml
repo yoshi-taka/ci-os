@@ -61,7 +61,7 @@ jobs:
               export PATH=/root/.cargo/bin:$PATH
               apt-get update -qq
               apt-get install -y -qq time
-              for c in pnpm node npm git time cargo rustc; do
+              for c in pnpm node npm git time cargo rustc extism-js; do
                 printf "%s: " "$c"; command -v "$c" || echo missing
               done
               if ! command -v pnpm > /dev/null; then

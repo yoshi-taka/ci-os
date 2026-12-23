@@ -46,7 +46,8 @@ timeit plugins timeout -k 10 "$INSTALL_TIMEOUT" sh -c '
 	pnpm --filter @immich/sdk --filter @immich/plugin-sdk \
 		--filter @immich/plugin-core install --frozen-lockfile &&
 	pnpm --filter @immich/sdk --filter @immich/plugin-sdk build &&
-	pnpm --filter @immich/plugin-core build:tsc' || true
+	( pnpm --filter @immich/plugin-core build ||
+	  pnpm --filter @immich/plugin-core build:tsc )' || true
 timeit native timeout -k 10 "$BUILD_TIMEOUT" sh -c '
 	pnpm --filter @immich/native-core install --frozen-lockfile &&
 	pnpm --filter @immich/native-core build' || true
