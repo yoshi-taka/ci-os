@@ -23,9 +23,10 @@ permissions:
 env:
   IMMICH_SHA: d6f568096656e7b7972fec6e121c41353470af7e
   IMMICH_DEV_IMAGE: ghcr.io/immich-app/base-server-dev:202612190043@sha256:e71d7c0dd51e25069d7b295b698bd5a91156df4d917250debb42790c6c459d5b
-  FS_LIST: "ext4 tmpfs tmpfs_swap xfs tmpdskfs"
+  FS_LIST: "ext4 tmpfs tmpdskfs"
   REPS: "3"
   SEED: "1"
+  IMMICH_MEDIUM: "1"
   MEM_LIMIT: "8G"
   MEM_SWAP_MAX: "4G"
   IMG_MB: "6144"
@@ -109,6 +110,7 @@ jobs:
             MEM_LIMIT="$MEM_LIMIT" MEM_SWAP_MAX="$MEM_SWAP_MAX" \
             IMG_MB="$IMG_MB" SWAP_SIZE="${SWAP_SIZE:-2G}" IMMICH_REF=/tmp/immich-src \
             IMMICH_SHA="$IMMICH_SHA" IMMICH_DEV_IMAGE="$IMMICH_DEV_IMAGE" \
+            IMMICH_MEDIUM="$IMMICH_MEDIUM" \
             bash experiments/bench/immich_eval.sh "$PWD/immich-eval-out"
           sudo chown -R "$(id -u):$(id -g)" immich-eval-out || true
 

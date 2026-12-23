@@ -77,6 +77,8 @@ if [ "${USE_CONTAINER:-0}" = 1 ]; then
 	mkdir -p "$MNT/work" "$rd"
 	chmod 777 "$MNT/work"
 	timeout -k 10 "$WORK_TIMEOUT" docker run --rm \
+		--add-host host.docker.internal:host-gateway \
+		-v /var/run/docker.sock:/var/run/docker.sock \
 		--memory="$MEM_LIMIT_BYTES" \
 		--memory-swap="$((MEM_LIMIT_BYTES + MEM_SWAP_EXTRA))" \
 		-v "$MNT/work:/work" \
@@ -91,13 +93,12 @@ if [ "${USE_CONTAINER:-0}" = 1 ]; then
 		-e CI_OS_WORK=/work \
 		-e IMMICH_REF=/immich-src \
 		-e IMMICH_SHA="$IMMICH_SHA" \
+		-e TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal \
+		-e IMMICH_MEDIUM="${IMMICH_MEDIUM:-0}" \
 		--entrypoint bash \
 		"$IMAGE" -uc '
 			export PATH=/root/.cargo/bin:$PATH
-			apt-get update -qq
-			apt-get install -y -qq time
-			git config --global --add safe.directory "*"
-			command -v pnpm > /dev/null || npm install -g pnpm@12.29.0
+			bash /repo/experiments/bench/immich_container_setup.sh
 			bash /repo/experiments/bench/immich_ci.sh /out
 		'
 	work_rc=$?

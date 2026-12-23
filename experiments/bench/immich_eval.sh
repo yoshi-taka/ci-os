@@ -90,6 +90,7 @@ while read -r rep fs; do
 	MEM_SWAP_EXTRA="$swap_bytes" \
 	IMMICH_REF="$IMMICH_REF" \
 	IMMICH_SHA="$IMMICH_SHA" \
+	IMMICH_MEDIUM="${IMMICH_MEDIUM:-0}" \
 	WORK_TIMEOUT=$((CELL_TIMEOUT - 120)) \
 	timeout -k 10 "$CELL_TIMEOUT" \
 		bash "$HERE/matrix_run_one.sh" "$fs" "$label" "$rd" \
