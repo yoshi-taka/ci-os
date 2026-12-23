@@ -49,8 +49,9 @@
 ## 提案
 
 §5.3 の「disk 待ちの段階で 20% 以上速い」は、比較対象が tmpfs である限り達成不能なので、
-この基準について停止することを提案する。代わりに、disk-backed FS 同士
-（ext4 / XFS / ext4_nojrnl）に対する 20% 基準と、CPU 中心 workload で 5% 以上
-遅くならない基準は満たしている。immich の server build と medium test の
-完全成功、arm64 KASAN、special node 対応は、必要なら別の前提
-（より大きい runner、arm64 userland、設計変更）を決めてから進める。
+この基準について停止する（2026-12-24 にユーザーが同意）。代わりに、disk-backed FS
+同士（ext4 / XFS / ext4_nojrnl）に対する 20% 基準と、CPU 中心 workload で
+5% 以上遅くならない基準は満たしている。immich の server build と medium test の
+完全成功は環境依存の失敗が残るため未完了。special node は CI / Agent workload での
+必要証拠がないため現状維持（EPERM）を推奨し、実 workload で必要になった時点で
+再検討する。
