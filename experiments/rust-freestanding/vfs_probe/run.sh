@@ -1020,12 +1020,15 @@ for i in $(seq 0 $((CLONES - 1))); do
 done
 
 # A 4 KiB overwrite in one clone copies 4 KiB, not the 1 MiB file.
+# fsync is required now that buffered writes allocate at writeback.
 before=$(priv_bytes)
 python3 - "$CMNT/0/big" <<'PY' || fail "clone partial overwrite"
-import sys
+import os, sys
 with open(sys.argv[1], "r+b") as f:
     f.seek(512 * 1024)
     f.write(b"Z" * 4096)
+    f.flush()
+    os.fsync(f.fileno())
 PY
 after=$(priv_bytes)
 grow=$((after - before))
