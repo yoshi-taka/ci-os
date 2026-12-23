@@ -152,6 +152,7 @@ struct tmpdskfs_mount {
 
 struct tmpdskfs_fs_context {
 	char *build_path;
+	bool overwrite;
 };
 
 static struct tmpdskfs_mount *tmpdskfs_mounts[TMPDSKFS_MAX_CTX];
@@ -699,6 +700,7 @@ static void tmpdskfs_be_destroy(struct tmpdskfs_mount *m)
 static int tmpdskfs_be_open(struct tmpdskfs_mount *m, struct fs_context *fc,
 			  bool clone)
 {
+	struct tmpdskfs_fs_context *fctx = fc->fs_private;
 	struct tmpdskfs_backend *be;
 	int err;
 
@@ -714,6 +716,40 @@ static int tmpdskfs_be_open(struct tmpdskfs_mount *m, struct fs_context *fc,
 		err = PTR_ERR(be->base);
 		be->base = NULL;
 		goto fail;
+	}
+	/*
+	 * A raw block device is the disk itself. A clone would need a second
+	 * device for its private COW data, which this interface does not
+	 * have; refuse instead of writing a .priv file next to /dev/...
+	 */
+	if (S_ISBLK(file_inode(be->base)->i_mode)) {
+		u8 probe[4096];
+		loff_t pos = 0;
+		ssize_t n;
+		bool blank = true;
+
+		if (clone) {
+			pr_err("tmpdskfs: clone is not supported on a block device\n");
+			err = -EINVAL;
+			goto fail;
+		}
+		memset(probe, 0, sizeof(probe));
+		n = kernel_read(be->base, probe, sizeof(probe), &pos);
+		if (n > 0) {
+			ssize_t i;
+
+			for (i = 0; i < n; i++) {
+				if (probe[i]) {
+					blank = false;
+					break;
+				}
+			}
+		}
+		if (!blank && !(fctx && fctx->overwrite)) {
+			pr_err("tmpdskfs: block device is not empty; mount with -o overwrite to use it\n");
+			err = -EPERM;
+			goto fail;
+		}
 	}
 	if (clone) {
 		be->priv_path = kasprintf(GFP_KERNEL, "%s.priv.%u", fc->source,
@@ -3631,6 +3667,8 @@ static int tmpdskfs_parse_monolithic(struct fs_context *fc, void *data)
 			}
 			kfree(fctx->build_path);
 			fctx->build_path = v;
+		} else if (!strcmp(p, "overwrite") || !strcmp(p, "force")) {
+			fctx->overwrite = true;
 		} else if (strchr(p, '=')) {
 			pr_info("tmpdskfs: ignoring unsupported option '%s'\n", p);
 		}
