@@ -46,7 +46,8 @@ timeit plugins timeout -k 10 "$INSTALL_TIMEOUT" sh -c '
 	pnpm --filter @immich/sdk --filter @immich/plugin-sdk \
 		--filter @immich/plugin-core install --frozen-lockfile &&
 	pnpm --filter @immich/sdk --filter @immich/plugin-sdk build &&
-	pnpm --filter @immich/plugin-core build:tsc' || true
+	( pnpm --filter @immich/plugin-core build ||
+	  pnpm --filter @immich/plugin-core build:tsc )' || true
 timeit native timeout -k 10 "$BUILD_TIMEOUT" sh -c '
 	pnpm --filter @immich/native-core install --frozen-lockfile &&
 	pnpm --filter @immich/native-core build' || true
@@ -54,3 +55,9 @@ timeit build timeout -k 10 "$BUILD_TIMEOUT" \
 	pnpm --filter immich build || true
 timeit test timeout -k 10 "$TEST_TIMEOUT" \
 	pnpm --filter immich test --run || true
+# Medium tests start their Postgres through testcontainers (host Docker
+# socket); only run them when the cell asks for it.
+if [ "${IMMICH_MEDIUM:-0}" = 1 ]; then
+	timeit test_medium timeout -k 10 "$TEST_TIMEOUT" \
+		pnpm --filter immich test:medium --run || true
+fi
