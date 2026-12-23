@@ -20,6 +20,7 @@ IMG_MB=${IMG_MB:-8192}
 CELL_TIMEOUT=${CELL_TIMEOUT:-5400}
 IMMICH_REF=${IMMICH_REF:?IMMICH_REF not set}
 IMMICH_SHA=${IMMICH_SHA:?IMMICH_SHA not set}
+IMMICH_DEV_IMAGE=${IMMICH_DEV_IMAGE:?IMMICH_DEV_IMAGE not set}
 export TMPDSKFS_KO=${TMPDSKFS_KO:-$ROOT/experiments/rust-freestanding/vfs_probe/tmpdskfs.ko}
 MNT=/tmp/immich-mnt
 IMG=/tmp/immich-tmpdskfs.img
@@ -80,12 +81,17 @@ while read -r rep fs; do
 	swap=0
 	[ "$fs" = tmpfs_swap ] && swap=$MEM_SWAP_MAX
 	so0=$(awk '/^pswpout /{print $2}' /proc/vmstat)
-	MEM_SWAP_MAX=$swap MEM_CELL_TIMEOUT=$CELL_TIMEOUT \
+	mem_bytes=$(numfmt --from=iec "$MEM_LIMIT")
+	swap_bytes=0
+	[ "$swap" != 0 ] && swap_bytes=$(numfmt --from=iec "$swap")
+	USE_CONTAINER=1 \
+	IMMICH_DEV_IMAGE="$IMMICH_DEV_IMAGE" \
+	MEM_LIMIT_BYTES="$mem_bytes" \
+	MEM_SWAP_EXTRA="$swap_bytes" \
+	IMMICH_REF="$IMMICH_REF" \
+	IMMICH_SHA="$IMMICH_SHA" \
+	WORK_TIMEOUT=$((CELL_TIMEOUT - 120)) \
 	timeout -k 10 "$CELL_TIMEOUT" \
-		bash "$ROOT/experiments/kfs/memrun.sh" "$MEM_LIMIT" "$label" "$rd" -- \
-		env WORKLOAD="$HERE/immich_ci.sh" \
-		IMMICH_REF="$IMMICH_REF" IMMICH_SHA="$IMMICH_SHA" \
-		WORK_TIMEOUT=$((CELL_TIMEOUT - 120)) \
 		bash "$HERE/matrix_run_one.sh" "$fs" "$label" "$rd" \
 		"$MNT" "$IMG" "$EXT4_IMG" "$IMG_MB"
 	rc=$?
