@@ -18,6 +18,7 @@ permissions:
 
 env:
   XFSTESTS_SHA: 71641219a506ac62bfa231592394265ca812670e
+  TEST_TIMEOUT: "180"
   TESTS: >-
     generic/001 generic/002 generic/003 generic/005 generic/007
     generic/009 generic/010 generic/011
