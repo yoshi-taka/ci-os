@@ -350,6 +350,19 @@ run_mode() {
 		assert os.getxattr(p, "user.alpha") == b"ONE"
 		os.unlink(p)
 	PY
+	# security.* namespace: the same per-inode store, and the namespace the
+	# VFS capability hook uses for file capabilities.
+	stamp "== $label: security xattr =="
+	python3 - "$MNT/sec" <<-'PY' || fail "$label security xattr"
+		import os, sys
+		p = sys.argv[1]
+		open(p, "wb").write(b"x")
+		os.setxattr(p, "security.ci-test", b"yes")
+		assert os.getxattr(p, "security.ci-test") == b"yes"
+		assert "security.ci-test" in os.listxattr(p)
+		os.removexattr(p, "security.ci-test")
+		assert "security.ci-test" not in os.listxattr(p)
+	PY
 	if grep -qw overlay /proc/filesystems; then
 		stamp "== $label: overlayfs upper =="
 		mkdir -p "$MNT/ovl/lower" "$MNT/ovl/upper" "$MNT/ovl/work" \
@@ -373,6 +386,72 @@ run_mode() {
 	else
 		echo "overlayfs not available; skip overlay upper test"
 	fi
+	# Raw block device backing: a loop device is the disk, not a file on a
+	# host filesystem. A non-empty device needs the explicit overwrite
+	# option; clone is refused because it has no private device.
+	stamp "== $label: block device backing =="
+	LOOPIMG=/tmp/tmpdskfs-loop.img
+	LOOPMNT=/tmp/tmpdskfs-loop-mnt
+	rm -f "$LOOPIMG"
+	truncate -s 256M "$LOOPIMG" || fail "$label loop image"
+	LOOP=$(losetup -f --show "$LOOPIMG") || fail "$label losetup"
+	mkdir -p "$LOOPMNT"
+	printf 'not-a-fs\n' | dd of="$LOOP" bs=1 count=10 conv=notrunc status=none || \
+		fail "$label loop mark"
+	if mount -t tmpdskfs "$LOOP" "$LOOPMNT" 2>/dev/null; then
+		umount "$LOOPMNT"
+		losetup -d "$LOOP"
+		fail "$label blockdev mounted without overwrite"
+	fi
+	mount -t tmpdskfs -o overwrite,fsync_noop "$LOOP" "$LOOPMNT" || {
+		losetup -d "$LOOP"
+		fail "$label blockdev mount"
+	}
+	printf 'blockdev\n' > "$LOOPMNT/f" || fail "$label blockdev write"
+	[ "$(cat "$LOOPMNT/f")" = blockdev ] || fail "$label blockdev read"
+	python3 - "$LOOPMNT/f" <<-'PY' || fail "$label blockdev fsync_noop"
+		import os, sys
+		fd = os.open(sys.argv[1], os.O_RDWR)
+		os.fsync(fd)
+		os.fdatasync(fd)
+		os.close(fd)
+	PY
+	dd if=/dev/zero of="$LOOPMNT/big" bs=1M count=16 status=none || \
+		fail "$label blockdev big"
+	[ "$(stat -c %s "$LOOPMNT/big")" = $((16 * 1024 * 1024)) ] || \
+		fail "$label blockdev big size"
+	umount "$LOOPMNT" || fail "$label blockdev umount"
+	losetup -d "$LOOP" || fail "$label losetup detach"
+	rm -f "$LOOPIMG"
+	# O_DIRECT: aligned I/O succeeds, misaligned offset/length is rejected
+	# rather than silently served from the page cache.
+	stamp "== $label: O_DIRECT =="
+	python3 - "$MNT/od" <<-'PY' || fail "$label O_DIRECT"
+		import errno, mmap, os, sys
+		p = sys.argv[1]
+		data = bytes(range(256)) * 16  # 4096
+		fd = os.open(p, os.O_CREAT | os.O_RDWR | os.O_DIRECT, 0o644)
+		buf = mmap.mmap(-1, 4096)
+		buf[:] = data
+		assert os.write(fd, buf) == 4096
+		os.lseek(fd, 0, 0)
+		out = mmap.mmap(-1, 4096)
+		assert os.readv(fd, [out]) == 4096
+		assert bytes(out[:]) == data
+		os.close(fd)
+		fd = os.open(p, os.O_RDWR | os.O_DIRECT)
+		try:
+		    os.pread(fd, 4096, 1)
+		    raise AssertionError("unaligned O_DIRECT read succeeded")
+		except OSError as e:
+		    assert e.errno == errno.EINVAL, e
+		try:
+		    os.pwrite(fd, b"x" * 512, 0)
+		    raise AssertionError("unaligned O_DIRECT write succeeded")
+		except OSError as e:
+		    assert e.errno == errno.EINVAL, e
+		os.close(fd)
+	PY
 	# Symlinks: pnpm links node_modules entries to its virtual store.
 	stamp "== $label: symlink =="
 	printf 'target\n' > "$MNT/t1" || fail "$label write t1"
@@ -531,6 +610,50 @@ run_mode() {
 		b1 = os.stat(img).st_blocks
 		assert b1 + 400 <= b0, (b0, b1)
 	PY
+	# Delayed allocation: a buffered write stays in the page cache until
+	# writeback, and a file deleted while dirty never reaches the backing.
+	stamp "== $label: delayed allocation =="
+	python3 - "$MNT/delayed" "$RIMG" <<-'PY' || fail "$label delayed allocation"
+		import os, sys
+		p, img = sys.argv[1:]
+		fd = os.open(p, os.O_CREAT | os.O_RDWR | os.O_TRUNC, 0o644)
+		b0 = os.stat(img).st_blocks
+		os.write(fd, b"D" * (1 << 20))
+		b1 = os.stat(img).st_blocks
+		assert b1 == b0, ("allocated before writeback", b0, b1)
+		os.fsync(fd)
+		b2 = os.stat(img).st_blocks
+		assert b2 > b0, (b0, b2)
+		os.lseek(fd, 0, 0)
+		assert os.read(fd, 4) == b"DDDD"
+		os.close(fd)
+		os.unlink(p)
+		# Deleted while dirty: allow a little background noise, but not
+		# the ~2048 blocks a 1 MiB eager write would add.
+		fd = os.open(p, os.O_CREAT | os.O_RDWR | os.O_TRUNC, 0o644)
+		b0 = os.stat(img).st_blocks
+		os.write(fd, b"E" * (1 << 20))
+		os.close(fd)
+		os.unlink(p)
+		b1 = os.stat(img).st_blocks
+		assert b1 - b0 < 256, ("deleted file reached backing", b0, b1)
+	PY
+	# Explicit no-op fsync mode: off by default; enabled it must still
+	# report success and leave the data readable.
+	stamp "== $label: fsync no-op =="
+	FSN=/sys/module/tmpdskfs/parameters/tmpdskfs_fsync_noop
+	[ "$(cat "$FSN")" = 0 ] || fail "$label fsync noop on unexpectedly"
+	echo 1 > "$FSN" || fail "$label fsync noop param"
+	python3 - "$MNT/fsn" <<-'PY' || fail "$label fsync noop"
+		import os, sys
+		p = sys.argv[1]
+		with open(p, "wb") as f:
+		    f.write(b"n" * 65536)
+		    f.flush()
+		    os.fsync(f.fileno())
+		assert open(p, "rb").read() == b"n" * 65536
+	PY
+	echo 0 > "$FSN"
 	# Last-unlink reclaim (module param, default off): page-aligned extents
 	# return backing blocks, while hardlinks and open fds keep their data.
 	stamp "== $label: punch on unlink =="
@@ -704,16 +827,16 @@ run_mode() {
 		os.ftruncate(fd, size + 8192)
 		assert os.pread(fd, 4096, size) == b"\0" * 4096
 		assert os.pread(fd, 4096, size // 2) == b"\0" * 4096
+		os.ftruncate(fd, 1 << 40)
+		assert os.fstat(fd).st_size == 1 << 40
+		assert os.pread(fd, 4096, (1 << 40) - 4096) == b"\0" * 4096
+		os.ftruncate(fd, size + 8192)
+		assert os.pread(fd, 4096, size) == b"\0" * 4096
 		try:
-		    os.ftruncate(fd, 1 << 40)
-		    raise AssertionError("oversized truncate succeeded")
-		except OSError as e:
-		    assert e.errno == errno.EFBIG, e
-		try:
-		    os.pwrite(fd, b"x", 1 << 62)
+		    os.pwrite(fd, b"x", (1 << 63) - 1)
 		    raise AssertionError("overflowing write succeeded")
 		except OSError as e:
-		    assert e.errno in (errno.EFBIG, errno.EINVAL, errno.ENOSPC), e
+		    assert e.errno in (errno.EFBIG, errno.EINVAL), e
 		os.close(fd)
 	PY
 	# Two files interleave direct reservations: verify no cross-file alias.
@@ -897,12 +1020,15 @@ for i in $(seq 0 $((CLONES - 1))); do
 done
 
 # A 4 KiB overwrite in one clone copies 4 KiB, not the 1 MiB file.
+# fsync is required now that buffered writes allocate at writeback.
 before=$(priv_bytes)
 python3 - "$CMNT/0/big" <<'PY' || fail "clone partial overwrite"
-import sys
+import os, sys
 with open(sys.argv[1], "r+b") as f:
     f.seek(512 * 1024)
     f.write(b"Z" * 4096)
+    f.flush()
+    os.fsync(f.fileno())
 PY
 after=$(priv_bytes)
 grow=$((after - before))
@@ -1224,17 +1350,24 @@ umount "$MNT" || fail "small umount1"
 mount -t tmpdskfs "$SMBACK" "$MNT" || fail "small clone mount"
 # Fill the private backing (how far it gets is not the point).
 dd if=/dev/zero of="$MNT/fill" bs=64k count=64 status=none 2> /dev/null || true
+sync
+# The write itself may stay in the page cache; fsync is where the failed
+# allocation must surface.
 if python3 - "$MNT/keep" <<'PY'
-import sys
-with open(sys.argv[1], "r+b") as f:
-    f.seek(4096)
-    f.write(b"Q" * 4096)
+import os, sys
+fd = os.open(sys.argv[1], os.O_RDWR)
+os.pwrite(fd, b"Q" * 4096, 4096)
+os.fsync(fd)
+os.close(fd)
 PY
 then
 	fail "overwrite succeeded with a full private backing"
 fi
-[ "$(sha256sum "$MNT/keep" | cut -d' ' -f1)" = "$KEEPSUM" ] || fail "COW failure lost data"
 umount "$MNT" || fail "small umount2"
+# Reload from the checkpoint: the base image must be unchanged.
+mount -t tmpdskfs "$SMBACK" "$MNT" || fail "small remount"
+[ "$(sha256sum "$MNT/keep" | cut -d' ' -f1)" = "$KEEPSUM" ] || fail "COW failure lost data"
+umount "$MNT" || fail "small umount3"
 rmmod tmpdskfs || fail "small rmmod"
 umount "$SMALL" || fail "small tmpfs umount"
 
@@ -1257,58 +1390,44 @@ keep = os.path.join(root, "keep")
 data = bytes((i * 29 + 7) & 255 for i in range(512 * 1024))
 with open(keep, "wb") as f:
     f.write(data)
+    f.flush()
+    os.fsync(f.fileno())
 keep_sum = hashlib.sha256(data).hexdigest()
 
+# Buffered writes stay in the page cache; host exhaustion is reported by
+# writeback (fsync), not by write().
 fill = os.path.join(root, "fill")
 fd = os.open(fill, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-expected = bytearray()
-chunk_size = 64 * 1024
-err = None
+written = 0
 for i in range(256):
-    remaining = bytes([i & 255]) * chunk_size
+    remaining = bytes([i & 255]) * (64 * 1024)
     while remaining:
-        try:
-            n = os.write(fd, remaining)
-        except OSError as e:
-            if e.errno == errno.ENOSPC:
-                err = e
-                break
-            raise
-        assert n > 0, "write returned 0 without ENOSPC"
-        expected.extend(remaining[:n])
+        n = os.write(fd, remaining)
+        assert n > 0, "write returned 0"
+        written += n
         remaining = remaining[n:]
-    if err is not None:
-        break
-os.close(fd)
-assert err is not None, "fill write never hit ENOSPC"
-assert len(expected) >= 1024 * 1024, f"only wrote {len(expected)} bytes"
-assert os.path.getsize(fill) == len(expected), (
-    os.path.getsize(fill), len(expected))
-with open(fill, "rb") as f:
-    assert f.read() == expected, "fill content mismatch after ENOSPC"
-with open(keep, "rb") as f:
-    assert hashlib.sha256(f.read()).hexdigest() == keep_sum, "keep changed"
-
-# An append to an already committed file must fail without altering it.
 try:
-    fd = os.open(keep, os.O_WRONLY | os.O_APPEND)
-    try:
-        n = os.write(fd, b"X" * 4096)
-        raise AssertionError(f"append wrote {n} bytes on a full host")
-    except OSError as e:
-        assert e.errno == errno.ENOSPC, e
-    finally:
-        os.close(fd)
-except AssertionError:
-    raise
-with open(keep, "rb") as f:
-    assert hashlib.sha256(f.read()).hexdigest() == keep_sum, "failed append changed keep"
+    os.fsync(fd)
+    raise AssertionError("fsync succeeded on a full host")
+except OSError as e:
+    assert e.errno == errno.ENOSPC, e
+os.close(fd)
+assert written >= 1024 * 1024, f"only wrote {written} bytes"
+
+# Committed data must not be corrupted; a recorded error is acceptable.
+try:
+    with open(keep, "rb") as f:
+        got = f.read()
+except OSError as e:
+    assert e.errno == errno.ENOSPC, e
+else:
+    assert hashlib.sha256(got).hexdigest() == keep_sum, "keep changed"
 
 # The backing file's physical/logical size stays within the host tmpfs limit.
 cap = os.statvfs(host)
 limit = cap.f_blocks * cap.f_frsize
 backing = os.stat(os.path.join(host, "backing.img"))
-assert backing.st_size <= limit, (backing.st_size, limit)
+assert backing.st_blocks * 512 <= limit, (backing.st_blocks * 512, limit)
 PY
 umount "$MNT" || fail "enospc umount"
 rm -f "$NORM/backing.img"

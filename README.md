@@ -194,16 +194,16 @@ tmpdskfs は ext4 より create/rename/unlink/readdir/read/write が速く、tmp
 
 - **対象は GitHub-hosted Linux runner の x86_64 / arm64 のみ**です。Windows / macOS adapter は持たず、汎用 POSIX FS の完全互換を目指しません。
 - tmpdskfs は kernel module として mount します。同梱 prebuilt module は確認済み kernel release（x86_64: `7.0.0-1018-aws` / `7.0.0-1020-azure`、arm64: `7.0.0-1020-azure`）向けで、kernel release・`vermagic`・module name `tmpdskfs`・`tmpdskfs_fs_rev` が一致する場合だけ使えます。
-- 一致しない kernel は、その kernel の headers と Rust bare-metal target がある場合のみソースビルド経路を使えます。headers / `rustc` がない、または module load が禁止された環境では Action が fallback します。物理 block device 上への直接 mount は対象外で、backing は host filesystem 上の 1 ファイルです。
+- 一致しない kernel は、その kernel の headers と Rust bare-metal target がある場合のみソースビルド経路を使えます。headers / `rustc` がない、または module load が禁止された環境では Action が fallback します。backing は host filesystem 上の 1 ファイル、または raw block device です。block device は clone 不可（private COW 用の第 2 device がないため）で、中身が非ゼロの device は明示の `-o overwrite` が必要です。Action の backing 指定はファイル経路です。
 - cgroup memory 制限は 128 MiB 以上で確認しています。64 個を超える同時 `Ctx` は作れません。
 - 性能は runner の雑音を含みます。GitHub-hosted x86_64 では hardware PMU が取れず、arm64 でも L2/LLC/TLB の完全な PMU は得られません。性能表は同一 runner 内の比較とし、異なる arch / runner の絶対値を比較しません。
 
 ### 耐久性・データ保全
 
-- **実験的な短命 workspace 向けで、crash recovery・journaling・世代管理はありません。** namespace / inode metadata は mount 中の kernel `Ctx` にあり、mount を失うと自動復旧しません。データは host filesystem 上の単一 backing file に書かれますが、backing の耐障害性・永続性は host filesystem に依存します。
-- `fsync` は対象 extent 範囲の backing writeback を行いますが、ファイルシステム全体の crash consistency を保証するものではありません。必要なデータは checkpoint export（tar ingest の明示的な checkpoint）などで外部に保存してください。
+- **実験的な短命 workspace 向けで、crash recovery・journaling・世代管理はありません。** namespace / inode metadata は mount 中の kernel `Ctx` にあり、mount を失うと自動復旧しません。データは単一の backing（host filesystem 上のファイル、または raw block device）に書かれ、その耐障害性・永続性は backing に依存します。
+- `fsync` は対象 extent 範囲の backing writeback を行いますが、ファイルシステム全体の crash consistency を保証するものではありません。必要なデータは checkpoint export（tar ingest の明示的な checkpoint）などで外部に保存してください。明示的に `tmpdskfs_fsync_noop=1` または `-o fsync_noop` を指定した場合だけ writeback を待たずに成功を返します（耐久性は失われ、記録済みの writeback error は返します）。
 - clone は共有 checkpoint/base image を読み取り専用で使い、書き込みを private backing に COW で置きます。direct mapping は clone では使わず、base image を変更しません。
-- Action は既存の backing file や checkpoint を削除・truncate しません。非空の mount point や、checkpoint / `reuse-backing` 指定のない非空 backing は拒否して fallback します。sparse 書き込みは 1 GiB 超の offset や 1 TiB 相当の truncate を EFBIG / overflow として拒否します。
+- Action は既存の backing file や checkpoint を削除・truncate しません。非空の mount point や、checkpoint / `reuse-backing` 指定のない非空 backing は拒否して fallback します。logical size は kernel の large-file 上限まで扱い、sparse hole は実 allocation を持ちません。data allocation は base/private の 1 TiB 境界が上限で、境界を超える write は EFBIG / ENOSPC として失敗します。
 - 物理 disk の上限は host filesystem の空き容量・quota です。容量不足時は ENOSPC または部分書き込みを返し、コミット済みデータを壊しません。
 
 ### 領域回収
@@ -217,8 +217,8 @@ tmpdskfs は ext4 より create/rename/unlink/readdir/read/write が速く、tmp
 ### 報告・未対応機能
 
 - **`statfs` / `df` は backing file の host filesystem を報告**: size/used/avail は backing file がある host FS の値（block size は PAGE_SIZE に換算）、type は tmpdskfs です。workspace 単体の消費量ではなく host 全体の値なので、`df` の used は workspace の使用量と一致しません。physical disk の上限は host の空き容量・quota です。cache 中の inode は `i_blocks=0` を返すため `st_blocks`/`du` は reload まで 0 になります。計測では backing file の `stat`/`du` を正とし、README のディスク表も backing allocation で評価しています。
-- **対応する追加操作**: `O_TMPFILE`（`linkat(AT_EMPTY_PATH)` で link 可能、`O_EXCL` は不可）、`fallocate(FALLOC_FL_PUNCH_HOLE|FALLOC_FL_KEEP_SIZE)`、`user.*` / `trusted.*` xattr（overlayfs の upperdir として mount・copy-up を確認）。punch は論理 hole を常に作り、完全に覆われた page-aligned 範囲だけ backing block を返します。`fallocate` の mode 0（領域確保）は EOPNOTSUPP です。xattr の payload は通常の data path に置き、handle を cold Meta record に保持するため inode eviction / checkpoint / clone でも失われません。
-- **未対応操作**: `O_DIRECT` read は EINVAL、reflink（`FICLONE`）は EOPNOTSUPP、`security.*` xattr は EOPNOTSUPP。directory の `fsync` は成功しますが no-op です（namespace metadata は mount 中の kernel `Ctx` にあり、unmount 時の checkpoint にのみ書かれるため、fsync(dir) では create/rename を永続化できません）。これらはテスト済み CI workload に必要ないため、汎用 POSIX 互換のための追加はしません。
+- **対応する追加操作**: `O_TMPFILE`（`linkat(AT_EMPTY_PATH)` で link 可能、`O_EXCL` は不可）、`fallocate(FALLOC_FL_PUNCH_HOLE|FALLOC_FL_KEEP_SIZE)`、`O_DIRECT`（4 KiB alignment。offset / length / buffer が揃わない要求は EINVAL）、`user.*` / `trusted.*` / `security.*` xattr（overlayfs の upperdir として mount・copy-up を確認）。punch は論理 hole を常に作り、完全に覆われた page-aligned 範囲だけ backing block を返します。`fallocate` の mode 0（領域確保）は EOPNOTSUPP です。xattr の payload は通常の data path に置き、handle を cold Meta record に保持するため inode eviction / checkpoint / clone でも失われません。
+- **未対応操作**: reflink（`FICLONE`）は EOPNOTSUPP、fifo / socket / device node の作成は EPERM。directory の `fsync` は成功しますが no-op です（namespace metadata は mount 中の kernel `Ctx` にあり、unmount 時の checkpoint にのみ書かれるため、fsync(dir) では create/rename を永続化できません）。これらはテスト済み CI workload に必要ないため、汎用 POSIX 互換のための追加はしません。
 - 性能差の調査・修正・5 FS（通常 ext4 / ext4_nojrnl / ext4_loop / tmpfs / tmpdskfs）の公式比較は **[results/investigation/2026-12-22-performance-investigation.md](results/investigation/2026-12-22-performance-investigation.md)** にあります（run `50999509217`、`51000629115`、`51001368745` ほか）。
 
 ### 性能上の制約

@@ -147,11 +147,14 @@ struct tmpdskfs_mount {
 	struct mutex direct_lock;
 	u32 direct_maps;
 	bool direct_punch;
+	bool fsync_noop;
 	struct list_head node;
 };
 
 struct tmpdskfs_fs_context {
 	char *build_path;
+	bool overwrite;
+	bool fsync_noop;
 };
 
 static struct tmpdskfs_mount *tmpdskfs_mounts[TMPDSKFS_MAX_CTX];
@@ -699,6 +702,7 @@ static void tmpdskfs_be_destroy(struct tmpdskfs_mount *m)
 static int tmpdskfs_be_open(struct tmpdskfs_mount *m, struct fs_context *fc,
 			  bool clone)
 {
+	struct tmpdskfs_fs_context *fctx = fc->fs_private;
 	struct tmpdskfs_backend *be;
 	int err;
 
@@ -714,6 +718,40 @@ static int tmpdskfs_be_open(struct tmpdskfs_mount *m, struct fs_context *fc,
 		err = PTR_ERR(be->base);
 		be->base = NULL;
 		goto fail;
+	}
+	/*
+	 * A raw block device is the disk itself. A clone would need a second
+	 * device for its private COW data, which this interface does not
+	 * have; refuse instead of writing a .priv file next to /dev/...
+	 */
+	if (S_ISBLK(file_inode(be->base)->i_mode)) {
+		u8 probe[4096];
+		loff_t pos = 0;
+		ssize_t n;
+		bool blank = true;
+
+		if (clone) {
+			pr_err("tmpdskfs: clone is not supported on a block device\n");
+			err = -EINVAL;
+			goto fail;
+		}
+		memset(probe, 0, sizeof(probe));
+		n = kernel_read(be->base, probe, sizeof(probe), &pos);
+		if (n > 0) {
+			ssize_t i;
+
+			for (i = 0; i < n; i++) {
+				if (probe[i]) {
+					blank = false;
+					break;
+				}
+			}
+		}
+		if (!blank && !(fctx && fctx->overwrite)) {
+			pr_err("tmpdskfs: block device is not empty; mount with -o overwrite to use it\n");
+			err = -EPERM;
+			goto fail;
+		}
 	}
 	if (clone) {
 		be->priv_path = kasprintf(GFP_KERNEL, "%s.priv.%u", fc->source,
@@ -837,6 +875,16 @@ static unsigned int tmpdskfs_punch_hole;
 module_param_named(tmpdskfs_punch_hole, tmpdskfs_punch_hole, uint, 0644);
 MODULE_PARM_DESC(tmpdskfs_punch_hole,
 		 "release backing blocks when the last link to a file is removed");
+
+/*
+ * Explicit opt-in to the disposable-workspace fsync semantics: return
+ * immediately instead of waiting for writeback. Durability is lost, so the
+ * default is the real fsync; a recorded writeback error is still reported.
+ */
+static unsigned int tmpdskfs_fsync_noop;
+module_param_named(tmpdskfs_fsync_noop, tmpdskfs_fsync_noop, uint, 0644);
+MODULE_PARM_DESC(tmpdskfs_fsync_noop,
+		 "do not wait for writeback on fsync/fdatasync/msync (loses durability)");
 
 /*
  * A punch may not run while a direct VMA maps backing folios. The mutex is
@@ -1165,6 +1213,36 @@ out:
 	return done;
 }
 
+/*
+ * O_DIRECT: the data path already bypasses the page cache. Enforce the
+ * alignment the VFS expects for direct I/O and drop cached pages first so a
+ * direct read or write cannot bypass dirty mmap data.
+ */
+#define TMPDSKFS_DIO_ALIGN PAGE_SIZE
+
+static bool tmpdskfs_dio_aligned(loff_t pos, struct iov_iter *iter, size_t len,
+				loff_t size, bool allow_eof_tail)
+{
+	size_t mask = TMPDSKFS_DIO_ALIGN - 1;
+
+	if ((pos | iov_iter_alignment(iter)) & mask)
+		return false;
+	if ((len & mask) && !(allow_eof_tail && pos + len >= size))
+		return false;
+	return true;
+}
+
+static int tmpdskfs_dio_prepare(struct inode *inode, loff_t start, loff_t end)
+{
+	int err = filemap_write_and_wait_range(inode->i_mapping, start, end);
+
+	if (err)
+		return err;
+	return invalidate_inode_pages2_range(inode->i_mapping,
+					    start >> PAGE_SHIFT,
+					    end >> PAGE_SHIFT);
+}
+
 static ssize_t tmpdskfs_read_iter(struct kiocb *iocb, struct iov_iter *to)
 {
 	struct inode *inode = file_inode(iocb->ki_filp);
@@ -1179,7 +1257,16 @@ static ssize_t tmpdskfs_read_iter(struct kiocb *iocb, struct iov_iter *to)
 		left = size - pos;
 	if (!left)
 		return 0;
-	{
+	if (iocb->ki_flags & IOCB_DIRECT) {
+		if (!tmpdskfs_dio_aligned(pos, to, left, size, true))
+			return -EINVAL;
+		{
+			int err = tmpdskfs_dio_prepare(inode, pos, pos + left - 1);
+
+			if (err)
+				return err;
+		}
+	} else {
 		int err = tmpdskfs_flush_range(inode, pos, pos + left - 1);
 
 		if (err)
@@ -1267,9 +1354,7 @@ static ssize_t tmpdskfs_write_iter_locked(struct kiocb *iocb, struct iov_iter *f
 {
 	struct inode *inode = file_inode(iocb->ki_filp);
 	ssize_t ret = generic_write_checks(iocb, from);
-	loff_t start = iocb->ki_pos;
-	loff_t pos = iocb->ki_pos;
-	loff_t old_size = i_size_read(inode);
+	loff_t start, pos, old_size;
 	u64 committed_end = 0;
 	ssize_t done = 0;
 	ssize_t derr = 0;
@@ -1280,19 +1365,27 @@ static ssize_t tmpdskfs_write_iter_locked(struct kiocb *iocb, struct iov_iter *f
 	ret = file_modified(iocb->ki_filp);
 	if (ret)
 		return ret;
-	left = iov_iter_count(from);
-	if (left) {
-		int err = tmpdskfs_flush_range(inode, start, start + left - 1);
+	/* Buffered writes stay in the page cache: extents are allocated and
+	 * written by writepages, so a file deleted before writeback never
+	 * reaches the backing file. */
+	if (!(iocb->ki_flags & IOCB_DIRECT))
+		return generic_perform_write(iocb, from);
 
-		if (err)
-			return err;
-	}
-	if (left) {
-		tmpdskfs_write_iter_direct(iocb, from, &pos, &left, &done, &derr,
-					 &committed_end);
-		if (derr < 0)
-			ret = derr;
-	}
+	start = iocb->ki_pos;
+	pos = iocb->ki_pos;
+	old_size = i_size_read(inode);
+	left = iov_iter_count(from);
+	if (!left)
+		return 0;
+	if (!tmpdskfs_dio_aligned(start, from, left, 0, false))
+		return -EINVAL;
+	ret = tmpdskfs_dio_prepare(inode, start, start + left - 1);
+	if (ret)
+		return ret;
+	tmpdskfs_write_iter_direct(iocb, from, &pos, &left, &done, &derr,
+				 &committed_end);
+	if (derr < 0)
+		ret = derr;
 	if (pos > old_size) {
 		if (done > 0 && committed_end < (u64)pos)
 			tmpdskfs_write_set_size(tmpdskfs_ctx(inode->i_sb),
@@ -1416,6 +1509,8 @@ static int tmpdskfs_fsync(struct file *file, loff_t start, loff_t end, int datas
 	struct tmpdskfs_mount *m = sb->s_fs_info;
 	int err;
 
+	if (READ_ONCE(tmpdskfs_fsync_noop) || (m && m->fsync_noop))
+		return file_check_and_advance_wb_err(file);
 	err = filemap_write_and_wait_range(file->f_mapping, start, end);
 	if (err)
 		return err;
@@ -1754,7 +1849,8 @@ static const struct file_operations tmpdskfs_file_operations = {
  * tmpdskfs_write_iter, not generic_perform_write, so nothing calls them. The
  * mmap fault path calls read_folio, dirty_folio and writepages only.
  */
-static int tmpdskfs_read_folio(struct file *file, struct folio *folio)
+/* Fill a locked folio from the extent data path and mark it uptodate. */
+static int tmpdskfs_folio_fill(struct folio *folio)
 {
 	struct inode *inode = folio->mapping->host;
 	struct tmpdskfs_mount *m = inode->i_sb->s_fs_info;
@@ -1765,7 +1861,6 @@ static int tmpdskfs_read_folio(struct file *file, struct folio *folio)
 	u8 *dst = kmap_local_folio(folio, 0);
 	ssize_t n = 0;
 
-	(void)file;
 	if (READ_ONCE(tmpdskfs_stats_enabled)) {
 		atomic64_inc(&tmpdskfs_stat_mmap_read_folios);
 		atomic64_add(len, &tmpdskfs_stat_mmap_read_bytes);
@@ -1779,7 +1874,6 @@ static int tmpdskfs_read_folio(struct file *file, struct folio *folio)
 					    (u64)pos, dst, want);
 		if (n < 0) {
 			kunmap_local(dst);
-			folio_unlock(folio);
 			return (int)n;
 		}
 		if ((size_t)n < want)
@@ -1790,8 +1884,72 @@ static int tmpdskfs_read_folio(struct file *file, struct folio *folio)
 	flush_dcache_folio(folio);
 	kunmap_local(dst);
 	folio_mark_uptodate(folio);
-	folio_unlock(folio);
 	return 0;
+}
+
+static int tmpdskfs_read_folio(struct file *file, struct folio *folio)
+{
+	int err = tmpdskfs_folio_fill(folio);
+
+	(void)file;
+	folio_unlock(folio);
+	return err;
+}
+
+/*
+ * Buffered writes land in the page cache. Extent allocation and the actual
+ * backing write happen in writepages, so nothing reaches the device before
+ * writeback and a file removed while dirty writes no data at all.
+ */
+static int tmpdskfs_write_begin(const struct kiocb *iocb, struct address_space *mapping,
+			       loff_t pos, unsigned len, struct folio **foliop,
+			       void **fsdata)
+{
+	struct folio *folio;
+	int err;
+
+	(void)iocb;
+	(void)len;
+	folio = __filemap_get_folio(mapping, pos >> PAGE_SHIFT, FGP_WRITEBEGIN,
+				    mapping_gfp_mask(mapping));
+	if (IS_ERR(folio))
+		return PTR_ERR(folio);
+	if (!folio_test_uptodate(folio)) {
+		err = tmpdskfs_folio_fill(folio);
+		if (err) {
+			folio_unlock(folio);
+			folio_put(folio);
+			return err;
+		}
+	}
+	*foliop = folio;
+	*fsdata = NULL;
+	return 0;
+}
+
+static int tmpdskfs_write_end(const struct kiocb *iocb, struct address_space *mapping,
+			      loff_t pos, unsigned len, unsigned copied,
+			      struct folio *folio, void *fsdata)
+{
+	struct inode *inode = mapping->host;
+	loff_t end = pos + copied;
+
+	(void)iocb;
+	(void)len;
+	(void)fsdata;
+	if (copied) {
+		if (!folio_test_uptodate(folio))
+			folio_mark_uptodate(folio);
+		if (end > i_size_read(inode)) {
+			i_size_write(inode, end);
+			tmpdskfs_ns_set_size(tmpdskfs_ctx(inode->i_sb),
+					     inode->i_ino, (u64)end);
+		}
+		folio_mark_dirty(folio);
+	}
+	folio_unlock(folio);
+	folio_put(folio);
+	return copied;
 }
 
 static int tmpdskfs_writepages(struct address_space *mapping,
@@ -1851,8 +2009,12 @@ static int tmpdskfs_writepages(struct address_space *mapping,
 
 static const struct address_space_operations tmpdskfs_aops = {
 	.read_folio = tmpdskfs_read_folio,
+	.write_begin = tmpdskfs_write_begin,
+	.write_end = tmpdskfs_write_end,
 	.dirty_folio = filemap_dirty_folio,
 	.writepages = tmpdskfs_writepages,
+	/* O_DIRECT open support; the iter paths do the real work. */
+	.direct_IO = noop_direct_IO,
 };
 
 /* ---------------- inode bridge ---------------- */
@@ -2156,9 +2318,16 @@ static const struct xattr_handler tmpdskfs_trusted_xattr_handler = {
 	.set = tmpdskfs_xattr_handler_set,
 };
 
+static const struct xattr_handler tmpdskfs_security_xattr_handler = {
+	.prefix = XATTR_SECURITY_PREFIX,
+	.get = tmpdskfs_xattr_handler_get,
+	.set = tmpdskfs_xattr_handler_set,
+};
+
 static const struct xattr_handler * const tmpdskfs_xattr_handlers[] = {
 	&tmpdskfs_user_xattr_handler,
 	&tmpdskfs_trusted_xattr_handler,
+	&tmpdskfs_security_xattr_handler,
 	NULL,
 };
 
@@ -3437,6 +3606,9 @@ static int tmpdskfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	 */
 	sb->s_blocksize = PAGE_SIZE;
 	sb->s_blocksize_bits = PAGE_SHIFT;
+	/* alloc_super defaults to MAX_NON_LFS (2 GiB); the data path is u64 and
+	 * the backing file is sparse, so only actual allocation is bounded. */
+	sb->s_maxbytes = MAX_LFS_FILESIZE;
 	sb->s_magic = TMPDSKFS_MAGIC;
 	sb->s_xattr = tmpdskfs_xattr_handlers;
 	/* alloc_super defaults to 1 s; keep full nanosecond timestamps. */
@@ -3455,6 +3627,7 @@ static int tmpdskfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	m = kzalloc(sizeof(*m), GFP_KERNEL);
 	if (!m)
 		return -ENOMEM;
+	m->fsync_noop = fctx && fctx->fsync_noop;
 	mutex_init(&m->direct_lock);
 	sb->s_fs_info = m;
 
@@ -3569,6 +3742,10 @@ static int tmpdskfs_parse_monolithic(struct fs_context *fc, void *data)
 			}
 			kfree(fctx->build_path);
 			fctx->build_path = v;
+		} else if (!strcmp(p, "overwrite") || !strcmp(p, "force")) {
+			fctx->overwrite = true;
+		} else if (!strcmp(p, "fsync_noop") || !strcmp(p, "no_sync")) {
+			fctx->fsync_noop = true;
 		} else if (strchr(p, '=')) {
 			pr_info("tmpdskfs: ignoring unsupported option '%s'\n", p);
 		}

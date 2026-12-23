@@ -1,0 +1,128 @@
+name: immich-eval
+
+# Repeated randomized immich server CI matrix across ext4, tmpfs,
+# tmpfs+swap, XFS and tmpdskfs on one runner, inside immich's dev container.
+# Audit-only.
+on:
+  push:
+    branches: ["immich-eval/**"]
+    paths:
+      - ".github/workflows/immich-eval.yml"
+      - "experiments/bench/immich_ci.sh"
+      - "experiments/bench/immich_eval.sh"
+      - "experiments/bench/matrix_run_one.sh"
+      - "experiments/kfs/memrun.sh"
+      - "experiments/rust-freestanding/vfs_probe/**"
+      - "experiments/rust-fs/crates/tmpdskfs-engine/**"
+      - "experiments/rust-fs/crates/tmpdskfs-engine-kernel/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IMMICH_SHA: d6f568096656e7b7972fec6e121c41353470af7e
+  IMMICH_DEV_IMAGE: ghcr.io/immich-app/base-server-dev:202612190043@sha256:e71d7c0dd51e25069d7b295b698bd5a91156df4d917250debb42790c6c459d5b
+  FS_LIST: "ext4 tmpfs tmpfs_swap xfs tmpdskfs"
+  REPS: "3"
+  SEED: "1"
+  MEM_LIMIT: "8G"
+  MEM_SWAP_MAX: "4G"
+  IMG_MB: "6144"
+
+jobs:
+  eval:
+    name: immich-${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+            rust_target: x86_64-unknown-none
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - name: install tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential python3 time git \
+            util-linux xfsprogs e2fsprogs procps || true
+
+      - name: build module
+        run: |
+          make -C experiments/rust-freestanding/vfs_probe -j"$(nproc)"
+          sha256sum experiments/rust-freestanding/vfs_probe/tmpdskfs.ko
+          git rev-parse HEAD
+
+      - name: prepare pinned immich reference
+        run: |
+          git init -q /tmp/immich-src
+          git -C /tmp/immich-src remote add origin \
+            https://github.com/immich-app/immich
+          git -C /tmp/immich-src fetch -q --depth 1 origin "$IMMICH_SHA"
+          git -C /tmp/immich-src update-ref refs/heads/pinned FETCH_HEAD
+          git -C /tmp/immich-src rev-parse pinned
+
+      - name: pull immich dev image
+        run: |
+          for i in 1 2 3 4 5; do
+            docker pull "$IMMICH_DEV_IMAGE" && break
+            sleep $((i * 30))
+          done
+          docker image inspect "$IMMICH_DEV_IMAGE" > /dev/null
+
+      - name: warm the shared pnpm store
+        continue-on-error: true
+        run: |
+          mkdir -p /tmp/pnpm-store /tmp/pnpm-cache /tmp/immich-warm
+          chmod 777 /tmp/pnpm-store /tmp/pnpm-cache /tmp/immich-warm
+          docker run --rm \
+            -v /tmp/pnpm-store:/root/.local/share/pnpm/store \
+            -v /tmp/pnpm-cache:/root/.cache/pnpm \
+            -v /tmp/immich-src:/immich-src:ro \
+            -v /tmp/immich-warm:/work \
+            -w /work \
+            --entrypoint bash \
+            "$IMMICH_DEV_IMAGE" -uc '
+              git config --global --add safe.directory "*"
+              git clone -q --branch pinned file:///immich-src immich
+              cd immich
+              pnpm install --filter immich --frozen-lockfile
+              pnpm --filter @immich/sdk --filter @immich/plugin-sdk \
+                --filter @immich/plugin-core install --frozen-lockfile
+              pnpm --filter @immich/native-core install --frozen-lockfile
+            ' || true
+          sudo rm -rf /tmp/immich-warm
+
+      - name: run immich matrix
+        run: |
+          mkdir -p immich-eval-out
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            FS_LIST="$FS_LIST" REPS="$REPS" SEED="$SEED" \
+            MEM_LIMIT="$MEM_LIMIT" MEM_SWAP_MAX="$MEM_SWAP_MAX" \
+            IMG_MB="$IMG_MB" SWAP_SIZE="${SWAP_SIZE:-2G}" IMMICH_REF=/tmp/immich-src \
+            IMMICH_SHA="$IMMICH_SHA" IMMICH_DEV_IMAGE="$IMMICH_DEV_IMAGE" \
+            bash experiments/bench/immich_eval.sh "$PWD/immich-eval-out"
+          sudo chown -R "$(id -u):$(id -g)" immich-eval-out || true
+
+      - name: summarize
+        if: always()
+        run: |
+          python3 experiments/bench/immich_summary.py immich-eval-out \
+            | tee immich-eval-out/summary.csv || true
+
+      - name: upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: immich-eval-${{ matrix.arch }}
+          path: immich-eval-out/
+          retention-days: 30
+          if-no-files-found: warn

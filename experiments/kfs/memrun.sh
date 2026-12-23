@@ -78,7 +78,7 @@ if ! mkdir -p "$CG" 2>/dev/null || ! echo "$LIMIT" > "$CG/memory.max" 2>/dev/nul
 	exit 2
 fi
 echo 0 > "$CG/memory.peak" 2>/dev/null || true
-echo 0 > "$CG/memory.swap.max" 2>/dev/null || true
+echo "${MEM_SWAP_MAX:-0}" > "$CG/memory.swap.max" 2>/dev/null || true
 # Keep this harness shell and the sampler outside the target cgroup so an
 # OOM kill only terminates the workload and the harness still records it.
 

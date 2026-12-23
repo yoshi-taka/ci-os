@@ -33,7 +33,19 @@ ext4)
 	timeout 120 mkfs.ext4 -q -F "$EXT4_IMG" || exit 1
 	timeout 120 mount -o loop "$EXT4_IMG" "$MNT" || exit 1
 	;;
+xfs)
+	XFS_IMG=${XFS_IMG:-${EXT4_IMG%.img}-xfs.img}
+	rm -f "$XFS_IMG"
+	truncate -s "${IMG_MB}M" "$XFS_IMG"
+	timeout 120 mkfs.xfs -q -f "$XFS_IMG" || exit 1
+	timeout 120 mount -o loop "$XFS_IMG" "$MNT" || exit 1
+	;;
 tmpfs)
+	timeout 120 mount -t tmpfs -o size=8G tmpfs "$MNT" || exit 1
+	;;
+tmpfs_swap)
+	# Same mount as tmpfs; the caller allows swap in the memory cgroup and
+	# the job has a swap file enabled.
 	timeout 120 mount -t tmpfs -o size=8G tmpfs "$MNT" || exit 1
 	;;
 kfs)
@@ -57,9 +69,44 @@ mount_ms=$(ms "$start" "$(now)")
 
 mkdir -p "$MNT/work"
 start=$(now)
-CI_OS_WORK="$MNT/work" OSS_REF="$OSS_REF" OSS_COMMIT="$OSS_COMMIT" \
-	timeout -k 10 "$WORK_TIMEOUT" bash "$HERE/oss_ci.sh" "$rd/work"
-work_rc=$?
+WORKLOAD=${WORKLOAD:-$HERE/oss_ci.sh}
+if [ "${USE_CONTAINER:-0}" = 1 ]; then
+	IMAGE=${IMMICH_DEV_IMAGE:?IMMICH_DEV_IMAGE not set}
+	MEM_LIMIT_BYTES=${MEM_LIMIT_BYTES:-8589934592}
+	MEM_SWAP_EXTRA=${MEM_SWAP_EXTRA:-0}
+	mkdir -p "$MNT/work" "$rd"
+	chmod 777 "$MNT/work"
+	timeout -k 10 "$WORK_TIMEOUT" docker run --rm \
+		--memory="$MEM_LIMIT_BYTES" \
+		--memory-swap="$((MEM_LIMIT_BYTES + MEM_SWAP_EXTRA))" \
+		-v "$MNT/work:/work" \
+		-v "$ROOT:/repo:ro" \
+		-v "$IMMICH_REF:/immich-src:ro" \
+		-v "$rd:/out" \
+		-v "$HOME/.rustup:/root/.rustup" \
+		-v "$HOME/.cargo:/root/.cargo" \
+		-v "${PNPM_STORE:-/tmp/pnpm-store}:/root/.local/share/pnpm/store" \
+		-v "${PNPM_CACHE:-/tmp/pnpm-cache}:/root/.cache/pnpm" \
+		-w /work \
+		-e CI_OS_WORK=/work \
+		-e IMMICH_REF=/immich-src \
+		-e IMMICH_SHA="$IMMICH_SHA" \
+		--entrypoint bash \
+		"$IMAGE" -uc '
+			export PATH=/root/.cargo/bin:$PATH
+			apt-get update -qq
+			apt-get install -y -qq time
+			git config --global --add safe.directory "*"
+			command -v pnpm > /dev/null || npm install -g pnpm@12.29.0
+			bash /repo/experiments/bench/immich_ci.sh /out
+		'
+	work_rc=$?
+else
+	CI_OS_WORK="$MNT/work" OSS_REF="${OSS_REF:-}" OSS_COMMIT="${OSS_COMMIT:-}" \
+		IMMICH_REF="${IMMICH_REF:-}" IMMICH_SHA="${IMMICH_SHA:-}" \
+		timeout -k 10 "$WORK_TIMEOUT" bash "$WORKLOAD" "$rd/work"
+	work_rc=$?
+fi
 work_ms=$(ms "$start" "$(now)")
 
 # Export: push everything out of the FS and detach it.
@@ -75,7 +122,9 @@ case $fs in
 kfs) timeout 120 rmmod kfs ;;
 tmpdskfs) timeout 120 rmmod tmpdskfs ;;
 ext4) rm -f "$EXT4_IMG" ;;
+xfs) rm -f "${XFS_IMG:-${EXT4_IMG%.img}-xfs.img}" ;;
 tmpfs) : ;;
+tmpfs_swap) : ;;
 esac
 rm -f "$IMG"
 destroy_ms=$(ms "$start" "$(now)")
