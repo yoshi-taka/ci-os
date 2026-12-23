@@ -1165,6 +1165,36 @@ out:
 	return done;
 }
 
+/*
+ * O_DIRECT: the data path already bypasses the page cache. Enforce the
+ * alignment the VFS expects for direct I/O and drop cached pages first so a
+ * direct read or write cannot bypass dirty mmap data.
+ */
+#define TMPDSKFS_DIO_ALIGN PAGE_SIZE
+
+static bool tmpdskfs_dio_aligned(loff_t pos, struct iov_iter *iter, size_t len,
+				loff_t size, bool allow_eof_tail)
+{
+	size_t mask = TMPDSKFS_DIO_ALIGN - 1;
+
+	if ((pos | iov_iter_alignment(iter)) & mask)
+		return false;
+	if ((len & mask) && !(allow_eof_tail && pos + len >= size))
+		return false;
+	return true;
+}
+
+static int tmpdskfs_dio_prepare(struct inode *inode, loff_t start, loff_t end)
+{
+	int err = filemap_write_and_wait_range(inode->i_mapping, start, end);
+
+	if (err)
+		return err;
+	return invalidate_inode_pages2_range(inode->i_mapping,
+					    start >> PAGE_SHIFT,
+					    end >> PAGE_SHIFT);
+}
+
 static ssize_t tmpdskfs_read_iter(struct kiocb *iocb, struct iov_iter *to)
 {
 	struct inode *inode = file_inode(iocb->ki_filp);
@@ -1179,7 +1209,16 @@ static ssize_t tmpdskfs_read_iter(struct kiocb *iocb, struct iov_iter *to)
 		left = size - pos;
 	if (!left)
 		return 0;
-	{
+	if (iocb->ki_flags & IOCB_DIRECT) {
+		if (!tmpdskfs_dio_aligned(pos, to, left, size, true))
+			return -EINVAL;
+		{
+			int err = tmpdskfs_dio_prepare(inode, pos, pos + left - 1);
+
+			if (err)
+				return err;
+		}
+	} else {
 		int err = tmpdskfs_flush_range(inode, pos, pos + left - 1);
 
 		if (err)
@@ -1281,7 +1320,13 @@ static ssize_t tmpdskfs_write_iter_locked(struct kiocb *iocb, struct iov_iter *f
 	if (ret)
 		return ret;
 	left = iov_iter_count(from);
-	if (left) {
+	if (left && (iocb->ki_flags & IOCB_DIRECT)) {
+		if (!tmpdskfs_dio_aligned(start, from, left, 0, false))
+			return -EINVAL;
+		ret = tmpdskfs_dio_prepare(inode, start, start + left - 1);
+		if (ret)
+			return ret;
+	} else if (left) {
 		int err = tmpdskfs_flush_range(inode, start, start + left - 1);
 
 		if (err)
@@ -1853,6 +1898,8 @@ static const struct address_space_operations tmpdskfs_aops = {
 	.read_folio = tmpdskfs_read_folio,
 	.dirty_folio = filemap_dirty_folio,
 	.writepages = tmpdskfs_writepages,
+	/* O_DIRECT open support; the iter paths do the real work. */
+	.direct_IO = noop_direct_IO,
 };
 
 /* ---------------- inode bridge ---------------- */

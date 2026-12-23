@@ -373,6 +373,35 @@ run_mode() {
 	else
 		echo "overlayfs not available; skip overlay upper test"
 	fi
+	# O_DIRECT: aligned I/O succeeds, misaligned offset/length is rejected
+	# rather than silently served from the page cache.
+	stamp "== $label: O_DIRECT =="
+	python3 - "$MNT/od" <<-'PY' || fail "$label O_DIRECT"
+		import errno, mmap, os, sys
+		p = sys.argv[1]
+		data = bytes(range(256)) * 16  # 4096
+		fd = os.open(p, os.O_CREAT | os.O_RDWR | os.O_DIRECT, 0o644)
+		buf = mmap.mmap(-1, 4096)
+		buf[:] = data
+		assert os.write(fd, buf) == 4096
+		os.lseek(fd, 0, 0)
+		out = mmap.mmap(-1, 4096)
+		assert os.readv(fd, [out]) == 4096
+		assert bytes(out[:]) == data
+		os.close(fd)
+		fd = os.open(p, os.O_RDWR | os.O_DIRECT)
+		try:
+		    os.pread(fd, 4096, 1)
+		    raise AssertionError("unaligned O_DIRECT read succeeded")
+		except OSError as e:
+		    assert e.errno == errno.EINVAL, e
+		try:
+		    os.pwrite(fd, b"x" * 512, 0)
+		    raise AssertionError("unaligned O_DIRECT write succeeded")
+		except OSError as e:
+		    assert e.errno == errno.EINVAL, e
+		os.close(fd)
+	PY
 	# Symlinks: pnpm links node_modules entries to its virtual store.
 	stamp "== $label: symlink =="
 	printf 'target\n' > "$MNT/t1" || fail "$label write t1"
