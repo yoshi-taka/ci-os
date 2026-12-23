@@ -1427,7 +1427,7 @@ else:
 cap = os.statvfs(host)
 limit = cap.f_blocks * cap.f_frsize
 backing = os.stat(os.path.join(host, "backing.img"))
-assert backing.st_size <= limit, (backing.st_size, limit)
+assert backing.st_blocks * 512 <= limit, (backing.st_blocks * 512, limit)
 PY
 umount "$MNT" || fail "enospc umount"
 rm -f "$NORM/backing.img"
