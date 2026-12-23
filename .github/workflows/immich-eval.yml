@@ -23,12 +23,12 @@ permissions:
 env:
   IMMICH_SHA: d6f568096656e7b7972fec6e121c41353470af7e
   IMMICH_DEV_IMAGE: ghcr.io/immich-app/base-server-dev:202612190043@sha256:e71d7c0dd51e25069d7b295b698bd5a91156df4d917250debb42790c6c459d5b
-  FS_LIST: "ext4 tmpfs tmpdskfs"
-  REPS: "3"
+  FS_LIST: "ext4 tmpfs tmpfs_swap tmpdskfs"
+  REPS: "2"
   SEED: "1"
-  IMMICH_MEDIUM: "1"
-  MEM_LIMIT: "8G"
-  MEM_SWAP_MAX: "4G"
+  IMMICH_MEDIUM: "0"
+  MEM_LIMIT: "2G"
+  MEM_SWAP_MAX: "2G"
   IMG_MB: "6144"
 
 jobs:
