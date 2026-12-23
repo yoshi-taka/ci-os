@@ -2251,9 +2251,16 @@ static const struct xattr_handler tmpdskfs_trusted_xattr_handler = {
 	.set = tmpdskfs_xattr_handler_set,
 };
 
+static const struct xattr_handler tmpdskfs_security_xattr_handler = {
+	.prefix = XATTR_SECURITY_PREFIX,
+	.get = tmpdskfs_xattr_handler_get,
+	.set = tmpdskfs_xattr_handler_set,
+};
+
 static const struct xattr_handler * const tmpdskfs_xattr_handlers[] = {
 	&tmpdskfs_user_xattr_handler,
 	&tmpdskfs_trusted_xattr_handler,
+	&tmpdskfs_security_xattr_handler,
 	NULL,
 };
 
