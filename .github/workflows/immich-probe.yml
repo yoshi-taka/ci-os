@@ -41,6 +41,8 @@ jobs:
           mkdir -p immich-out immich-work
           chmod 777 immich-out immich-work
           docker run --rm \
+            --add-host host.docker.internal:host-gateway \
+            -v /var/run/docker.sock:/var/run/docker.sock \
             -v "$GITHUB_WORKSPACE:/repo:ro" \
             -v "$PWD/immich-work:/work" \
             -v "$PWD/immich-out:/out" \
@@ -51,6 +53,8 @@ jobs:
             -e CI_OS_WORK=/work \
             -e IMMICH_REF=/immich-src \
             -e IMMICH_SHA="$IMMICH_SHA" \
+            -e TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal \
+            -e IMMICH_MEDIUM=1 \
             --entrypoint bash \
             "$IMMICH_DEV_IMAGE" \
             -uc '

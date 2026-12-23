@@ -54,3 +54,9 @@ timeit build timeout -k 10 "$BUILD_TIMEOUT" \
 	pnpm --filter immich build || true
 timeit test timeout -k 10 "$TEST_TIMEOUT" \
 	pnpm --filter immich test --run || true
+# Medium tests start their Postgres through testcontainers (host Docker
+# socket); only run them when the cell asks for it.
+if [ "${IMMICH_MEDIUM:-0}" = 1 ]; then
+	timeit test_medium timeout -k 10 "$TEST_TIMEOUT" \
+		pnpm --filter immich test:medium --run || true
+fi
