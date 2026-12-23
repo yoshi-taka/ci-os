@@ -62,7 +62,7 @@ jobs:
 
       - name: run tmpdskfs generic subset
         run: |
-          sudo env "PATH=$PATH" "HOME=$HOME" bash -euxo pipefail <<'EOF'
+          sudo env "PATH=$PATH" "HOME=$HOME" "TESTS=$TESTS" bash -euxo pipefail <<'EOF'
           mkdir -p /mnt/test /mnt/scratch /var/tmp/xfstests
           truncate -s 4G /var/tmp/xfstests/test.img
           truncate -s 4G /var/tmp/xfstests/scratch.img
@@ -83,7 +83,7 @@ jobs:
       - name: run ext4 control
         if: always()
         run: |
-          sudo env "PATH=$PATH" "HOME=$HOME" bash -euxo pipefail <<'EOF'
+          sudo env "PATH=$PATH" "HOME=$HOME" "TESTS=$TESTS" bash -euxo pipefail <<'EOF'
           mkdir -p /mnt/test /mnt/scratch
           TEST_DEV=$(losetup -f --show /var/tmp/xfstests/test.img)
           SCRATCH_DEV=$(losetup -f --show /var/tmp/xfstests/scratch.img)
