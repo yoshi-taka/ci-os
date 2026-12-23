@@ -19,11 +19,15 @@ for d in sorted((out / "runs").glob("r*-*")):
     stages = d / "stages.csv"
     if stages.exists():
         for row in csv.DictReader(stages.open()):
-            cell["stages"][row["stage"]] = {
-                "rc": int(row["rc"]),
-                "s": float(row["elapsed_s"]),
-                "rss": int(row["maxrss_kb"]),
-            }
+            # GNU time appends "Command exited with non-zero status N" to
+            # its output file when the command fails; it is not a CSV row.
+            try:
+                rc = int(row["rc"])
+                secs = float(row["elapsed_s"])
+                rss = int(row["maxrss_kb"])
+            except (TypeError, ValueError):
+                continue
+            cell["stages"][row["stage"]] = {"rc": rc, "s": secs, "rss": rss}
     phases = d / "phases.csv"
     if phases.exists():
         with phases.open() as f:

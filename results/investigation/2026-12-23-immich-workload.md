@@ -48,6 +48,31 @@ xfs,3,1,1.38,4.11,1.80,198.61,29.13,131.18,1679696,29,377635,402,130,378185,0
 - `tmpfs_swap` は 8 GiB 制限では swap を使わず（`swapout_pages=0`）、
   tmpfs と同じ挙動だった。memory pressure を与える測定は別途必要。
 
+## medium / integration tests（run `51242428615`）
+
+immich の medium suite は `testcontainers` で Postgres を起動する。dev container に
+host の Docker socket を渡し、`TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal`、
+Postgres image は immich の `globalSetup` が指定する
+`ghcr.io/immich-app/postgres:14-vectorchord0.4.3` を使った。
+plugin-core の wasm を作るため extism-js 1.7.0 と binaryen を入れた。
+
+条件: FS_LIST `ext4 tmpfs tmpdskfs`、3 reps、乱順、memory 8 GiB。
+module commit `b30c864e7fb621930e0346b31ff062895579b75b`、SHA-256
+`6f611dd5cd4faff4e2d3caaa920d7cad88817e114b3fceb406b480bb5660661e`。
+
+```
+fs,reps,rc_all0,checkout_s,install_s,plugins_s,native_s,build_s,test_s,test_medium_s,max_rss_kb,mount_ms,work_ms,export_ms,destroy_ms,total_ms,swapout_pages
+ext4,3,0,1.82,7.04,7.23,203.50,27.60,114.41,100.23,1678572,42,474609,434,117,475215,0
+tmpdskfs,3,0,1.75,4.19,5.16,204.27,27.71,115.75,101.91,1676552,12,473599,256,345,474235,0
+tmpfs,3,0,1.45,3.53,5.20,202.46,27.90,114.23,101.13,1677656,4,470617,353,2,470977,0
+```
+
+`rc_all0=0` は medium suite が全 FS で rc=1 のため。9 cell すべてで
+`Test Files 6 failed | 75 passed (81)`、`Tests 966 passed | 18 failed |
+2 skipped` で、失敗は media / exif / video の fixture 処理（libheif、ffmpeg、
+libvips の差）に限られ、FS 固有の差はない。stage 時間は tmpdskfs 101.9 s、
+ext4 100.2 s、tmpfs 101.1 s。work time は 3 FS で 1% 以内。
+
 ## 結論
 
 immich server CI では tmpdskfs は ext4 / tmpfs と同等（差は noise 内）で、
