@@ -8,6 +8,7 @@ on:
     paths:
       - ".github/workflows/immich-probe.yml"
       - "experiments/bench/immich_ci.sh"
+      - "experiments/bench/immich_container_setup.sh"
   workflow_dispatch:
 
 permissions:
@@ -34,13 +35,20 @@ jobs:
           git -C /tmp/immich-src rev-parse pinned
 
       - name: pull immich dev image
-        run: docker pull "$IMMICH_DEV_IMAGE"
+        run: |
+          for i in 1 2 3 4 5; do
+            docker pull "$IMMICH_DEV_IMAGE" && break
+            sleep $((i * 30))
+          done
+          docker image inspect "$IMMICH_DEV_IMAGE" > /dev/null
 
       - name: run immich server CI in the dev container
         run: |
           mkdir -p immich-out immich-work
           chmod 777 immich-out immich-work
           docker run --rm \
+            --add-host host.docker.internal:host-gateway \
+            -v /var/run/docker.sock:/var/run/docker.sock \
             -v "$GITHUB_WORKSPACE:/repo:ro" \
             -v "$PWD/immich-work:/work" \
             -v "$PWD/immich-out:/out" \
@@ -51,19 +59,13 @@ jobs:
             -e CI_OS_WORK=/work \
             -e IMMICH_REF=/immich-src \
             -e IMMICH_SHA="$IMMICH_SHA" \
+            -e TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal \
+            -e IMMICH_MEDIUM=1 \
             --entrypoint bash \
             "$IMMICH_DEV_IMAGE" \
             -uc '
               export PATH=/root/.cargo/bin:$PATH
-              apt-get update -qq
-              apt-get install -y -qq time curl
-              for c in pnpm node npm git time cargo rustc; do
-                printf "%s: " "$c"; command -v "$c" || echo missing
-              done
-              if ! command -v pnpm > /dev/null; then
-                npm install -g pnpm@12.29.0
-              fi
-              git config --global --add safe.directory "*"
+              bash /repo/experiments/bench/immich_container_setup.sh
               bash /repo/experiments/bench/immich_ci.sh /out
             '
           cat immich-out/stages.csv 2>/dev/null || true
