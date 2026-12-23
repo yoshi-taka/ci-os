@@ -32,6 +32,14 @@ EOF
 if [ "$fstyp" = tmpdskfs ]; then
 	export TEST_FS_MOUNT_OPTS="-o overwrite"
 	export MOUNT_OPTIONS="-o overwrite"
+	# common/rc defines _test_mkfs/_scratch_mkfs after sourcing common/$FSTYP,
+	# so the no-op overrides have to come last. The ext4 control restores it.
+	cat >> "$X/common/rc" <<'EOF'
+
+# tmpdskfs has no on-disk format; every mount starts with a fresh namespace.
+_test_mkfs() { :; }
+_scratch_mkfs() { :; }
+EOF
 fi
 
 rm -rf "$X/results"
@@ -41,5 +49,8 @@ rm -rf "$X/results"
 ) > "$out/check.log" 2>&1
 rc=$?
 cp -a "$X/results" "$out/results" 2>/dev/null || true
+if [ "$fstyp" = tmpdskfs ]; then
+	git -C "$X" checkout -- common/rc 2>/dev/null || true
+fi
 grep -E '^(Ran|Passed|Failed|Skipped)' "$out/check.log" || tail -30 "$out/check.log"
 exit $rc
