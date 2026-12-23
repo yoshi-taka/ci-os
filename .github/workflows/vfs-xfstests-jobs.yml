@@ -1,0 +1,109 @@
+name: vfs-xfstests-jobs
+
+# One xfstests test per job so a hanging test cannot block the table and every
+# finished test uploads its own log. tmpdskfs on loop devices with an ext4
+# control. Audit-only.
+on:
+  push:
+    branches: ["xfstests-jobs/**"]
+    paths:
+      - ".github/workflows/vfs-xfstests-jobs.yml"
+      - "experiments/bench/xfstests_run.sh"
+      - "experiments/rust-freestanding/vfs_probe/**"
+      - "experiments/rust-fs/crates/tmpdskfs-engine/**"
+      - "experiments/rust-fs/crates/tmpdskfs-engine-kernel/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  XFSTESTS_SHA: 71641219a506ac62bfa231592394265ca812670e
+  TEST_TIMEOUT: "300"
+
+jobs:
+  test:
+    name: xfstests-${{ matrix.fs }}-${{ replace(matrix.test, '/', '_') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        fs: [tmpdskfs, ext4]
+        test:
+          - generic/001
+          - generic/002
+          - generic/003
+          - generic/005
+          - generic/007
+          - generic/009
+          - generic/010
+          - generic/011
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+
+      - name: install tools and headers
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential autoconf automake \
+            libtool libtool-bin gettext pkg-config bc uuid-dev libacl1-dev \
+            xfslibs-dev xfsprogs e2fsprogs util-linux time python3 psmisc \
+            libelf-dev libssl-dev "linux-headers-$(uname -r)" || true
+
+      - name: cache xfstests
+        uses: actions/cache@v4
+        with:
+          path: /tmp/xfstests
+          key: xfstests-${{ env.XFSTESTS_SHA }}-v1
+
+      - name: build module and xfstests
+        run: |
+          make -C experiments/rust-freestanding/vfs_probe -j"$(nproc)"
+          if [ ! -x /tmp/xfstests/check ]; then
+            rm -rf /tmp/xfstests
+            git clone -q https://git.kernel.org/pub/scm/fs/xfs/xfstests-dev.git /tmp/xfstests
+            git -C /tmp/xfstests checkout -q "$XFSTESTS_SHA"
+            make -C /tmp/xfstests -j2 -k > /tmp/xfstests-build.log 2>&1 || true
+            test -x /tmp/xfstests/check || { tail -80 /tmp/xfstests-build.log; exit 1; }
+          fi
+
+      - name: run one xfstests test
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" "TESTS=${{ matrix.test }}" \
+            "TEST_TIMEOUT=$TEST_TIMEOUT" "FS=${{ matrix.fs }}" \
+            bash -euxo pipefail <<'EOF'
+          mkdir -p /mnt/test /mnt/scratch /var/tmp/xfstests xfstests-out
+          truncate -s 4G /var/tmp/xfstests/test.img
+          truncate -s 4G /var/tmp/xfstests/scratch.img
+          TEST_DEV=$(losetup -f --show /var/tmp/xfstests/test.img)
+          SCRATCH_DEV=$(losetup -f --show /var/tmp/xfstests/scratch.img)
+          export TEST_DEV SCRATCH_DEV TEST_DIR=/mnt/test SCRATCH_MNT=/mnt/scratch
+          if [ "$FS" = tmpdskfs ]; then
+            insmod experiments/rust-freestanding/vfs_probe/tmpdskfs.ko
+          fi
+          dmesg -c > /dev/null || true
+          TEST_TIMEOUT="$TEST_TIMEOUT" bash experiments/bench/xfstests_run.sh \
+            /tmp/xfstests "$FS" "$PWD/xfstests-out/$FS" $TESTS || true
+          dmesg > "xfstests-out/dmesg-$FS.txt" || true
+          if [ "$FS" = tmpdskfs ]; then
+            sync
+            fuser -km /mnt/test /mnt/scratch 2>/dev/null || true
+            umount -l /mnt/test /mnt/scratch 2>/dev/null || true
+            rmmod tmpdskfs || true
+          fi
+          losetup -d "$TEST_DEV" || true
+          losetup -d "$SCRATCH_DEV" || true
+          EOF
+
+      - name: upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xfstests-${{ matrix.fs }}-${{ replace(matrix.test, '/', '_') }}
+          path: xfstests-out/
+          retention-days: 30
+          if-no-files-found: warn
