@@ -73,6 +73,32 @@ tmpfs,3,0,1.45,3.53,5.20,202.46,27.90,114.23,101.13,1677656,4,470617,353,2,47097
 libvips の差）に限られ、FS 固有の差はない。stage 時間は tmpdskfs 101.9 s、
 ext4 100.2 s、tmpfs 101.1 s。work time は 3 FS で 1% 以内。
 
+## 2 GiB memory limit（run `51257652391`）
+
+Docker `--memory=2G`、`tmpfs_swap` だけ `--memory-swap=4G`（2 GiB swap 許容）。
+FS_LIST `ext4 tmpfs tmpfs_swap tmpdskfs`、2 reps、乱順。module commit
+`14dacaafb5d744daf8e5b4863d0aac2272696924`、SHA-256
+`6f611dd5cd4faff4e2d3caaa920d7cad88817e114b3fceb406b480bb5660661e`。
+
+| FS | checkout | install | plugins | native | build | test | work s | swapout pages |
+|---|---|---|---|---|---|---|---|---|
+| ext4 | 0 | 0 | 0 | **1** | **1** | **1** | 232–234 | 0 |
+| tmpfs | 0 | 0 | 0 | **1** | **1** | **1** | 161–163 | 0 |
+| tmpfs_swap | 0 | 0 | 0 | 0 (211 s) | **1** | 0 (145 s) | 412–413 | 1,018,401 |
+| tmpdskfs | 0 | 0 | 0 | **1** | **1** | **1** | 233–279 | 0 |
+
+- swap を許した tmpfs_swap だけが native addon build と unit test を完走した。
+  swap なしの ext4 / tmpfs / tmpdskfs は同じ stage で OOM kill され、
+  `rc_all0=0`。tmpfs の work time が短いのは、native build が早く落ちて
+  残りの作業をしていないためで、速いという意味ではない。
+- tmpdskfs の disk backing は page cache / file data を回収できるが、この
+  workload の 2 GiB 制限を決めるのは anonymous memory（cargo / rustc /
+  node）で、swap なしには回収できない。ext4 と同じ結果だった。
+- 全 FS で build stage は失敗。2 GiB では immich server build には足りない。
+- 1 回の 2 GiB 制限で「データ量がメモリを超えても完走」を示せたのは
+  tmpfs_swap の native/test まで。FS 全体の完走にはより大きい制限か
+  swap が必要。
+
 ## 結論
 
 immich server CI では tmpdskfs は ext4 / tmpfs と同等（差は noise 内）で、
