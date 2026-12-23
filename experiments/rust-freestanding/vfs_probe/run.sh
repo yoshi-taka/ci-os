@@ -403,12 +403,19 @@ run_mode() {
 		losetup -d "$LOOP"
 		fail "$label blockdev mounted without overwrite"
 	fi
-	mount -t tmpdskfs -o overwrite "$LOOP" "$LOOPMNT" || {
+	mount -t tmpdskfs -o overwrite,fsync_noop "$LOOP" "$LOOPMNT" || {
 		losetup -d "$LOOP"
 		fail "$label blockdev mount"
 	}
 	printf 'blockdev\n' > "$LOOPMNT/f" || fail "$label blockdev write"
 	[ "$(cat "$LOOPMNT/f")" = blockdev ] || fail "$label blockdev read"
+	python3 - "$LOOPMNT/f" <<-'PY' || fail "$label blockdev fsync_noop"
+		import os, sys
+		fd = os.open(sys.argv[1], os.O_RDWR)
+		os.fsync(fd)
+		os.fdatasync(fd)
+		os.close(fd)
+	PY
 	dd if=/dev/zero of="$LOOPMNT/big" bs=1M count=16 status=none || \
 		fail "$label blockdev big"
 	[ "$(stat -c %s "$LOOPMNT/big")" = $((16 * 1024 * 1024)) ] || \

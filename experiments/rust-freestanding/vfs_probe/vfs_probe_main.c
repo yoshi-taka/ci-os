@@ -147,12 +147,14 @@ struct tmpdskfs_mount {
 	struct mutex direct_lock;
 	u32 direct_maps;
 	bool direct_punch;
+	bool fsync_noop;
 	struct list_head node;
 };
 
 struct tmpdskfs_fs_context {
 	char *build_path;
 	bool overwrite;
+	bool fsync_noop;
 };
 
 static struct tmpdskfs_mount *tmpdskfs_mounts[TMPDSKFS_MAX_CTX];
@@ -1507,7 +1509,7 @@ static int tmpdskfs_fsync(struct file *file, loff_t start, loff_t end, int datas
 	struct tmpdskfs_mount *m = sb->s_fs_info;
 	int err;
 
-	if (READ_ONCE(tmpdskfs_fsync_noop))
+	if (READ_ONCE(tmpdskfs_fsync_noop) || (m && m->fsync_noop))
 		return file_check_and_advance_wb_err(file);
 	err = filemap_write_and_wait_range(file->f_mapping, start, end);
 	if (err)
@@ -3560,6 +3562,7 @@ static int tmpdskfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	m = kzalloc(sizeof(*m), GFP_KERNEL);
 	if (!m)
 		return -ENOMEM;
+	m->fsync_noop = fctx && fctx->fsync_noop;
 	mutex_init(&m->direct_lock);
 	sb->s_fs_info = m;
 
@@ -3676,6 +3679,8 @@ static int tmpdskfs_parse_monolithic(struct fs_context *fc, void *data)
 			fctx->build_path = v;
 		} else if (!strcmp(p, "overwrite") || !strcmp(p, "force")) {
 			fctx->overwrite = true;
+		} else if (!strcmp(p, "fsync_noop") || !strcmp(p, "no_sync")) {
+			fctx->fsync_noop = true;
 		} else if (strchr(p, '=')) {
 			pr_info("tmpdskfs: ignoring unsupported option '%s'\n", p);
 		}
