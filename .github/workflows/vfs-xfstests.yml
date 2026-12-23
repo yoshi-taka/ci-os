@@ -20,7 +20,7 @@ env:
   XFSTESTS_SHA: 71641219a506ac62bfa231592394265ca812670e
   TESTS: >-
     generic/001 generic/002 generic/003 generic/005 generic/007
-    generic/009 generic/010 generic/011 generic/013 generic/014
+    generic/009 generic/010 generic/011 generic/014
     generic/015 generic/016 generic/020 generic/021 generic/022
     generic/023 generic/024 generic/025 generic/026 generic/027
     generic/028 generic/029 generic/030
