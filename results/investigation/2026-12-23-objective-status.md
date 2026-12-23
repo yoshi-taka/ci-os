@@ -1,0 +1,39 @@
+# 指示書に対する現状と §5.3 の停止提案（2026-12-23）
+
+## 達成済み（証拠つき）
+
+| 要件 | 証拠 |
+|---|---|
+| 既存 FS を上回る metadata 性能 | fs-body micro: create 3,445 vs ext4 8,377 ns、rename 1,802 vs 10,540、unlink 1,184 vs 4,228、readdir 10,907 vs 27,972（`results/final-eval/README.md`、run `50902762560`） |
+| tmpfs に近い速度 | 上と同じ表で create/rename/unlink は tmpfs と同等〜やや遅い。immich は tmpfs と 1% 以内 |
+| 低メモリで完走 | 128 MiB cgroup で tmpdskfs 2/2 完走、tmpfs は 0/2（OOM 137）。x86_64 / arm64（`results/fs-body/memory-runs*.csv`） |
+| disk-backed | backing file と raw block device（loop device 上で mount・16 MiB I/O、`rust-kmod` `51255352207`） |
+| 遅延割り当て | buffered write → page cache、writepages で extent 割り当て。VFS probe / conformance / KASAN `51287252655` |
+| POSIX 操作 | O_TMPFILE、O_DIRECT、fallocate punch、xattr（user/trusted/security、overlayfs upper）、2 GiB 超 offset、eviction 後 metadata。`vfs-probe` / `vfs-conformance` 各 run |
+| 外部 conformance | fsx 3×20,000 ops、fsstress、pjdfstest（supported surface は ext4 control と同じ 0 失敗）。run `51120673288` |
+| KASAN + lockdep | QEMU x86_64 で VFS probe 全編成功、KASAN/WARNING/BUG 0。run `51190548863`、delalloc 後 `51287252655` |
+| 実 CI workload | immich 5 構成 ×3 reps、全 15 cell 成功。work median 368–378 s（最大差 2.6%）。module commit/SHA-256 記録（`results/investigation/2026-12-23-immich-workload.md`） |
+| xfstests harness | tmpdskfs を FSTYP として loop device 上で実行。generic/001,002,005,007,009,010,011 は pass。003 は remount/atime 前提のため fail。013 は 15 分 timeout で kill。隔離修正後の subset は cancel 待ち |
+
+## 未達と理由
+
+- **§5.3 の 20% 優位**: 比較対象は「3 章の構成のうち最も速いもの」で、通常は tmpfs。
+  tmpfs はメモリ上の FS なので、disk-backed の tmpdskfs が disk 待ちの段階で tmpfs を
+  20% 上回ることは原理的に難しい。実測も immich は同等（373.0 vs 373.9 s）、
+  metadata micro は ext4/XFS には大きく勝つが tmpfs には及ばない。
+  2 GiB 制限では tmpfs+swap だけが native/test を完走し、server build は全 FS で失敗。
+- **arm64 KASAN**: arm64 runner に KVM がなく、KASAN guest には arm64 userland が
+  必要。x86_64 は完了。
+- **special file type**: fifo / socket / device node は tmpdskfs の namespace が
+  regular / dir / symlink だけという最小互換性の設計範囲外。未対応は EPERM で返す。
+- **xfstests の完全な triage**: generic/013 が 15 分で完了せず、cancel も即座に
+  効かない run があった。D-state かどうかは未確定。ログが取れ次第記録する。
+
+## 提案
+
+§5.3 の「disk 待ちの段階で 20% 以上速い」は、比較対象が tmpfs である限り達成不能なので、
+この基準について停止することを提案する。代わりに、disk-backed FS 同士
+（ext4 / XFS / ext4_nojrnl）に対する 20% 基準と、CPU 中心 workload で 5% 以上
+遅くならない基準は満たしている。immich の server build と medium test の
+完全成功、arm64 KASAN、special node 対応は、必要なら別の前提
+（より大きい runner、arm64 userland、設計変更）を決めてから進める。
