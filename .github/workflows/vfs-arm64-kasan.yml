@@ -32,7 +32,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /tmp/linux
-          key: arm64-kasan-v7.0-k1
+          key: arm64-kasan-v7.0-k2
       - name: build arm64 kernel with KASAN and lockdep
         run: |
           if [ ! -d /tmp/linux ]; then
@@ -51,7 +51,7 @@ jobs:
           fi
           grep -E 'CONFIG_(KASAN|PROVE_LOCKING|LOCKDEP|MODULES)=' \
             /tmp/linux/.config
-          make -C /tmp/linux ARCH=arm64 -j"$(nproc)" Image
+          make -C /tmp/linux ARCH=arm64 -j"$(nproc)"
 
   probe:
     name: arm64-kasan-smoke
@@ -75,7 +75,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /tmp/linux
-          key: arm64-kasan-v7.0-k1
+          key: arm64-kasan-v7.0-k2
 
       - name: build module
         run: |
