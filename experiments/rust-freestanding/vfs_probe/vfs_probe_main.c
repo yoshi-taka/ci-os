@@ -3484,6 +3484,9 @@ static int tmpdskfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	 */
 	sb->s_blocksize = PAGE_SIZE;
 	sb->s_blocksize_bits = PAGE_SHIFT;
+	/* alloc_super defaults to MAX_NON_LFS (2 GiB); the data path is u64 and
+	 * the backing file is sparse, so only actual allocation is bounded. */
+	sb->s_maxbytes = MAX_LFS_FILESIZE;
 	sb->s_magic = TMPDSKFS_MAGIC;
 	sb->s_xattr = tmpdskfs_xattr_handlers;
 	/* alloc_super defaults to 1 s; keep full nanosecond timestamps. */
