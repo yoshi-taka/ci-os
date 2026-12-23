@@ -739,10 +739,10 @@ run_mode() {
 		os.ftruncate(fd, size + 8192)
 		assert os.pread(fd, 4096, size) == b"\0" * 4096
 		try:
-		    os.pwrite(fd, b"x", 1 << 62)
+		    os.pwrite(fd, b"x", (1 << 63) - 1)
 		    raise AssertionError("overflowing write succeeded")
 		except OSError as e:
-		    assert e.errno in (errno.EFBIG, errno.EINVAL, errno.ENOSPC), e
+		    assert e.errno in (errno.EFBIG, errno.EINVAL), e
 		os.close(fd)
 	PY
 	# Two files interleave direct reservations: verify no cross-file alias.
