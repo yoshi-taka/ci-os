@@ -43,14 +43,26 @@ EOF
 fi
 
 rm -rf "$X/results"
-(
-	cd "$X" || exit 1
-	./check "${tests[@]}"
-) > "$out/check.log" 2>&1
-rc=$?
+TEST_TIMEOUT=${TEST_TIMEOUT:-900}
+: > "$out/summary.csv"
+echo "test,rc,result" >> "$out/summary.csv"
+for t in "${tests[@]}"; do
+	log="$out/${t//\//_}.log"
+	(
+		cd "$X" || exit 1
+		timeout -k 10 "$TEST_TIMEOUT" ./check "$t"
+	) > "$log" 2>&1
+	trc=$?
+	res=$(grep -E '^(Passed|Failed|Ran|[0-9]+ tests skipped)' "$log" | tail -1 | tr ',' ' ')
+	echo "$t,$trc,$res" >> "$out/summary.csv"
+	echo "$t rc=$trc $res"
+	# A timed-out test can leave the filesystems mounted.
+	umount "$TEST_DIR" "$SCRATCH_MNT" 2>/dev/null || true
+done
+rc=0
 cp -a "$X/results" "$out/results" 2>/dev/null || true
 if [ "$fstyp" = tmpdskfs ]; then
 	git -C "$X" checkout -- common/rc 2>/dev/null || true
 fi
-grep -E '^(Ran|Passed|Failed|Skipped)' "$out/check.log" || tail -30 "$out/check.log"
+cat "$out/summary.csv"
 exit $rc
