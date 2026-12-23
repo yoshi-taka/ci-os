@@ -58,6 +58,11 @@ regression 含む）、`module-release` `50999318399`（新 bundle 3 種）、`t
   handle は cold Meta record に置くため eviction / checkpoint / clone で残る。
   さらに `O_DIRECT`（4 KiB alignment 強制）と `s_maxbytes=MAX_LFS_FILESIZE`
   （2 GiB 既定値の解消）を追加した。
+- raw block device backing（2026-12-23、`conformance/blockdev`）: loop device
+  上で `mount -t tmpdskfs -o overwrite` と 16 MiB I/O を確認（`rust-kmod`
+  `51255352207` / `vfs-conformance` `51255352212` 成功）。非空 device は
+  `overwrite` なしで EPERM、clone は EINVAL（private COW 用の第 2 device が
+  ないため）。
 - immich CI workload（2026-12-23、run `51212348312`）: ext4 / tmpfs /
   tmpfs+swap / XFS / tmpdskfs を 3 reps 乱順で比較し、全 15 cell 成功。
   work median は 368.0–377.6 s（最大差 2.6%）、tmpdskfs は ext4 と同等

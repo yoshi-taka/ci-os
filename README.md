@@ -194,13 +194,13 @@ tmpdskfs は ext4 より create/rename/unlink/readdir/read/write が速く、tmp
 
 - **対象は GitHub-hosted Linux runner の x86_64 / arm64 のみ**です。Windows / macOS adapter は持たず、汎用 POSIX FS の完全互換を目指しません。
 - tmpdskfs は kernel module として mount します。同梱 prebuilt module は確認済み kernel release（x86_64: `7.0.0-1018-aws` / `7.0.0-1020-azure`、arm64: `7.0.0-1020-azure`）向けで、kernel release・`vermagic`・module name `tmpdskfs`・`tmpdskfs_fs_rev` が一致する場合だけ使えます。
-- 一致しない kernel は、その kernel の headers と Rust bare-metal target がある場合のみソースビルド経路を使えます。headers / `rustc` がない、または module load が禁止された環境では Action が fallback します。物理 block device 上への直接 mount は対象外で、backing は host filesystem 上の 1 ファイルです。
+- 一致しない kernel は、その kernel の headers と Rust bare-metal target がある場合のみソースビルド経路を使えます。headers / `rustc` がない、または module load が禁止された環境では Action が fallback します。backing は host filesystem 上の 1 ファイル、または raw block device です。block device は clone 不可（private COW 用の第 2 device がないため）で、中身が非ゼロの device は明示の `-o overwrite` が必要です。Action の backing 指定はファイル経路です。
 - cgroup memory 制限は 128 MiB 以上で確認しています。64 個を超える同時 `Ctx` は作れません。
 - 性能は runner の雑音を含みます。GitHub-hosted x86_64 では hardware PMU が取れず、arm64 でも L2/LLC/TLB の完全な PMU は得られません。性能表は同一 runner 内の比較とし、異なる arch / runner の絶対値を比較しません。
 
 ### 耐久性・データ保全
 
-- **実験的な短命 workspace 向けで、crash recovery・journaling・世代管理はありません。** namespace / inode metadata は mount 中の kernel `Ctx` にあり、mount を失うと自動復旧しません。データは host filesystem 上の単一 backing file に書かれますが、backing の耐障害性・永続性は host filesystem に依存します。
+- **実験的な短命 workspace 向けで、crash recovery・journaling・世代管理はありません。** namespace / inode metadata は mount 中の kernel `Ctx` にあり、mount を失うと自動復旧しません。データは単一の backing（host filesystem 上のファイル、または raw block device）に書かれ、その耐障害性・永続性は backing に依存します。
 - `fsync` は対象 extent 範囲の backing writeback を行いますが、ファイルシステム全体の crash consistency を保証するものではありません。必要なデータは checkpoint export（tar ingest の明示的な checkpoint）などで外部に保存してください。明示的に `tmpdskfs_fsync_noop=1` を指定した場合だけ writeback を待たずに成功を返します（耐久性は失われ、記録済みの writeback error は返します）。
 - clone は共有 checkpoint/base image を読み取り専用で使い、書き込みを private backing に COW で置きます。direct mapping は clone では使わず、base image を変更しません。
 - Action は既存の backing file や checkpoint を削除・truncate しません。非空の mount point や、checkpoint / `reuse-backing` 指定のない非空 backing は拒否して fallback します。logical size は kernel の large-file 上限まで扱い、sparse hole は実 allocation を持ちません。data allocation は base/private の 1 TiB 境界が上限で、境界を超える write は EFBIG / ENOSPC として失敗します。
