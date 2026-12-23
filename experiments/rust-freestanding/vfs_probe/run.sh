@@ -560,6 +560,22 @@ run_mode() {
 		b1 = os.stat(img).st_blocks
 		assert b1 + 400 <= b0, (b0, b1)
 	PY
+	# Explicit no-op fsync mode: off by default; enabled it must still
+	# report success and leave the data readable.
+	stamp "== $label: fsync no-op =="
+	FSN=/sys/module/tmpdskfs/parameters/tmpdskfs_fsync_noop
+	[ "$(cat "$FSN")" = 0 ] || fail "$label fsync noop on unexpectedly"
+	echo 1 > "$FSN" || fail "$label fsync noop param"
+	python3 - "$MNT/fsn" <<-'PY' || fail "$label fsync noop"
+		import os, sys
+		p = sys.argv[1]
+		with open(p, "wb") as f:
+		    f.write(b"n" * 65536)
+		    f.flush()
+		    os.fsync(f.fileno())
+		assert open(p, "rb").read() == b"n" * 65536
+	PY
+	echo 0 > "$FSN"
 	# Last-unlink reclaim (module param, default off): page-aligned extents
 	# return backing blocks, while hardlinks and open fds keep their data.
 	stamp "== $label: punch on unlink =="
