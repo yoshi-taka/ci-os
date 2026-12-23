@@ -733,16 +733,16 @@ run_mode() {
 		os.ftruncate(fd, size + 8192)
 		assert os.pread(fd, 4096, size) == b"\0" * 4096
 		assert os.pread(fd, 4096, size // 2) == b"\0" * 4096
+		os.ftruncate(fd, 1 << 40)
+		assert os.fstat(fd).st_size == 1 << 40
+		assert os.pread(fd, 4096, (1 << 40) - 4096) == b"\0" * 4096
+		os.ftruncate(fd, size + 8192)
+		assert os.pread(fd, 4096, size) == b"\0" * 4096
 		try:
-		    os.ftruncate(fd, 1 << 40)
-		    raise AssertionError("oversized truncate succeeded")
-		except OSError as e:
-		    assert e.errno == errno.EFBIG, e
-		try:
-		    os.pwrite(fd, b"x", 1 << 62)
+		    os.pwrite(fd, b"x", (1 << 63) - 1)
 		    raise AssertionError("overflowing write succeeded")
 		except OSError as e:
-		    assert e.errno in (errno.EFBIG, errno.EINVAL, errno.ENOSPC), e
+		    assert e.errno in (errno.EFBIG, errno.EINVAL), e
 		os.close(fd)
 	PY
 	# Two files interleave direct reservations: verify no cross-file alias.
