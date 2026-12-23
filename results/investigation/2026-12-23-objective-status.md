@@ -42,8 +42,9 @@
   regular / dir / symlink だけという最小互換性の設計範囲外。未対応は EPERM で返す。
 - **xfstests の完全な triage**: tmpdskfs を FSTYP として loop device 上で実行でき、
   generic/001,002,005,007,009,010,011 は pass、003 は remount/atime 前提で fail、
-  013 は 15 分で完了しなかった。その後の run は cancel が効かず、または job の
-  log が残らず、完全な表は取れていない。これ以上の追跡は停止する。
+  013 は 15 分で完了しなかった。per-test job 行列と最後の最小 1 cell
+  （cache なし、timeout 付き）も 25–40 分の job 上限までハングし、cancel され、
+  log / artifact が残らなかった。完全な表は取れていない。これ以上の追跡は停止する。
 
 ## 提案
 
