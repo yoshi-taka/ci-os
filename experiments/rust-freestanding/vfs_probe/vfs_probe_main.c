@@ -839,6 +839,16 @@ MODULE_PARM_DESC(tmpdskfs_punch_hole,
 		 "release backing blocks when the last link to a file is removed");
 
 /*
+ * Explicit opt-in to the disposable-workspace fsync semantics: return
+ * immediately instead of waiting for writeback. Durability is lost, so the
+ * default is the real fsync; a recorded writeback error is still reported.
+ */
+static unsigned int tmpdskfs_fsync_noop;
+module_param_named(tmpdskfs_fsync_noop, tmpdskfs_fsync_noop, uint, 0644);
+MODULE_PARM_DESC(tmpdskfs_fsync_noop,
+		 "do not wait for writeback on fsync/fdatasync/msync (loses durability)");
+
+/*
  * A punch may not run while a direct VMA maps backing folios. The mutex is
  * only a guard for the counters, so it is released before returning to
  * userspace; a VMA-lifetime lock would be flagged by lockdep.
@@ -1461,6 +1471,8 @@ static int tmpdskfs_fsync(struct file *file, loff_t start, loff_t end, int datas
 	struct tmpdskfs_mount *m = sb->s_fs_info;
 	int err;
 
+	if (READ_ONCE(tmpdskfs_fsync_noop))
+		return file_check_and_advance_wb_err(file);
 	err = filemap_write_and_wait_range(file->f_mapping, start, end);
 	if (err)
 		return err;

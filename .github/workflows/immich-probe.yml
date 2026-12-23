@@ -60,7 +60,7 @@ jobs:
             -uc '
               export PATH=/root/.cargo/bin:$PATH
               apt-get update -qq
-              apt-get install -y -qq time
+              apt-get install -y -qq time curl
               for c in pnpm node npm git time cargo rustc extism-js; do
                 printf "%s: " "$c"; command -v "$c" || echo missing
               done
