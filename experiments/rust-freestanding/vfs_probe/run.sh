@@ -373,6 +373,36 @@ run_mode() {
 	else
 		echo "overlayfs not available; skip overlay upper test"
 	fi
+	# Raw block device backing: a loop device is the disk, not a file on a
+	# host filesystem. A non-empty device needs the explicit overwrite
+	# option; clone is refused because it has no private device.
+	stamp "== $label: block device backing =="
+	LOOPIMG=/tmp/tmpdskfs-loop.img
+	LOOPMNT=/tmp/tmpdskfs-loop-mnt
+	rm -f "$LOOPIMG"
+	truncate -s 256M "$LOOPIMG" || fail "$label loop image"
+	LOOP=$(losetup -f --show "$LOOPIMG") || fail "$label losetup"
+	mkdir -p "$LOOPMNT"
+	printf 'not-a-fs\n' | dd of="$LOOP" bs=1 count=10 conv=notrunc status=none || \
+		fail "$label loop mark"
+	if mount -t tmpdskfs "$LOOP" "$LOOPMNT" 2>/dev/null; then
+		umount "$LOOPMNT"
+		losetup -d "$LOOP"
+		fail "$label blockdev mounted without overwrite"
+	fi
+	mount -t tmpdskfs -o overwrite "$LOOP" "$LOOPMNT" || {
+		losetup -d "$LOOP"
+		fail "$label blockdev mount"
+	}
+	printf 'blockdev\n' > "$LOOPMNT/f" || fail "$label blockdev write"
+	[ "$(cat "$LOOPMNT/f")" = blockdev ] || fail "$label blockdev read"
+	dd if=/dev/zero of="$LOOPMNT/big" bs=1M count=16 status=none || \
+		fail "$label blockdev big"
+	[ "$(stat -c %s "$LOOPMNT/big")" = $((16 * 1024 * 1024)) ] || \
+		fail "$label blockdev big size"
+	umount "$LOOPMNT" || fail "$label blockdev umount"
+	losetup -d "$LOOP" || fail "$label losetup detach"
+	rm -f "$LOOPIMG"
 	# O_DIRECT: aligned I/O succeeds, misaligned offset/length is rejected
 	# rather than silently served from the page cache.
 	stamp "== $label: O_DIRECT =="
