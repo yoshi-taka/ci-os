@@ -1,0 +1,78 @@
+name: immich-probe
+
+# Validate the immich server CI commands inside immich's pinned dev
+# container on the runner's ext4 before adding the filesystem matrix.
+on:
+  push:
+    branches: ["immich/**"]
+    paths:
+      - ".github/workflows/immich-probe.yml"
+      - "experiments/bench/immich_ci.sh"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IMMICH_SHA: d6f568096656e7b7972fec6e121c41353470af7e
+  IMMICH_DEV_IMAGE: ghcr.io/immich-app/base-server-dev:202612190043@sha256:e71d7c0dd51e25069d7b295b698bd5a91156df4d917250debb42790c6c459d5b
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: prepare pinned immich reference
+        run: |
+          git init -q /tmp/immich-src
+          git -C /tmp/immich-src remote add origin \
+            https://github.com/immich-app/immich
+          git -C /tmp/immich-src fetch -q --depth 1 origin "$IMMICH_SHA"
+          git -C /tmp/immich-src update-ref refs/heads/pinned FETCH_HEAD
+          git -C /tmp/immich-src rev-parse pinned
+
+      - name: pull immich dev image
+        run: docker pull "$IMMICH_DEV_IMAGE"
+
+      - name: run immich server CI in the dev container
+        run: |
+          mkdir -p immich-out immich-work
+          chmod 777 immich-out immich-work
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/repo:ro" \
+            -v "$PWD/immich-work:/work" \
+            -v "$PWD/immich-out:/out" \
+            -v /tmp/immich-src:/immich-src:ro \
+            -v "$HOME/.rustup:/root/.rustup" \
+            -v "$HOME/.cargo:/root/.cargo" \
+            -w /work \
+            -e CI_OS_WORK=/work \
+            -e IMMICH_REF=/immich-src \
+            -e IMMICH_SHA="$IMMICH_SHA" \
+            --entrypoint bash \
+            "$IMMICH_DEV_IMAGE" \
+            -uc '
+              export PATH=/root/.cargo/bin:$PATH
+              apt-get update -qq
+              apt-get install -y -qq time
+              for c in pnpm node npm git time cargo rustc; do
+                printf "%s: " "$c"; command -v "$c" || echo missing
+              done
+              if ! command -v pnpm > /dev/null; then
+                npm install -g pnpm@12.29.0
+              fi
+              git config --global --add safe.directory "*"
+              bash /repo/experiments/bench/immich_ci.sh /out
+            '
+          cat immich-out/stages.csv 2>/dev/null || true
+
+      - name: upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: immich-probe
+          path: immich-out/
+          retention-days: 30
+          if-no-files-found: warn
