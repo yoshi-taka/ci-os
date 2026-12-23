@@ -112,6 +112,12 @@ jobs:
             bash experiments/bench/immich_eval.sh "$PWD/immich-eval-out"
           sudo chown -R "$(id -u):$(id -g)" immich-eval-out || true
 
+      - name: summarize
+        if: always()
+        run: |
+          python3 experiments/bench/immich_summary.py immich-eval-out \
+            | tee immich-eval-out/summary.csv || true
+
       - name: upload
         if: always()
         uses: actions/upload-artifact@v4
