@@ -64,6 +64,7 @@ jobs:
             --entrypoint bash \
             "$IMMICH_DEV_IMAGE" \
             -uc '
+              export PATH=/root/.cargo/bin:$PATH
               bash /repo/experiments/bench/immich_container_setup.sh
               bash /repo/experiments/bench/immich_ci.sh /out
             '
