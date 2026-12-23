@@ -1,0 +1,124 @@
+name: vfs-arm64-kasan
+
+# Boot an arm64 KASAN+lockdep kernel under QEMU (TCG: the arm runner has no
+# KVM) with a busybox initramfs and run a tmpdskfs smoke test. Audit-only.
+on:
+  push:
+    branches: ["arm64-kasan/**"]
+    paths:
+      - ".github/workflows/vfs-arm64-kasan.yml"
+      - "experiments/bench/kasan-arm64-init.sh"
+      - "experiments/rust-freestanding/vfs_probe/**"
+      - "experiments/rust-fs/crates/tmpdskfs-engine/**"
+      - "experiments/rust-fs/crates/tmpdskfs-engine-kernel/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # Separate job so the kernel is cached even when the smoke test fails.
+  kernel:
+    name: arm64-kasan-kernel
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - name: install tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential bc flex bison \
+            libelf-dev libssl-dev
+      - name: cache arm64 kernel
+        uses: actions/cache@v4
+        with:
+          path: /tmp/linux
+          key: arm64-kasan-v7.0-k1
+      - name: build arm64 kernel with KASAN and lockdep
+        run: |
+          if [ ! -d /tmp/linux ]; then
+            git clone -q --depth 1 --branch v7.0 \
+              https://github.com/torvalds/linux.git /tmp/linux
+          fi
+          if [ ! -f /tmp/linux/.config ]; then
+            make -C /tmp/linux ARCH=arm64 defconfig
+            /tmp/linux/scripts/config --file /tmp/linux/.config \
+              -e MODULES -e MODULE_UNLOAD -e KASAN -e PROVE_LOCKING \
+              -e DEBUG_SPINLOCK -e DEBUG_MUTEXES -e DEBUG_LIST \
+              -e DEBUG_KERNEL -e BINFMT_SCRIPT -e DEVTMPFS -e TMPFS \
+              -e BLK_DEV_INITRD -e RD_GZIP \
+              -d DEBUG_INFO -e DEBUG_INFO_NONE
+            make -C /tmp/linux ARCH=arm64 olddefconfig
+          fi
+          grep -E 'CONFIG_(KASAN|PROVE_LOCKING|LOCKDEP|MODULES)=' \
+            /tmp/linux/.config
+          make -C /tmp/linux ARCH=arm64 -j"$(nproc)" Image
+
+  probe:
+    name: arm64-kasan-smoke
+    needs: kernel
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-none
+
+      - name: install tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential busybox-static \
+            qemu-system-arm cpio gzip time "linux-headers-$(uname -r)" || true
+
+      - name: restore arm64 kernel
+        uses: actions/cache@v4
+        with:
+          path: /tmp/linux
+          key: arm64-kasan-v7.0-k1
+
+      - name: build module
+        run: |
+          test -f /tmp/linux/arch/arm64/boot/Image || {
+            echo "arm64 kernel cache missing"; exit 1; }
+          make -C experiments/rust-freestanding/vfs_probe \
+            KDIR=/tmp/linux KCFLAGS=-Wno-error -j"$(nproc)"
+          modinfo experiments/rust-freestanding/vfs_probe/tmpdskfs.ko
+
+      - name: build initramfs
+        run: |
+          rm -rf /tmp/ir && mkdir -p /tmp/ir/bin
+          cp /bin/busybox /tmp/ir/bin/busybox
+          cp experiments/rust-freestanding/vfs_probe/tmpdskfs.ko /tmp/ir/
+          cp experiments/bench/kasan-arm64-init.sh /tmp/ir/init
+          chmod +x /tmp/ir/init
+          ( cd /tmp/ir && find . | cpio -o -H newc 2>/dev/null | gzip ) \
+            > /tmp/initramfs.cpio.gz
+          ls -l /tmp/initramfs.cpio.gz
+
+      - name: run smoke test under arm64 KASAN
+        run: |
+          rm -f /tmp/arm64-console.txt
+          timeout -k 30 3600 qemu-system-aarch64 \
+            -M virt -cpu max -m 4G -smp 4 -nographic -no-reboot \
+            -kernel /tmp/linux/arch/arm64/boot/Image \
+            -initrd /tmp/initramfs.cpio.gz \
+            -append "console=ttyAMA0 rdinit=/init panic=60" \
+            2>&1 | tee /tmp/arm64-console.txt || true
+          echo "--- markers ---"
+          grep -E 'SMOKE_' /tmp/arm64-console.txt || echo missing
+          if grep -E 'KASAN|WARNING:|BUG:|Oops|general protection' \
+              /tmp/arm64-console.txt; then
+            echo "kernel errors in the arm64 KASAN smoke test"
+            exit 1
+          fi
+          grep -q SMOKE_OK /tmp/arm64-console.txt
+
+      - name: upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: arm64-kasan-console
+          path: /tmp/arm64-console.txt
+          retention-days: 30
+          if-no-files-found: warn
