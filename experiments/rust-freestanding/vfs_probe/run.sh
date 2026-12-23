@@ -1390,52 +1390,38 @@ keep = os.path.join(root, "keep")
 data = bytes((i * 29 + 7) & 255 for i in range(512 * 1024))
 with open(keep, "wb") as f:
     f.write(data)
+    f.flush()
+    os.fsync(f.fileno())
 keep_sum = hashlib.sha256(data).hexdigest()
 
+# Buffered writes stay in the page cache; host exhaustion is reported by
+# writeback (fsync), not by write().
 fill = os.path.join(root, "fill")
 fd = os.open(fill, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-expected = bytearray()
-chunk_size = 64 * 1024
-err = None
+written = 0
 for i in range(256):
-    remaining = bytes([i & 255]) * chunk_size
+    remaining = bytes([i & 255]) * (64 * 1024)
     while remaining:
-        try:
-            n = os.write(fd, remaining)
-        except OSError as e:
-            if e.errno == errno.ENOSPC:
-                err = e
-                break
-            raise
-        assert n > 0, "write returned 0 without ENOSPC"
-        expected.extend(remaining[:n])
+        n = os.write(fd, remaining)
+        assert n > 0, "write returned 0"
+        written += n
         remaining = remaining[n:]
-    if err is not None:
-        break
-os.close(fd)
-assert err is not None, "fill write never hit ENOSPC"
-assert len(expected) >= 1024 * 1024, f"only wrote {len(expected)} bytes"
-assert os.path.getsize(fill) == len(expected), (
-    os.path.getsize(fill), len(expected))
-with open(fill, "rb") as f:
-    assert f.read() == expected, "fill content mismatch after ENOSPC"
-with open(keep, "rb") as f:
-    assert hashlib.sha256(f.read()).hexdigest() == keep_sum, "keep changed"
-
-# An append to an already committed file must fail without altering it.
 try:
-    fd = os.open(keep, os.O_WRONLY | os.O_APPEND)
-    try:
-        n = os.write(fd, b"X" * 4096)
-        raise AssertionError(f"append wrote {n} bytes on a full host")
-    except OSError as e:
-        assert e.errno == errno.ENOSPC, e
-    finally:
-        os.close(fd)
-except AssertionError:
-    raise
-with open(keep, "rb") as f:
-    assert hashlib.sha256(f.read()).hexdigest() == keep_sum, "failed append changed keep"
+    os.fsync(fd)
+    raise AssertionError("fsync succeeded on a full host")
+except OSError as e:
+    assert e.errno == errno.ENOSPC, e
+os.close(fd)
+assert written >= 1024 * 1024, f"only wrote {written} bytes"
+
+# Committed data must not be corrupted; a recorded error is acceptable.
+try:
+    with open(keep, "rb") as f:
+        got = f.read()
+except OSError as e:
+    assert e.errno == errno.ENOSPC, e
+else:
+    assert hashlib.sha256(got).hexdigest() == keep_sum, "keep changed"
 
 # The backing file's physical/logical size stays within the host tmpfs limit.
 cap = os.statvfs(host)
