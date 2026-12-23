@@ -350,6 +350,19 @@ run_mode() {
 		assert os.getxattr(p, "user.alpha") == b"ONE"
 		os.unlink(p)
 	PY
+	# security.* namespace: the same per-inode store, and the namespace the
+	# VFS capability hook uses for file capabilities.
+	stamp "== $label: security xattr =="
+	python3 - "$MNT/sec" <<-'PY' || fail "$label security xattr"
+		import os, sys
+		p = sys.argv[1]
+		open(p, "wb").write(b"x")
+		os.setxattr(p, "security.ci-test", b"yes")
+		assert os.getxattr(p, "security.ci-test") == b"yes"
+		assert "security.ci-test" in os.listxattr(p)
+		os.removexattr(p, "security.ci-test")
+		assert "security.ci-test" not in os.listxattr(p)
+	PY
 	if grep -qw overlay /proc/filesystems; then
 		stamp "== $label: overlayfs upper =="
 		mkdir -p "$MNT/ovl/lower" "$MNT/ovl/upper" "$MNT/ovl/work" \
