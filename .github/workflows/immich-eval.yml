@@ -79,6 +79,7 @@ jobs:
           docker image inspect "$IMMICH_DEV_IMAGE" > /dev/null
 
       - name: warm the shared pnpm store
+        continue-on-error: true
         run: |
           mkdir -p /tmp/pnpm-store /tmp/pnpm-cache /tmp/immich-warm
           chmod 777 /tmp/pnpm-store /tmp/pnpm-cache /tmp/immich-warm
@@ -98,7 +99,7 @@ jobs:
                 --filter @immich/plugin-core install --frozen-lockfile
               pnpm --filter @immich/native-core install --frozen-lockfile
             ' || true
-          rm -rf /tmp/immich-warm
+          sudo rm -rf /tmp/immich-warm
 
       - name: run immich matrix
         run: |
