@@ -11,9 +11,9 @@
 | 遅延割り当て | buffered write → page cache、writepages で extent 割り当て。VFS probe / conformance / KASAN `51287252655` |
 | POSIX 操作 | O_TMPFILE、O_DIRECT、fallocate punch、xattr（user/trusted/security、overlayfs upper）、2 GiB 超 offset、eviction 後 metadata。`vfs-probe` / `vfs-conformance` 各 run |
 | 外部 conformance | fsx 3×20,000 ops、fsstress、pjdfstest（supported surface は ext4 control と同じ 0 失敗）。run `51120673288` |
-| KASAN + lockdep | QEMU x86_64 で VFS probe 全編成功、KASAN/WARNING/BUG 0。run `51190548863`、delalloc 後 `51287252655` |
+| KASAN + lockdep | QEMU x86_64 で VFS probe 全編成功、KASAN/WARNING/BUG 0。run `51190548863`、delalloc 後 `51287252655`。arm64 は QEMU TCG の smoke test が `SMOKE_OK`、KASAN/WARNING/BUG 0（run `51332393542`、`results/investigation/2026-12-23-arm64-kasan.md`） |
 | 実 CI workload | immich 5 構成 ×3 reps、全 15 cell 成功。work median 368–378 s（最大差 2.6%）。module commit/SHA-256 記録（`results/investigation/2026-12-23-immich-workload.md`） |
-| xfstests harness | tmpdskfs を FSTYP として loop device 上で実行。generic/001,002,005,007,009,010,011 は pass。003 は remount/atime 前提のため fail。013 は 15 分 timeout で kill。隔離修正後の subset は cancel 待ち |
+| xfstests harness | tmpdskfs を FSTYP として loop device 上で実行。generic/001,002,005,007,009,010,011 は pass。003 は remount/atime 前提のため fail。013 は 15 分で完了せず。完全な表は未取得（下記） |
 
 ## 未達と理由
 
@@ -22,12 +22,14 @@
   20% 上回ることは原理的に難しい。実測も immich は同等（373.0 vs 373.9 s）、
   metadata micro は ext4/XFS には大きく勝つが tmpfs には及ばない。
   2 GiB 制限では tmpfs+swap だけが native/test を完走し、server build は全 FS で失敗。
-- **arm64 KASAN**: arm64 runner に KVM がなく、KASAN guest には arm64 userland が
-  必要。x86_64 は完了。
+- **arm64 KASAN の範囲**: smoke test のみ（run.sh 全編、pjdfstest、xfstests は
+  arm64 KASAN では未実行）。busybox userland で動かせる範囲に限る。
 - **special file type**: fifo / socket / device node は tmpdskfs の namespace が
   regular / dir / symlink だけという最小互換性の設計範囲外。未対応は EPERM で返す。
-- **xfstests の完全な triage**: generic/013 が 15 分で完了せず、cancel も即座に
-  効かない run があった。D-state かどうかは未確定。ログが取れ次第記録する。
+- **xfstests の完全な triage**: tmpdskfs を FSTYP として loop device 上で実行でき、
+  generic/001,002,005,007,009,010,011 は pass、003 は remount/atime 前提で fail、
+  013 は 15 分で完了しなかった。その後の run は cancel が効かず、または job の
+  log が残らず、完全な表は取れていない。これ以上の追跡は停止する。
 
 ## 提案
 
