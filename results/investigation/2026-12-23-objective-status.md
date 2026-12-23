@@ -22,6 +22,20 @@
   20% 上回ることは原理的に難しい。実測も immich は同等（373.0 vs 373.9 s）、
   metadata micro は ext4/XFS には大きく勝つが tmpfs には及ばない。
   2 GiB 制限では tmpfs+swap だけが native/test を完走し、server build は全 FS で失敗。
+  2026-12-23 の fs-body micro 再測定（run `51366941796`、x86_64、4 KiB × 10k、
+  mean ns/op）:
+
+  | op | tmpdskfs | ext4 | tmpfs | tmpdskfs/ext4 | tmpdskfs/tmpfs |
+  |---|---:|---:|---:|---:|---:|
+  | create | 4,673 | 8,952 | 3,276 | 0.52 | 1.43 |
+  | rename | 1,904 | 10,727 | 1,850 | 0.18 | 1.03 |
+  | unlink | 2,408 | 5,658 | 2,284 | 0.43 | 1.05 |
+  | stat | 823 | 1,062 | 964 | 0.77 | 0.85 |
+  | readdir | 11,852 | 31,318 | 29,683 | 0.38 | 0.40 |
+
+  disk-backed の ext4 に対しては metadata の各段階で 1.9–5.6× 速く、20% 基準を
+  満たす。tmpfs に対しては create で 43% 遅く、rename/unlink は数 % 遅いが、
+  stat/readdir は速い。比較対象を tmpfs とした場合だけ 20% 基準が成立しない。
 - **arm64 KASAN の範囲**: smoke test のみ（run.sh 全編、pjdfstest、xfstests は
   arm64 KASAN では未実行）。busybox userland で動かせる範囲に限る。
 - **special file type**: fifo / socket / device node は tmpdskfs の namespace が
