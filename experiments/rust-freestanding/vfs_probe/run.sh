@@ -610,6 +610,34 @@ run_mode() {
 		b1 = os.stat(img).st_blocks
 		assert b1 + 400 <= b0, (b0, b1)
 	PY
+	# Delayed allocation: a buffered write stays in the page cache until
+	# writeback, and a file deleted while dirty never reaches the backing.
+	stamp "== $label: delayed allocation =="
+	python3 - "$MNT/delayed" "$RIMG" <<-'PY' || fail "$label delayed allocation"
+		import os, sys
+		p, img = sys.argv[1:]
+		fd = os.open(p, os.O_CREAT | os.O_RDWR | os.O_TRUNC, 0o644)
+		b0 = os.stat(img).st_blocks
+		os.write(fd, b"D" * (1 << 20))
+		b1 = os.stat(img).st_blocks
+		assert b1 == b0, ("allocated before writeback", b0, b1)
+		os.fsync(fd)
+		b2 = os.stat(img).st_blocks
+		assert b2 > b0, (b0, b2)
+		os.lseek(fd, 0, 0)
+		assert os.read(fd, 4) == b"DDDD"
+		os.close(fd)
+		os.unlink(p)
+		# Deleted while dirty: allow a little background noise, but not
+		# the ~2048 blocks a 1 MiB eager write would add.
+		fd = os.open(p, os.O_CREAT | os.O_RDWR | os.O_TRUNC, 0o644)
+		b0 = os.stat(img).st_blocks
+		os.write(fd, b"E" * (1 << 20))
+		os.close(fd)
+		os.unlink(p)
+		b1 = os.stat(img).st_blocks
+		assert b1 - b0 < 256, ("deleted file reached backing", b0, b1)
+	PY
 	# Explicit no-op fsync mode: off by default; enabled it must still
 	# report success and leave the data readable.
 	stamp "== $label: fsync no-op =="
