@@ -1350,17 +1350,24 @@ umount "$MNT" || fail "small umount1"
 mount -t tmpdskfs "$SMBACK" "$MNT" || fail "small clone mount"
 # Fill the private backing (how far it gets is not the point).
 dd if=/dev/zero of="$MNT/fill" bs=64k count=64 status=none 2> /dev/null || true
+sync
+# The write itself may stay in the page cache; fsync is where the failed
+# allocation must surface.
 if python3 - "$MNT/keep" <<'PY'
-import sys
-with open(sys.argv[1], "r+b") as f:
-    f.seek(4096)
-    f.write(b"Q" * 4096)
+import os, sys
+fd = os.open(sys.argv[1], os.O_RDWR)
+os.pwrite(fd, b"Q" * 4096, 4096)
+os.fsync(fd)
+os.close(fd)
 PY
 then
 	fail "overwrite succeeded with a full private backing"
 fi
-[ "$(sha256sum "$MNT/keep" | cut -d' ' -f1)" = "$KEEPSUM" ] || fail "COW failure lost data"
 umount "$MNT" || fail "small umount2"
+# Reload from the checkpoint: the base image must be unchanged.
+mount -t tmpdskfs "$SMBACK" "$MNT" || fail "small remount"
+[ "$(sha256sum "$MNT/keep" | cut -d' ' -f1)" = "$KEEPSUM" ] || fail "COW failure lost data"
+umount "$MNT" || fail "small umount3"
 rmmod tmpdskfs || fail "small rmmod"
 umount "$SMALL" || fail "small tmpfs umount"
 
