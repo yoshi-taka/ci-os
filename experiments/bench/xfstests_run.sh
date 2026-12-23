@@ -56,8 +56,13 @@ for t in "${tests[@]}"; do
 	res=$(grep -E '^(Passed|Failed|Ran|[0-9]+ tests skipped)' "$log" | tail -1 | tr ',' ' ')
 	echo "$t,$trc,$res" >> "$out/summary.csv"
 	echo "$t rc=$trc $res"
-	# A timed-out test can leave the filesystems mounted.
-	umount "$TEST_DIR" "$SCRATCH_MNT" 2>/dev/null || true
+	# A timed-out test can leave the filesystems mounted and processes
+	# using them; detach before the next test.
+	sync
+	if ! umount "$TEST_DIR" "$SCRATCH_MNT" 2>/dev/null; then
+		fuser -km "$TEST_DIR" "$SCRATCH_MNT" 2>/dev/null || true
+		umount -l "$TEST_DIR" "$SCRATCH_MNT" 2>/dev/null || true
+	fi
 done
 rc=0
 cp -a "$X/results" "$out/results" 2>/dev/null || true

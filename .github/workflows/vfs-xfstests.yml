@@ -49,7 +49,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq build-essential autoconf automake \
             libtool libtool-bin gettext pkg-config bc uuid-dev libacl1-dev \
-            xfslibs-dev xfsprogs e2fsprogs util-linux time python3 \
+            xfslibs-dev xfsprogs e2fsprogs util-linux time python3 psmisc \
             libelf-dev libssl-dev "linux-headers-$(uname -r)" || true
 
       - name: build module and xfstests
@@ -75,7 +75,11 @@ jobs:
           bash experiments/bench/xfstests_run.sh /tmp/xfstests tmpdskfs \
             "$PWD/xfstests-out/tmpdskfs" $TESTS || true
           dmesg > xfstests-out/dmesg-tmpdskfs.txt || true
-          umount /mnt/test /mnt/scratch 2>/dev/null || true
+          sync
+          if ! umount /mnt/test /mnt/scratch 2>/dev/null; then
+            fuser -km /mnt/test /mnt/scratch 2>/dev/null || true
+            umount -l /mnt/test /mnt/scratch 2>/dev/null || true
+          fi
           rmmod tmpdskfs || true
           losetup -d "$TEST_DEV" || true; losetup -d "$SCRATCH_DEV" || true
           EOF
@@ -85,8 +89,11 @@ jobs:
         run: |
           sudo env "PATH=$PATH" "HOME=$HOME" "TESTS=$TESTS" bash -euxo pipefail <<'EOF'
           mkdir -p /mnt/test /mnt/scratch
-          TEST_DEV=$(losetup -f --show /var/tmp/xfstests/test.img)
-          SCRATCH_DEV=$(losetup -f --show /var/tmp/xfstests/scratch.img)
+          rmmod tmpdskfs 2>/dev/null || true
+          truncate -s 4G /var/tmp/xfstests/ext4-test.img
+          truncate -s 4G /var/tmp/xfstests/ext4-scratch.img
+          TEST_DEV=$(losetup -f --show /var/tmp/xfstests/ext4-test.img)
+          SCRATCH_DEV=$(losetup -f --show /var/tmp/xfstests/ext4-scratch.img)
           export TEST_DEV SCRATCH_DEV TEST_DIR=/mnt/test SCRATCH_MNT=/mnt/scratch
           mkdir -p xfstests-out
           bash experiments/bench/xfstests_run.sh /tmp/xfstests ext4 \
