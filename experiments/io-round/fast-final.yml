@@ -1,4 +1,5 @@
 name: fast-ci
+# Archived after the comparison of 1224277 and 073abd4.
 on:
   push:
     branches: [research/fast-ci-26]
