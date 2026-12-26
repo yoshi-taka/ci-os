@@ -1,6 +1,6 @@
 ------------------------- MODULE Extent -------------------------
-\* State-machine model of ExtentMap::insert / truncate with a byte-level
-\* abstraction, small domains and exhaustive TLC exploration.
+\* State-machine model of ExtentMap::insert / truncate / punch with a
+\* byte-level abstraction, small domains and exhaustive TLC exploration.
 \*
 \* FailMode = "old": allocation failure during insert still mutates the
 \*   extent list (the C bug fixed in 1a22840).
@@ -86,6 +86,14 @@ Truncated(s, size) ==
   Flatten([i \in 1 .. Len(s) |-> TruncExt(s[i], size)])
 
 ---------------------------------------------------------------------
+\* Punching [start, end): the same split/trim/remove rules as insert's
+\* replacement without inserting a new mapping. `Pieces(..., FALSE)` keeps
+\* both sides of a straddling extent and preserves their doff values.
+
+Punched(s, start, end) ==
+  Flatten([i \in 1 .. Len(s) |-> Pieces(s[i], start, end, FALSE)])
+
+---------------------------------------------------------------------
 \* Actions.
 
 Insert(foff, doff, len) ==
@@ -113,10 +121,18 @@ Truncate(size) ==
   /\ model' = [o \in Offsets |-> IF o < size THEN model[o] ELSE NONE]
   /\ UNCHANGED failNext
 
+Punch(start, end) ==
+  /\ extents' = Punched(extents, start, end)
+  /\ model' = [o \in Offsets |->
+                  IF start <= o /\ o < end THEN NONE ELSE model[o]]
+  /\ UNCHANGED failNext
+
 Next ==
   \/ \E foff \in Offsets, doff \in DataOffsets, len \in 1 .. MaxLen :
        foff + len <= MaxOff /\ Insert(foff, doff, len)
   \/ \E size \in 0 .. MaxOff : Truncate(size)
+  \/ \E start, end \in 0 .. MaxOff :
+       start <= end /\ Punch(start, end)
 
 Init ==
   /\ extents = <<>>

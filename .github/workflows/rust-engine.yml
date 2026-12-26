@@ -6,6 +6,7 @@ on:
     paths:
       - "experiments/rust-fs/crates/tmpdskfs-engine/**"
       - "experiments/rust-fs/crates/tmpdskfs-engine-kernel/**"
+      - "experiments/rust-freestanding/vfs_probe/vfs_probe_main.c"
       - "experiments/rust-fs/Cargo.toml"
       - "experiments/rust-fs/Cargo.lock"
       - ".github/workflows/rust-engine.yml"
