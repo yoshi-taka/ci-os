@@ -1,0 +1,64 @@
+diff --git a/experiments/rust-freestanding/vfs_probe/vfs_probe_rust.rs b/experiments/rust-freestanding/vfs_probe/vfs_probe_rust.rs
+index f42b484..00e9eef 100644
+--- a/experiments/rust-freestanding/vfs_probe/vfs_probe_rust.rs
++++ b/experiments/rust-freestanding/vfs_probe/vfs_probe_rust.rs
+@@ -510,6 +510,9 @@ struct Ctx {
+     meta_live: u32,
+     ns: Ns,
+     data_next: u64,
++    // Remaining bytes to the next page boundary are available only
++    // when this cursor is unaligned. Never restore it from a checkpoint.
++    data_tail: u64,
+     clone: bool,
+ }
+ 
+@@ -603,18 +606,30 @@ fn dense_alloc(id: u32, len: u64) -> Option<u64> {
+     unsafe {
+         let p = ctx_field!(id, data_next)?;
+         let mut off = *p;
++        let tail = ctx_field!(id, data_tail)?;
+         if len >= PAGE_SIZE as u64 {
+             off = off.checked_add(align - 1)? & !(align - 1);
++        } else if len > 0 && len <= tail_room(*tail) {
++            let start = *tail;
++            *tail += len;
++            return Some(if clone { BASE_LIMIT + start } else { start });
+         }
+         let end = off.checked_add(len)?;
+         if !clone && end >= BASE_LIMIT {
+             return None;
+         }
++        if off > *p && off - *p > tail_room(*tail) {
++            *tail = *p;
++        }
+         *p = end;
+         Some(if clone { BASE_LIMIT + off } else { off })
+     }
+ }
+ 
++fn tail_room(offset: u64) -> u64 {
++    offset.wrapping_neg() & (PAGE_SIZE as u64 - 1)
++}
++
+ /// Reserve one page-aligned virtual span for a pre-sized regular file. The
+ /// backing file is sparse, so no data blocks are allocated for unwritten
+ /// bytes; only the logical data-offset span is reserved. Returns None on a
+@@ -1265,6 +1280,7 @@ pub extern "C" fn tmpdskfs_ctx_create(id: u32, clone: bool) -> bool {
+         core::ptr::addr_of_mut!((*c).meta_live).write(0);
+         core::ptr::addr_of_mut!((*c).ns).write(ns);
+         core::ptr::addr_of_mut!((*c).data_next).write(0);
++        core::ptr::addr_of_mut!((*c).data_tail).write(0);
+         core::ptr::addr_of_mut!((*c).clone).write(clone);
+         CTX_USED[id as usize] = true;
+     }
+@@ -1656,6 +1672,10 @@ pub extern "C" fn tmpdskfs_restore(ctx: u32, src: *const u8, len: usize) -> u32
+     a.bump = bump;
+     a.live = live;
+     unsafe {
++        match ctx_field!(ctx, data_tail) {
++            Some(p) => *p = 0,
++            None => return 15,
++        }
+         match ctx_field!(ctx, data_next) {
+             // A clone's writes start at its own private offset.
+             Some(p) => *p = if clone { 0 } else { data_next },

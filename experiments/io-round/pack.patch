@@ -1,0 +1,24 @@
+diff --git a/experiments/rust-freestanding/vfs_probe/vfs_probe_rust.rs b/experiments/rust-freestanding/vfs_probe/vfs_probe_rust.rs
+index f42b484..d67d46c 100644
+--- a/experiments/rust-freestanding/vfs_probe/vfs_probe_rust.rs
++++ b/experiments/rust-freestanding/vfs_probe/vfs_probe_rust.rs
+@@ -593,8 +593,8 @@ fn ns_of(id: u32) -> Option<&'static mut Ns> {
+ }
+ 
+ /// Dense payload placement: bytes are handed out sequentially, 8-byte
+-/// aligned for small extents and page aligned for extents >= 4 KiB so
+-/// backing pages can be mapped directly. A clone always allocates a fresh
++/// aligned for partial small extents. Keep whole-page writes and large
++/// extents page aligned for direct mmap. A clone always allocates a fresh
+ /// private extent; it never reuses base data.
+ fn dense_alloc(id: u32, len: u64) -> Option<u64> {
+     let len = (len + 7) & !7;
+@@ -603,7 +603,7 @@ fn dense_alloc(id: u32, len: u64) -> Option<u64> {
+     unsafe {
+         let p = ctx_field!(id, data_next)?;
+         let mut off = *p;
+-        if len >= PAGE_SIZE as u64 {
++        if len >= 65536 || len & (align - 1) == 0 {
+             off = off.checked_add(align - 1)? & !(align - 1);
+         }
+         let end = off.checked_add(len)?;
