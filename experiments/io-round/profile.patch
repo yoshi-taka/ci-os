@@ -1,0 +1,47 @@
+diff --git a/experiments/rust-freestanding/vfs_probe/vfs_probe_main.c b/experiments/rust-freestanding/vfs_probe/vfs_probe_main.c
+index ad69c2a..5c7025f 100644
+--- a/experiments/rust-freestanding/vfs_probe/vfs_probe_main.c
++++ b/experiments/rust-freestanding/vfs_probe/vfs_probe_main.c
+@@ -2597,12 +2597,27 @@ static struct inode *tmpdskfs_iget(struct super_block *sb, u64 ino)
+  * earlier would break that protocol. The engine calls themselves still
+  * assume one writer; the shim does not serialize them yet.
+  */
++static atomic64_t evicts, pages, trunc_ns, meta_ns, release_ns;
++static int evict_get(char *buf, const struct kernel_param *kp)
++{
++	return scnprintf(buf, PAGE_SIZE, "%lld,%lld,%lld,%lld,%lld\n",
++			 atomic64_read(&evicts), atomic64_read(&pages),
++			 atomic64_read(&trunc_ns), atomic64_read(&meta_ns),
++			 atomic64_read(&release_ns));
++}
++static const struct kernel_param_ops evict_ops = { .get = evict_get };
++module_param_cb(evict_profile, &evict_ops, NULL, 0444);
++
+ static void tmpdskfs_evict_inode(struct inode *inode)
+ {
+ 	struct tmpdskfs_mount *m = inode->i_sb->s_fs_info;
+ 	u32 ctx = tmpdskfs_ctx(inode->i_sb);
++	u64 a, b, c, d;
++	unsigned long nr = READ_ONCE(inode->i_mapping->nrpages);
+ 
++	a = ktime_get_ns();
+ 	truncate_inode_pages_final(inode->i_mapping);
++	b = ktime_get_ns();
+ 	/* A still-linked file keeps its data; aux reattaches it on re-iget. */
+ 	{
+ 		bool drop = (S_ISREG(inode->i_mode) || S_ISLNK(inode->i_mode)) &&
+@@ -2625,7 +2640,14 @@ static void tmpdskfs_evict_inode(struct inode *inode)
+ 		 * before the extent map itself is dropped. */
+ 		if (drop)
+ 			tmpdskfs_punch_ranges(m, ctx, h);
++		c = ktime_get_ns();
+ 		tmpdskfs_release_inode(ctx, h, inode->i_ino, drop);
++		d = ktime_get_ns();
++		atomic64_inc(&evicts);
++		atomic64_add(nr, &pages);
++		atomic64_add(b - a, &trunc_ns);
++		atomic64_add(c - b, &meta_ns);
++		atomic64_add(d - c, &release_ns);
+ 		if (drop)
+ 			inode->i_private = NULL;
+ 	}

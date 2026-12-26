@@ -5,6 +5,7 @@ import {randomInt} from 'node:crypto';
 import assert from 'node:assert/strict';
 const dir=fs.mkdtempSync(`${process.argv[2]}/teardown-`), m=`${dir}/m`, img=`${dir}/backing`;
 const params='/sys/module/tmpdskfs/parameters/';
+const profiling=process.env.PROFILE_EVICT==='1';
 const call=(cmd,...args)=>execFileSync(cmd,args,{encoding:'utf8',timeout:60000}).trim();
 const read=name=>fs.readFileSync(params+'tmpdskfs_'+name,'utf8').trim();
 const stat=()=>fs.statSync(img).blocks*512;
@@ -25,8 +26,8 @@ assert(!fs.existsSync(params));
 const files=call('tar','tf',`${process.argv[2]}/data.tar`).split('\n').length;
 for(let rep=0;rep<=5;rep++){
   const cases=[];
-  for(const variant of ['bundled','base','discard','evict','combined']){
-    for(const state of ['dirty','synced','empty','idle']){
+  for(const variant of profiling?['profile']:['bundled','base','discard','evict','combined']){
+    for(const state of profiling?['dirty','synced','empty','cold','clean']:['dirty','synced','empty','idle']){
       if((variant==='discard'||variant==='combined') && state!=='dirty')continue;
       if(variant==='evict' && state==='idle')continue;
       cases.push({variant,state});
@@ -42,6 +43,7 @@ for(let rep=0;rep<=5;rep++){
     const capture=key=>{
       row[key+'Alloc']=stat();
       if(!rep) row[key]=counters();
+      if(profiling) row[key+'Profile']=fs.readFileSync(params+'evict_profile','utf8').trim().split(',').map(Number);
     };
     const args=[];
     if(variant==='discard'||variant==='combined') args.push('discard_final=1');
@@ -54,7 +56,8 @@ for(let rep=0;rep<=5;rep++){
       const tar=`${process.argv[2]}/${state==='empty'?'empty':'data'}.tar`;
       for(const phase of ['remove','keep']){
         timing(phase+'Extract',()=>call('tar','xf',tar,'-C',m));
-        if(state==='synced')timing(phase+'Sync',()=>call('sync','-f',m));
+        if(['synced','cold','clean'].includes(state))timing(phase+'Sync',()=>call('sync','-f',m));
+        if(state==='cold'||state==='clean')call('./drop',m,state);
         capture(phase);
         if(phase==='remove'){
           timing('rm',()=>call('rm','-rf',`${m}/node_modules`));
