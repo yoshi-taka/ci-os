@@ -1,0 +1,94 @@
+name: action-integrated
+on:
+  push:
+    branches: [research/action-integrated-26]
+permissions:
+  contents: read
+jobs:
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        sample: [1,2]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: bc08e6796b4fc6d0e98c629a7ea6379d22fa303f
+          path: before
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Default action
+        uses: ./
+        id: default
+        with:
+          mount-point: ${{ runner.temp }}/default-ws
+          source: ${{ runner.temp }}/default.img
+          fallback: "false"
+      - name: Verify default mount and clean it up
+        run: |
+          set -eu
+          mkdir measurements
+          uname -a | tee measurements/host
+          echo '${{ steps.default.outputs.module-origin }} ${{ steps.default.outputs.timings }}' | tee -a measurements/host
+          test "$(findmnt -n -o FSTYPE -T "$RUNNER_TEMP/default-ws")" = tmpdskfs
+          cp -R experiments/bench/action_fixture "$RUNNER_TEMP/default-ws/app"
+          (cd "$RUNNER_TEMP/default-ws/app" && npm ci --offline --ignore-scripts --no-audit --no-fund && npm run build && npm test)
+          node .github/tmpdskfs-action/post.js
+          test ! -d /sys/module/tmpdskfs
+      - name: Build pinned modules and warm npm
+        id: prep
+        run: |
+          set -eu
+          arch=x86_64-unknown-none
+          if [[ $(uname -m) = aarch64 ]]; then arch=aarch64-unknown-none-softfloat; fi
+          rustup target add "$arch"
+          if [[ ! -d /lib/modules/$(uname -r)/build ]]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq "linux-headers-$(uname -r)"
+          fi
+          src=experiments/rust-freestanding/vfs_probe
+          make -C "before/$src" RUST_TARGET="$arch" > /dev/null
+          make -C "$src" RUST_TARGET="$arch" > /dev/null
+          cp "before/$src/tmpdskfs.ko" old.ko
+          cp "$src/tmpdskfs.ko" integrated.ko
+          sha256sum *.ko | tee -a measurements/host
+          echo "pin=$(sha256sum integrated.ko | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/project"
+          cd "$RUNNER_TEMP/project"
+          echo '{"name":"io-install","version":"1.0.0","private":true,"dependencies":{"eslint":"9.17.0","webpack":"5.97.1","react":"19.0.0","express":"4.21.2"}}' > package.json
+          npm install --ignore-scripts --no-audit --no-fund --cache "$RUNNER_TEMP/packages"
+          npm ci --offline --ignore-scripts --no-audit --no-fund --cache "$RUNNER_TEMP/packages"
+          sha256sum package-lock.json
+          tar cf "$RUNNER_TEMP/cache.tar" node_modules
+      - name: Paired action cycles
+        run: node experiments/io-round/action.mjs
+      - name: Integrated action
+        uses: ./
+        with:
+          mount-point: ${{ runner.temp }}/integrated-ws
+          source: ${{ runner.temp }}/integrated.img
+          prebuilt-module: ${{ github.workspace }}/integrated.ko
+          prebuilt-sha256: ${{ steps.prep.outputs.pin }}
+          fallback: "false"
+      - name: Check integrated workspace
+        run: |
+          test "$(findmnt -n -o FSTYPE -T "$RUNNER_TEMP/integrated-ws")" = tmpdskfs
+          cp -R experiments/bench/action_fixture "$RUNNER_TEMP/integrated-ws/app"
+          cd "$RUNNER_TEMP/integrated-ws/app"
+          npm ci --offline --ignore-scripts --no-audit --no-fund
+          npm run build
+          npm test
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ matrix.runner }}-${{ matrix.sample }}
+          path: measurements/
+          retention-days: 14
