@@ -1,6 +1,6 @@
 # io-round/layout — page-layout A/B prototype (standalone, no FS changes)
 
-Status: prototype only; no commit/push. Everything here lives under
+Status: standalone prototype. Everything here lives under
 `experiments/io-round/layout/`.
 
 ## Question
@@ -71,7 +71,8 @@ Separated effects (median ns/op, % vs E-WO):
   for ooo) — next candidate should build in place or bound conversion.
 - **Combined (E-WO -> C-WB)**: ooo -88.6%, sparse -51.4%, seq/small slip due to
   writeback buffering overhead. No benefit from WB on top of C for random OOO;
-  C-WO is best on all four workloads here.
+  C-WO leads on fragmented files, E-WO leads on sequential files, and
+  both have the same rounded small-file median.
 
 Rejected / caution:
 - Sorted extent insertion for 8192 random extents is O(n*memmove), dominating

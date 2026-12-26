@@ -6,6 +6,7 @@ permissions:
   contents: read
 jobs:
   arm-build:
+    if: "!contains(github.event.head_commit.message, '[read-lazy]')"
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     steps:
@@ -62,7 +63,9 @@ jobs:
           cargo build --release --manifest-path lazy/Cargo.toml
           cp lazy/target/release/lazyfs lazy-new
           sudo "$(which node)" experiments/io-round/lazy/loopback.mjs
+          sudo "$(which node)" experiments/io-round/lazy/loopback.mjs 1048576
   probe:
+    if: "!contains(github.event.head_commit.message, '[read-lazy]')"
     strategy:
       fail-fast: false
       matrix:

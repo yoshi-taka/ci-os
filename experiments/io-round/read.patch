@@ -1,5 +1,16 @@
 --- a/experiments/rust-freestanding/vfs_probe/vfs_probe_main.c
 +++ b/experiments/rust-freestanding/vfs_probe/vfs_probe_main.c
+@@ -993,6 +993,6 @@
+ /*
+- * MAP_SHARED writes live in the page cache until writeback. The direct data
+- * path is the source of truth for read()/write(), so flush dirty mmap pages
+- * for a range before either direction touches the data path. Only the tags
+- * are inspected here; the range scan itself happens in the flush.
++ * Buffered writes and writable MAP_SHARED share this mapping. While dirty
++ * or under writeback, the newest bytes may only exist here. The tags are
++ * inode-wide, so a read spanning clean and dirty pages uses filemap for
++ * the entire request. Direct I/O has its own flush and invalidate path.
+  */
 @@ -1009,16 +1009,4 @@
  	       mapping_tagged(mapping, PAGECACHE_TAG_WRITEBACK);
  }
@@ -32,3 +43,33 @@
  	}
  	done = tmpdskfs_read_iter_direct(inode, to, &pos, left);
  	iocb->ki_pos = pos;
+@@ -1862,5 +1848,4 @@
+  *
+- * write_begin/write_end are deliberately absent: buffered writes go through
+- * tmpdskfs_write_iter, not generic_perform_write, so nothing calls them. The
+- * mmap fault path calls read_folio, dirty_folio and writepages only.
++ * Buffered writes use generic_perform_write and write_begin/write_end.
++ * Buffered reads can consume these folios before extent allocation.
+  */
+@@ -1986,3 +1971,3 @@
+ 	 * memory pressure and dirty expiry) may write pages out in that mode.
+-	 * Internal coherence flushes (read, O_DIRECT, punch) pass force=true.
++	 * Internal coherence flushes (O_DIRECT, punch) pass force=true.
+ 	 */
+--- a/experiments/rust-freestanding/vfs_probe/run.sh
++++ b/experiments/rust-freestanding/vfs_probe/run.sh
+@@ -176,3 +176,3 @@
+ 		# A fresh read-only mapping must observe dirty fallback folios too,
+-		# before read()/msync forces writeback to the backing extent.
++		# before msync forces writeback to the backing extent.
+ 		with open(path, "rb") as f:
+@@ -181,3 +181,3 @@
+ 		            r[90:120]
+-		# no msync: read() must flush the dirty page first
++		# no msync: read() must see the dirty page directly
+ 		with open(path, "rb") as f:
+@@ -664,2 +664,4 @@
+ 		os.write(fd, b"E" * (1 << 20))
++		# Reading the entire dirty file must not allocate its backing.
++		assert os.pread(fd, 1 << 20, 0) == b"E" * (1 << 20)
+ 		os.close(fd)

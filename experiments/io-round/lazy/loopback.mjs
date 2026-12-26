@@ -11,12 +11,13 @@ import { tmpdir } from 'node:os';
 const root = mkdtempSync(`${tmpdir()}/lazy-round-`);
 const mnt = root + '/mnt';
 mkdirSync(mnt);
-const chunk = 16384, count = 32, data = randomBytes(chunk * count - 123);
+const chunk = Number(process.argv[2] || 16384), count = 32;
+const data = randomBytes(chunk * count - 123);
 const frames = [];
 let index = `size ${data.length}\nchunk ${chunk}\ncount ${count}\n`, offset = 0;
 for (let i = 0; i < count; ++i) {
   const part = data.subarray(i * chunk, (i + 1) * chunk);
-  const frame = execFileSync('zstd', ['-qc'], {input: part});
+  const frame = execFileSync('zstd', ['-qc'], {input: part, maxBuffer: 2*chunk});
   index += `${part.length} ${offset} ${frame.length} ${createHash('sha256').update(part).digest('hex')}\n`;
   frames.push(frame);
   offset += frame.length;
@@ -49,7 +50,7 @@ try {
         const ms = performance.now() - start;
         assert.deepEqual(restored, data);
         assert.equal(transferred, body.length);
-        console.log({variant, rep, ms, requests, transferred});
+        console.log(JSON.stringify({chunk, variant, rep, ms, requests, transferred}));
       } finally {
         execFileSync('umount', [mnt]);
         child.kill();
