@@ -15,6 +15,7 @@ gcc -O2 -Wall "$d/hot.c" -o "$w/hot"
 cleanup() {
     if mountpoint -q "$m"; then umount "$m" || return 1; fi
     if [[ -d /sys/module/tmpdskfs ]]; then rmmod tmpdskfs; fi
+    if [[ -d /sys/module/rustfs_probe ]]; then rmmod rustfs_probe; fi
     rm -f "$img"
 }
 trap 'cleanup; dmesg | grep -Ei "Oops|WARNING:|BUG:|tmpdskfs" > "$o/kernel" || true' EXIT
@@ -23,6 +24,11 @@ start() {
     case $1 in
         ext4) [[ $(stat -f -c%T "$m") = ext2/ext3 ]] ;;
         tmpfs) mount -t tmpfs -o size=2G tmpfs "$m" ;;
+        rc3)
+            truncate -s 8G "$img"
+            insmod ./rc3.ko
+            mount -t rustfs "$img" "$m"
+            ;;
         *)
             truncate -s 8G "$img"
             insmod "./$1.ko"

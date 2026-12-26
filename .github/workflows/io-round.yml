@@ -5,6 +5,26 @@ on:
 permissions:
   contents: read
 jobs:
+  lazy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 8
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libfuse3-dev zstd
+          crate=experiments/rust-fs/crates/lazyfs
+          cp -r "$crate" lazy
+          git show bc08e67:"$crate/src/main.rs" > lazy/src/main.rs
+          cargo build --release --manifest-path lazy/Cargo.toml
+          cp lazy/target/release/lazyfs lazy-old
+          cp "$crate"/src/*.rs lazy/src/
+          cargo build --release --manifest-path lazy/Cargo.toml
+          cp lazy/target/release/lazyfs lazy-new
+          sudo "$(which node)" experiments/io-round/lazy/loopback.mjs
   probe:
     strategy:
       fail-fast: false

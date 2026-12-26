@@ -14,8 +14,10 @@ use fuser::{
     FileAttr, FileType, Filesystem, MountOption, ReplyAttr, ReplyData, ReplyDirectory, ReplyEmpty,
     ReplyEntry, ReplyOpen, ReplyStatfs, Request,
 };
+mod demand;
+
+use demand::{Demand, St};
 use sha2::{Digest, Sha256};
-use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -34,18 +36,8 @@ struct Chunk {
     hash: String,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum St {
-    Missing,
-    Fetching,
-    Ready,
-    Failed,
-}
-
 struct Inner {
-    states: Vec<St>,
-    queue: VecDeque<usize>,
-    inflight: usize,
+    demand: Demand,
     fetched_u: u64,
     fetched_c: u64,
     requests: u64,
@@ -82,7 +74,11 @@ fn attr(ino: u64, kind: FileType, size: u64) -> FileAttr {
         ctime: t,
         crtime: t,
         kind,
-        perm: if kind == FileType::Directory { 0o755 } else { 0o444 },
+        perm: if kind == FileType::Directory {
+            0o755
+        } else {
+            0o444
+        },
         nlink: if kind == FileType::Directory { 2 } else { 1 },
         uid: unsafe { libc::getuid() },
         gid: unsafe { libc::getgid() },
@@ -125,7 +121,7 @@ impl Shared {
                 _ => {}
             }
         }
-        if chunk == 0 || size == 0 || chunks.len() != count {
+        if chunk == 0 || size == 0 || chunks.len() != count || size.div_ceil(chunk) != count as u64 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 format!("bad index: {} chunks, count {count}", chunks.len()),
@@ -165,9 +161,7 @@ impl Shared {
             .build();
         Ok(Self {
             inner: Mutex::new(Inner {
-                states,
-                queue: VecDeque::new(),
-                inflight: 0,
+                demand: Demand::new(states),
                 fetched_u: 0,
                 fetched_c: 0,
                 requests: 0,
@@ -292,60 +286,52 @@ fn worker(sh: Arc<Shared>) {
     loop {
         let group = {
             let mut g = sh.inner.lock().unwrap();
-            let c = loop {
+            loop {
                 if g.shutdown {
                     return;
                 }
-                if let Some(c) = g.queue.pop_front() {
-                    break c;
+                if let Some(group) = g.demand.pop_group(sh.merge) {
+                    break group;
                 }
                 g = sh.cond.wait(g).unwrap();
-            };
-            let mut group = vec![c];
-            if sh.merge > 1 {
-                while group.len() < sh.merge {
-                    let next = *group.last().unwrap() + 1;
-                    if g.queue.front() == Some(&next) {
-                        g.queue.pop_front();
-                        group.push(next);
-                    } else {
-                        break;
-                    }
-                }
             }
-            g.inflight += group.len();
-            group
         };
         let ok = fetch_group(&sh, &group);
         let mut g = sh.inner.lock().unwrap();
-        for (k, &c) in group.iter().enumerate() {
-            g.states[c] = if ok[k] { St::Ready } else { St::Failed };
-        }
-        g.inflight -= group.len();
+        g.demand.complete(&group, &ok);
         sh.cond.notify_all();
     }
 }
 
-fn need(sh: &Shared, c: usize) -> bool {
+/// Register and wait for all chunks covering one read.
+///
+/// All missing chunks in the range are queued together before waiting, unlike
+/// the old per-chunk `need` loop that fetched and verified chunk by chunk. That
+/// lets workers fetch the range concurrently and lets `merge` turn adjacent
+/// demand chunks into one HTTP Range request.
+fn need_range(sh: &Shared, first: usize, last: usize) -> bool {
     let mut g = sh.inner.lock().unwrap();
+    let queued = g.demand.queued();
+    if !g.demand.request_range(first, last) {
+        return false;
+    }
+    if g.demand.queued() > queued {
+        if sh.prefetch > 0 {
+            g.demand.prefetch_after(last, sh.prefetch, 64);
+        }
+        sh.cond.notify_all();
+    }
     loop {
-        match g.states[c] {
-            St::Ready => return true,
-            St::Failed => return false,
-            St::Missing => {
-                g.states[c] = St::Fetching;
-                g.queue.push_back(c);
-                // Bounded prefetch: never queue far ahead of what is needed.
-                for k in 1..=sh.prefetch {
-                    let p = c + k;
-                    if p < g.states.len() && g.states[p] == St::Missing && g.queue.len() < 64 {
-                        g.states[p] = St::Fetching;
-                        g.queue.push_back(p);
-                    }
-                }
-                sh.cond.notify_all();
+        let mut all_ready = true;
+        for c in first..=last {
+            match g.demand.state(c) {
+                St::Failed => return false,
+                St::Ready => {}
+                St::Missing | St::Fetching => all_ready = false,
             }
-            St::Fetching => {}
+        }
+        if all_ready {
+            return true;
         }
         g = sh.cond.wait(g).unwrap();
     }
@@ -354,11 +340,7 @@ fn need(sh: &Shared, c: usize) -> bool {
 impl Filesystem for LazyFs {
     fn lookup(&mut self, _req: &Request, parent: u64, name: &OsStr, reply: ReplyEntry) {
         if parent == ROOT && name == OsStr::new("backing") {
-            reply.entry(
-                &TTL,
-                &attr(FILE, FileType::RegularFile, self.sh.size),
-                0,
-            );
+            reply.entry(&TTL, &attr(FILE, FileType::RegularFile, self.sh.size), 0);
         } else {
             reply.error(libc::ENOENT);
         }
@@ -398,18 +380,16 @@ impl Filesystem for LazyFs {
             return;
         }
         let off = offset as u64;
-        if off >= self.sh.size {
+        if size == 0 || off >= self.sh.size {
             reply.data(&[]);
             return;
         }
         let len = (self.sh.size - off).min(size as u64);
         let first = (off / self.sh.chunk) as usize;
         let last = ((off + len - 1) / self.sh.chunk) as usize;
-        for c in first..=last {
-            if !need(&self.sh, c) {
-                reply.error(libc::EIO);
-                return;
-            }
+        if !need_range(&self.sh, first, last) {
+            reply.error(libc::EIO);
+            return;
         }
         let mut buf = vec![0u8; len as usize];
         if self.sh.cache.read_exact_at(&mut buf, off).is_err() {
@@ -463,10 +443,12 @@ fn main() {
         eprintln!("usage: lazyfs <mnt> <url> <index> <cache> <stats>");
         std::process::exit(2);
     }
-    let sh = Arc::new(Shared::load(&a[2], &a[3], &a[4], &a[5]).unwrap_or_else(|e| {
-        eprintln!("lazyfs: {e}");
-        std::process::exit(1);
-    }));
+    let sh = Arc::new(
+        Shared::load(&a[2], &a[3], &a[4], &a[5]).unwrap_or_else(|e| {
+            eprintln!("lazyfs: {e}");
+            std::process::exit(1);
+        }),
+    );
     // Explicit in-flight budget: each worker may hold one compressed frame
     // plus one uncompressed chunk.
     let mem_mib = env_usize("LAZY_MEM_MIB", 256) as u64;
