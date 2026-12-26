@@ -5,6 +5,43 @@ on:
 permissions:
   contents: read
 jobs:
+  arm-build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-none-softfloat
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq linux-headers-$(uname -r)
+          RUST_TARGET=aarch64-unknown-none-softfloat bash experiments/io-round/build.sh
+  coherence:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq linux-headers-$(uname -r) attr acl fio
+          git apply experiments/io-round/read.patch
+          sudo env PATH="$PATH" HOME="$HOME" bash experiments/rust-freestanding/vfs_probe/run.sh "$PWD/regression"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: read-coherence
+          path: |
+            regression/progress.txt
+            regression/kernel-errors.txt
+            regression/build.log
   lazy:
     runs-on: ubuntu-24.04
     timeout-minutes: 12
@@ -30,8 +67,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {runner: ubuntu-24.04, target: x86_64-unknown-none}
-          - {runner: ubuntu-24.04-arm, target: aarch64-unknown-none}
+          - {runner: ubuntu-24.04, target: x86_64-unknown-none, sample: 1}
+          - {runner: ubuntu-24.04, target: x86_64-unknown-none, sample: 2}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
@@ -50,10 +87,10 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq fio blktrace linux-headers-$(uname -r)
           bash experiments/io-round/build.sh
-      - run: sudo bash experiments/io-round/run.sh
+      - run: sudo env RUST_BIN="$(rustup which rustc)" bash experiments/io-round/run.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: io-${{ matrix.runner }}
+          name: io-${{ matrix.runner }}-${{ matrix.sample }}
           path: measurements
           retention-days: 14

@@ -1,12 +1,34 @@
 --- a/experiments/rust-freestanding/vfs_probe/vfs_probe_main.c
 +++ b/experiments/rust-freestanding/vfs_probe/vfs_probe_main.c
-@@ -1282,6 +1282,9 @@
+@@ -1009,16 +1009,4 @@
+ 	       mapping_tagged(mapping, PAGECACHE_TAG_WRITEBACK);
+ }
+ 
+-static int tmpdskfs_flush_range(struct inode *inode, loff_t start, loff_t end)
+-{
+-	int err;
+-
+-	if (!tmpdskfs_range_needs_writeback(inode, start, end))
+-		return 0;
+-	err = tmpdskfs_writeback_range(inode, start, end);
+-	/* A writeback error can arrive as a positive errno; callers return
+-	 * this value from read()/write(), where positive means "bytes". */
+-	return err > 0 ? -err : err;
+-}
+-
+ static ssize_t tmpdskfs_backing_read(struct tmpdskfs_mount *m, u64 doff,
+@@ -1282,11 +1270,9 @@
  			if (err)
  				return err;
  		}
+-	} else {
+-		int err = tmpdskfs_flush_range(inode, pos, pos + left - 1);
+-
+-		if (err)
+-			return err;
 +	} else if (tmpdskfs_range_needs_writeback(inode, pos, pos + left - 1)) {
 +		/* Read through the same mapping as buffered writers and splice. */
 +		return filemap_read(iocb, to, 0);
- 	} else {
- 		int err = tmpdskfs_flush_range(inode, pos, pos + left - 1);
- 
+ 	}
+ 	done = tmpdskfs_read_iter_direct(inode, to, &pos, left);
+ 	iocb->ki_pos = pos;

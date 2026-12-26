@@ -9,6 +9,8 @@ img=$w/backing
 mkdir "$m" "$w/single"
 dev=$(findmnt -no SOURCE -T "$w")
 uname -a | tee "$o/host"
+nproc >> "$o/host"
+cat /sys/fs/cgroup/cpu.max >> "$o/host" || true
 findmnt -T "$w" >> "$o/host"
 lsblk >> "$o/host"
 gcc -O2 -Wall "$d/hot.c" -o "$w/hot"
@@ -44,6 +46,13 @@ if [[ -f $d/lifetime.sh ]]; then
             mkdir "$out"
             bash "$d/lifetime.sh" "$m" "$img" "$out" | tee "$out/log"
             cleanup
+            if [[ $mode = base && -d /run/systemd/system ]]; then
+                start "$mode" "$opts"
+                systemd-run --wait --pipe --collect -p MemoryMax=768M -p MemorySwapMax=0 \
+                    --setenv=PHASES=buffered_delete \
+                    /bin/bash "$d/lifetime.sh" "$m" "$img" "$out-pressure"
+                cleanup
+            fi
         done
     done
 fi
@@ -58,12 +67,35 @@ if [[ -f $d/single/run.sh ]]; then
     bash "$d/single/run.sh" "$w/single" | tee "$o/single.log"
 fi
 if [[ -x ./ns ]]; then
-    for mode in $(shuf -e base ext4 tmpfs); do
+    for mode in $(shuf -e base ext4 tmpfs rc3); do
+        if [[ $mode = rc3 && ! -f rc3.ko ]]; then continue; fi
         start "$mode"
-        ./ns "$m" > "$o/ns-$mode.csv"
+        ./ns "$m" 3 512 > "$o/ns-$mode.csv"
+        if [[ $mode = base ]]; then
+            echo 1 > /sys/module/tmpdskfs/parameters/tmpdskfs_stats_enable
+            NS_COUNTERS=1 ./ns "$m" 1 512 > "$o/diag.csv" 2>"$o/locks"
+        fi
         cleanup
     done
 fi
+tar cf "$w/src.tar" -C experiments/rust-fs/crates/tmpdskfs-engine src
+for rep in 1 2 3; do
+    for mode in $(shuf -e base read ext4 tmpfs); do
+        start "$mode"
+        # An edit + compile workload with an actual crate and no registry traffic.
+        /usr/bin/time -f '%e %U %S %M' -o "$o/compile-$mode-$rep" \
+          bash -ec '
+            cd "$1"
+            tar xf "$2/src.tar"
+            "$3" --edition=2021 --crate-name tmpdskfs_engine --crate-type=lib \
+                src/lib.rs -o libengine.rlib
+            ar t libengine.rlib | grep -q rmeta
+            rm -rf src libengine.rlib
+          ' _ "$m" "$w" "$RUST_BIN"
+        cleanup
+    done
+done
+if [[ ${SHORT_ONLY:-} = 1 ]]; then exit 0; fi
 configs=(base ext4 tmpfs)
 for x in rc3 adjacent batch; do
     if [[ -f $x.ko ]]; then configs+=("$x"); fi
@@ -75,7 +107,7 @@ for rep in 1 2 3; do
             prefix=$o/$mode-$job-$rep
             trace=
             if [[ $rep = 1 && $mode != tmpfs && -b $dev ]]; then
-                blktrace -d "$dev" -a issue -o "$w/trace" 2>"$prefix.trace-errors" &
+                (cd "$w" && exec blktrace -d "$dev" -a issue -o trace) 2>"$prefix.trace-errors" &
                 trace=$!
                 sleep 0.3
             fi
@@ -85,7 +117,7 @@ for rep in 1 2 3; do
             if [[ -n $trace ]]; then
                 kill -INT "$trace" || true
                 wait "$trace" || true
-                blkparse -i "$w/trace" -f '%a %d %n\n' 2>>"$prefix.trace-errors" |
+                (cd "$w" && blkparse -i trace -f '%a %d %n\n') 2>>"$prefix.trace-errors" |
                   awk '$1=="D" && $2~/W/ {n++; s+=$3} END {print n+0,s*512}' > "$prefix.issues" || true
                 rm -f "$w"/trace.blktrace.*
             fi

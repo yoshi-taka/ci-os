@@ -1,0 +1,30 @@
+   Compiling io-round-layout v0.1.0 (/Users/as/var/localrepos/ci-os/experiments/io-round/layout)
+    Finished `release` profile [optimized] target(s) in 0.98s
+     Running `experiments/io-round/layout/target/release/io-round-layout`
+condition checks OK: 1-page stays extent; 6 sparse pages promote to pt32; near-u32-max demotes to extents
+correctness differential (overwrite/truncate/hole/32-bit fallback): PASS
+
+variant workload ops ns/op ms disk_MiB meta_cur_B meta_peak_B allocs prom dem span/runs verified
+E-WO seq4k_32M 8192 6.4 0.053 32.00 448 448 14 0 0 0 1 ok
+E-WO ooo4k_32M 8192 794.2 6.506 32.00 196960 262144 26 0 0 0 8191 ok
+E-WO sparse4k_25pct 8192 836.8 6.855 32.00 196960 459104 27 0 0 0 8192 ok
+E-WO small10k 16000 16.3 0.261 62.50 1840000 1840000 10014 0 0 0 10000 ok
+E-WB seq4k_32M 8192 25.4 0.208 32.00 448 8736 1358 0 0 0 1 ok
+E-WB ooo4k_32M 8192 766.8 6.282 32.00 196960 269920 1151 0 0 0 7964 ok
+E-WB sparse4k_25pct 8192 821.6 6.731 32.00 196960 466528 1150 0 0 0 8127 ok
+E-WB small10k 16000 26.8 0.429 62.50 1840000 1840192 20014 0 0 0 10000 ok
+C-WO seq4k_32M 8192 7.2 0.059 32.00 448 448 14 0 0 0 1 ok
+C-WO ooo4k_32M 8192 41.2 0.337 32.00 65848 131032 50 3 2 8192 8191 ok
+C-WO sparse4k_25pct 8192 361.1 2.958 32.00 131392 720816 42 2 1 32760 8192 ok
+C-WO small10k 16000 16.3 0.261 62.50 1840000 1840000 10014 0 0 0 10000 ok
+C-WB seq4k_32M 8192 27.9 0.228 32.00 448 8736 1358 0 0 0 1 ok
+C-WB ooo4k_32M 8192 90.2 0.739 32.00 65848 138808 1175 3 2 8192 7964 ok
+C-WB sparse4k_25pct 8192 406.5 3.330 32.00 131392 721584 1165 2 1 32760 8127 ok
+C-WB small10k 16000 27.8 0.444 62.50 1840000 1840192 20014 0 0 0 10000 ok
+
+effect summary (median over 9 reps):
+workload alloc_policy_effect_ns(% E-WO->E-WB) repr_effect_ns(% E-WO->C-WO) combined_ns( E-WO->C-WB) meta_E-WO->C-WB
+seq4k_32M 25.4 (+295.2%) 7.2 (+11.7%) 27.9 (+334.5%) 448 -> 448
+ooo4k_32M 766.8 (-3.4%) 41.2 (-94.8%) 90.2 (-88.6%) 196960 -> 65848
+sparse4k_25pct 821.6 (-1.8%) 361.1 (-56.8%) 406.5 (-51.4%) 196960 -> 131392
+small10k 26.8 (+64.3%) 16.3 (-0.1%) 27.8 (+70.1%) 1840000 -> 1840000

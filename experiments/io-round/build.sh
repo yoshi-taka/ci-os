@@ -3,7 +3,10 @@ set -euo pipefail
 d=experiments/io-round
 src=experiments/rust-freestanding/vfs_probe
 mkdir measurements
-if make -C "rc3/$src"; then cp "rc3/$src/rustfs_probe.ko" rc3.ko; fi
+if [[ -d rc3/$src ]]; then
+    make -C "rc3/$src"
+    cp "rc3/$src/rustfs_probe.ko" rc3.ko
+fi
 for mode in base read adjacent batch; do
     if [[ $mode != base ]]; then
         [[ -f $d/$mode.patch ]] || continue
