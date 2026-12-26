@@ -1,0 +1,48 @@
+[13:16:31] == direct: insmod ==
+[13:16:32] == direct: mount ==
+[13:16:32] == direct: create/write ==
+[13:16:32] == direct: writable mmap ==
+[13:16:32] == direct: executable mode ==
+[13:16:32] == direct: write to setuid file ==
+[13:16:32] == direct: timestamp updates ==
+[13:16:32] == direct: hard link ==
+[13:16:32] == direct: O_TMPFILE ==
+[13:16:32] == direct: xattr ==
+[13:16:33] == direct: security xattr ==
+[13:16:33] == direct: overlayfs upper ==
+[13:16:33] == direct: block device backing ==
+[13:16:33] == direct: O_DIRECT ==
+[13:16:33] == direct: symlink ==
+[13:16:33] == direct: drop caches ==
+[13:16:33] == direct: big file ==
+[13:16:33] == direct: cp huge done (4ms) ==
+[13:16:33] == direct: cmp huge done (1ms) ==
+[13:16:33] == direct: range extents ==
+[13:16:33] == direct: many extents ==
+[13:16:33] == direct: fallocate punch ==
+[13:16:33] == direct: delayed allocation ==
+[13:16:33] == direct: fsync no-op ==
+[13:16:33] == direct: migrate_folio compaction ==
+[13:16:33] == direct: punch on unlink ==
+[13:16:33] == direct: punch vs mmap ==
+[13:16:33] == direct: metadata across eviction ==
+[13:16:33] == direct: pre-sized sparse ==
+[13:16:33] == direct: large sparse and offset ==
+[13:16:33] == direct: interleaved direct spans ==
+[13:16:33] == direct: sendfile ==
+[13:16:33] == direct: unlink ==
+[13:16:34] == direct: umount ==
+[13:16:34] == direct: rmmod ==
+[13:16:34] == disposable: sync while active, discard only at final detach ==
+[13:16:34] == checkpoint: mount 1 (create) ==
+[13:16:34] == checkpoint: mount 2 (clone, private changes) ==
+[13:16:34] == checkpoint: mount 3 (verify isolation) ==
+[13:16:34] == clone: 4 simultaneous mounts ==
+[13:16:34] == clone: unmount half ==
+[13:16:34] == lifecycle: deferred clear/release ==
+[13:16:37] == lifecycle: repeated allocate/clear ==
+[13:16:38] == lifecycle: backlog beyond release capacity ==
+[13:16:44] == direct mmap (default): write/truncate/COW clone consistency ==
+[13:16:44] == COW failure: private backing full ==
+[13:16:45] == normal writer ENOSPC and bulk reclaim ==
+[13:16:45] == storage backends: multi/cpu/mem/block ==

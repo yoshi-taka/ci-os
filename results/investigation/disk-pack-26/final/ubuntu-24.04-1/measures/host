@@ -1,0 +1,7 @@
+Linux runnervmdxvd2 7.0.0-1020-azure #21~24.04.2-Ubuntu SMP PREEMPT Tue Nov 10 01:36:36 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux
+be37dccc06b6daa1772ae6a45937ffb4777ed2a31820094feda37ba8d5a758fa  base.ko
+5ade5209360627d5efe3964807ebf00a04a46d7d4db2768ac3dd24896f8a40ca  bundled.ko
+1144f39204518eed8a5b27e8a1f69516a6d937966c89148fb5219dfaf334b78e  pack.ko
+c3808df031270eafe7ac8af45b0c39b4c8eecdeb8dadea231c6484b104666d2b  package-lock.json
+TARGET SOURCE    FSTYPE OPTIONS
+/      /dev/sda1 ext4   rw,relatime,discard,journal_async_commit,nobarrier,errors=remount-ro,commit=30,data=writeback

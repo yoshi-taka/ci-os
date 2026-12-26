@@ -1,4 +1,5 @@
 name: disk-pack
+# Archived one-off run. See results/investigation/disk-pack-26.
 on:
   push:
     branches: [research/disk-pack-26]

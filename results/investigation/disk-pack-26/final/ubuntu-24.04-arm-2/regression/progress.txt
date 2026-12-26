@@ -1,0 +1,49 @@
+[13:25:42] == direct: insmod ==
+[13:25:43] == direct: mount ==
+[13:25:43] == direct: create/write ==
+[13:25:43] == direct: writable mmap ==
+[13:25:43] == direct: executable mode ==
+[13:25:43] == direct: write to setuid file ==
+[13:25:43] == direct: timestamp updates ==
+[13:25:43] == direct: hard link ==
+[13:25:43] == direct: O_TMPFILE ==
+[13:25:43] == direct: xattr ==
+[13:25:44] == direct: security xattr ==
+[13:25:44] == direct: overlayfs upper ==
+[13:25:44] == direct: block device backing ==
+[13:25:44] == direct: O_DIRECT ==
+[13:25:44] == direct: symlink ==
+[13:25:44] == direct: drop caches ==
+[13:25:44] == direct: big file ==
+[13:25:44] == direct: cp huge done (6ms) ==
+[13:25:44] == direct: cmp huge done (3ms) ==
+[13:25:44] == direct: range extents ==
+[13:25:45] == direct: many extents ==
+[13:25:45] == direct: fallocate punch ==
+[13:25:45] == direct: delayed allocation ==
+[13:25:45] == direct: fsync no-op ==
+[13:25:45] == direct: migrate_folio compaction ==
+[13:25:45] == direct: punch on unlink ==
+[13:25:45] == direct: punch vs mmap ==
+[13:25:45] == direct: metadata across eviction ==
+[13:25:45] == direct: pre-sized sparse ==
+[13:25:45] == direct: large sparse and offset ==
+[13:25:45] == direct: interleaved direct spans ==
+[13:25:45] == direct: sendfile ==
+[13:25:45] == direct: unlink ==
+[13:25:46] == direct: umount ==
+[13:25:46] == direct: rmmod ==
+[13:25:46] == partial-page packing: disk allocation and neighbor isolation ==
+[13:25:46] == disposable: sync while active, discard only at final detach ==
+[13:25:46] == checkpoint: mount 1 (create) ==
+[13:25:46] == checkpoint: mount 2 (clone, private changes) ==
+[13:25:46] == checkpoint: mount 3 (verify isolation) ==
+[13:25:46] == clone: 4 simultaneous mounts ==
+[13:25:46] == clone: unmount half ==
+[13:25:47] == lifecycle: deferred clear/release ==
+[13:25:50] == lifecycle: repeated allocate/clear ==
+[13:25:51] == lifecycle: backlog beyond release capacity ==
+[13:25:57] == direct mmap (default): write/truncate/COW clone consistency ==
+[13:25:58] == COW failure: private backing full ==
+[13:25:58] == normal writer ENOSPC and bulk reclaim ==
+[13:25:58] == storage backends: multi/cpu/mem/block ==

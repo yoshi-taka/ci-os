@@ -1,0 +1,8 @@
+Linux runnervm0bzw9 7.0.0-1020-azure #21~24.04.2-Ubuntu SMP PREEMPT Tue Nov 10 01:19:17 UTC 2026 aarch64 aarch64 aarch64 GNU/Linux
+affafd72f4e9cad8483317a1b1130148d5cf153e214ed58ffe611ddf8fe5ea06  base.ko
+4841bf8504f76be4b1573cefd910bfcaf86297379841d15e2d71e375f79009c2  bundled.ko
+826b20f4ac0c0820091182ea9a9c8aa52a7bdab6d47b4a314ca0211176a918df  pack.ko
+fee35988877c104647df6fa01fde7577e60f69072200ffcaba6fb75ffc675d1d  tail.ko
+c3808df031270eafe7ac8af45b0c39b4c8eecdeb8dadea231c6484b104666d2b  package-lock.json
+TARGET SOURCE         FSTYPE OPTIONS
+/      /dev/nvme0n1p1 ext4   rw,relatime,discard,journal_async_commit,nobarrier,errors=remount-ro,commit=30,data=writeback
