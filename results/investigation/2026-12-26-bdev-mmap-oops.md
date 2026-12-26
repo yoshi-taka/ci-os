@@ -48,20 +48,20 @@ punch 対象ページを誤った mapping で invalidate していた。
   `[09:30:55] == direct: block device backing ==` があり完走、`kernel-errors.txt` は 0 行、
   `modes.csv` は `direct,6,2`。追加した「blockdev mmap after drop」チェックは成功。
 
-## fsync を無効にしたときのコスト（ユーザー観測、未再測定）
+## fsync を無効にしたときのコスト
 
-ユーザーが別環境で測った観測値（このリポジトリの CI では未再現・未測定）:
+ユーザー観測（別環境、CI では未再測定）:
 
 - SQLite / fio: fsync を無効にした ext4 と tmpdskfs はほぼ同じ。
 - `fsync_noop` は eatmydata と同程度の効果を FS 全体に与える。
 - dpkg unpack: eatmydata の ext4 2.26 秒に対し、`fsync_noop` の tmpdskfs 3.65 秒（約 1.6 倍遅い）。
 - fsync を有効にした場合: fio で ext4 の約 3 倍、SQLite で約 1.2 倍速い。
 
-したがって fsync 以外のコストで tmpdskfs が遅い可能性がある。次の測定で切り分ける:
-
-1. CI runner 上で同じ dpkg unpack workload を ext4（eatmydata 相当）と tmpdskfs
-   （`-o fsync_noop`）で交互に 3 回以上測る。
-2. 段階別（create/write/close/rename/unlink、writeback を含む sync の有無）に時間、
-   書き込み量、peak memory を取る。
-3. 差分が小さファイルの writeback 経路（tmpdskfs page cache から backing へのコピーと
-   4 KiB 単位の書き戻し）にあるか、metadata 操作にあるかを分離する。
+原因を切り分けた結果、dpkg は `sync_file_range(fd, 0, 0, SYNC_FILE_RANGE_WRITE)` を
+多用しており、`fsync_noop` は `->fsync` しか迂回していなかったため、この経路が
+writepages を直接呼んで書き戻していた（strace で 3,433 回・合計 1.24 秒、差 1.4 秒の大半）。
+`sync_file_range(WRITE)` は user task の `WB_SYNC_NONE` で background 系フラグを持たない
+ことから、`fsync_noop` 時はその user 起点の書き戻しと `sync(2)`（`wbc.for_sync`）を
+skip し、background/kupdate の kthread 書き戻しと、read/O_DIRECT/punch の内部 coherence
+flush（force）だけを残すよう修正した。詳細と検証は
+`results/investigation/2026-12-26-fsync-noop-and-random-writes.md`。
