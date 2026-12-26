@@ -3,7 +3,10 @@
 Baseline: `bc08e67`. [Results and limitations](../../results/investigation/2026-12-26-io-round.md).
 
 `read.patch`, `batch.patch`, `adjacent.patch`, and `create.patch` each apply
-to the baseline separately. The kernel tree stays unchanged on this branch.
+to the baseline separately. To reproduce the independent runs, check out
+`e25bda8` in a disposable worktree before running the harness. The integrated
+kernel at `b4358bb` already includes read, batch and create, with an additional
+fix to preserve writeback errors after partial progress.
 `lazyfs` contains the demand scheduling experiment directly.
 
 `round.yml` records the temporary runner setup. Use disposable Linux VMs:
