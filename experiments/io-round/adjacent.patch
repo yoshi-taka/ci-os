@@ -1,0 +1,57 @@
+--- a/experiments/rust-freestanding/vfs_probe/vfs_probe_rust.rs
++++ b/experiments/rust-freestanding/vfs_probe/vfs_probe_rust.rs
+@@ -641,8 +641,9 @@
+ /// Map an uncovered file range directly onto a sparse reserved backing span.
+ /// Logical offsets inside the span are computed as `base + (foff - start)`;
+ /// unwritten holes stay sparse backing holes (zero reads, no disk blocks).
+-/// The span is capped at the next existing extent, and grows geometrically
+-/// from 4 KiB (up to 16 MiB) using the file's current mapped length. Returns
++/// The span is capped at the next existing extent. It grows geometrically
++/// from 4 KiB (up to 16 MiB) only when extending an existing extent's tail;
++/// other holes reserve only the pages needed for this write. Returns
+ /// `(doff, covered_len)` for the current write; None means use the normal
+ /// extent allocator (clone, base-limit fallback, or no room).
+ fn direct_write_prepare(ctx: u32, h: u32, off: u64, end: u64) -> Option<(u64, u64)> {
+@@ -658,10 +659,20 @@
+         // packing must not spend a whole page on tiny files.
+         return None;
+     }
++    let adjacent = off > 0
++        && fd
++            .map
++            .lookup_ctx(off - 1, &ctx)
++            .is_some_and(|(_, rem)| rem == 1);
++    let cap = 16 * 1024 * 1024u64;
+     let mut total = 0u64;
+     if map_len <= 64 {
++        let limit = if adjacent { cap } else { page };
+         for e in fd.map.extents_ctx(&ctx) {
+             total = total.saturating_add(e.len);
++            if total >= limit {
++                break;
++            }
+         }
+         if total < page {
+             return None;
+@@ -695,12 +706,16 @@
+         off
+     };
+     let next_exists = dist < u64::MAX - off;
+-    let mut growth = page;
+-    let cap = 16 * 1024 * 1024u64;
+-    while growth <= total && growth < cap {
+-        growth <<= 1;
+-    }
+     let needed = end - off;
++    let growth = if adjacent {
++        let mut growth = page;
++        while growth <= total && growth < cap {
++            growth <<= 1;
++        }
++        growth
++    } else {
++        0
++    };
+     let mut target = core::cmp::max(needed, growth);
+     if next_exists {
+         target = core::cmp::min(target, dist);

@@ -1,0 +1,12 @@
+--- a/experiments/rust-freestanding/vfs_probe/vfs_probe_main.c
++++ b/experiments/rust-freestanding/vfs_probe/vfs_probe_main.c
+@@ -1282,6 +1282,9 @@
+ 			if (err)
+ 				return err;
+ 		}
++	} else if (tmpdskfs_range_needs_writeback(inode, pos, pos + left - 1)) {
++		/* Read through the same mapping as buffered writers and splice. */
++		return filemap_read(iocb, to, 0);
+ 	} else {
+ 		int err = tmpdskfs_flush_range(inode, pos, pos + left - 1);
+ 
