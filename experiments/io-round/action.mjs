@@ -67,7 +67,7 @@ for(let rep=1;rep<=5;rep++) {
     measure('restore',()=>cli('tar',['xf',`${tmp}/cache.tar`,'-C',ws]));
     assert.equal(count(`${ws}/node_modules`),expected);
     row.beforeHot=backing();
-    measure('hot',()=>{
+    if(process.env.INCLUDE_HOT==='1') measure('hot',()=>{
       for(let i=0;i<400;i++) {
         const fd=fs.openSync(`${ws}/object`,'wx+');
         sample.writeUInt32LE(i);
