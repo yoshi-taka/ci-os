@@ -9,23 +9,25 @@ const cli = (cmd,args,opts={}) => execFileSync(cmd,args,{encoding:'utf8',timeout
 const hash = path => createHash('sha256').update(fs.readFileSync(path)).digest('hex');
 const teardown = process.env.TEARDOWN_AB==='1';
 const fast=process.env.FAST_AB==='1';
+const finalTest=process.env.FINAL_AB==='1';
 const options={small:'small_write',medium:'small_write',discard:'disposable',combined:'disposable,small_write'};
-const pinnedModes=fast?['integrated',...Object.keys(options)]:teardown?['integrated','discard','combined','evict']:['old','integrated'];
+const pinnedModes=finalTest?['integrated','final','custom']:fast?['integrated',...Object.keys(options)]:teardown?['integrated','discard','combined','evict']:['old','integrated'];
 const pins=Object.fromEntries(pinnedModes.map(m=>[m,hash(`${m}.ko`)]));
 const count = dir => fs.readdirSync(dir,{recursive:true}).length;
 const expected = count(`${tmp}/project/node_modules`);
 const sample = Buffer.alloc(1024*1024,0x5a), buf = Buffer.alloc(sample.length);
 let digest;
 for(let rep=1;rep<=5;rep++) {
-  const order=fast?['default',...pinnedModes,'ext4','tmpfs']:teardown?['default','integrated','evict','discard','combined','ext4']:['default','old','integrated','ext4','tmpfs'];
+  const order=fast||finalTest?['default',...pinnedModes,'ext4','tmpfs']:teardown?['default','integrated','evict','discard','combined','ext4']:['default','old','integrated','ext4','tmpfs'];
   for(let i=order.length-1;i;i--) {
     const j=randomInt(i+1);
     [order[i],order[j]]=[order[j],order[i]];
   }
   for(const mode of order) {
-    const dir=fs.mkdtempSync(`${tmp}/paired-`), ws=`${dir}/ws`, img=`${dir}/backing`;
+    const automatic=finalTest && mode!=='custom';
+    const dir=fs.mkdtempSync(`${tmp}/paired-`), ws=`${dir}/ws`, img=automatic?`${dir}/tmpdskfs/backing.img`:`${dir}/backing`;
     const env={...process.env, RUNNER_TEMP:dir,GITHUB_OUTPUT:`${dir}/out`, GITHUB_ACTION_PATH:root,
-      'INPUT_MOUNT-POINT':ws, INPUT_SOURCE:img, INPUT_FALLBACK:'false'};
+      'INPUT_MOUNT-POINT':ws, INPUT_SOURCE:automatic?'':img, INPUT_FALLBACK:'false'};
     if(pins[mode]) Object.assign(env,{'INPUT_PREBUILT-MODULE':`${root}/${mode}.ko`,'INPUT_PREBUILT-SHA256':pins[mode]});
     const row={rep,mode,index:order.indexOf(mode)};
     if(fast)env.TEST_MOUNT=options[mode]||'';

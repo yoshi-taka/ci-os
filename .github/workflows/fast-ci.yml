@@ -40,19 +40,17 @@ jobs:
             sudo apt-get install -y -qq "linux-headers-$(uname -r)"
           fi
           src=experiments/rust-freestanding/vfs_probe
-          for variant in small medium integrated; do
-            if [[ $variant == medium ]]; then sed -i 's/left > 16384/left > 65536/' "$src/vfs_probe_main.c"; fi
-            if [[ $variant == integrated ]]; then
-              git fetch --depth=1 origin 1224277d58005e0b0ce516117289539d09327bdd
-              git show FETCH_HEAD:$src/vfs_probe_main.c > "$src/vfs_probe_main.c"
-            fi
+          git fetch --depth=1 origin 1224277d58005e0b0ce516117289539d09327bdd 073abd49dcaa2100307494d4ca1c37f696028e4e
+          git restore --source=073abd49dcaa2100307494d4ca1c37f696028e4e -- "$src/run.sh" .github/tmpdskfs-action/main.js
+          for variant in integrated final; do
+            ref=1224277d58005e0b0ce516117289539d09327bdd
+            if [[ $variant == final ]]; then ref=073abd49dcaa2100307494d4ca1c37f696028e4e; fi
+            git show "$ref:$src/vfs_probe_main.c" > "$src/vfs_probe_main.c"
             make -C "$src" clean > /dev/null
             make -C "$src" RUST_TARGET="$target" > /dev/null
             cp "$src/tmpdskfs.ko" "$variant.ko"
           done
-          git restore "$src/vfs_probe_main.c"
-          cp small.ko discard.ko
-          cp small.ko combined.ko
+          cp final.ko custom.ko
           sha256sum *.ko >> measures/host
       - name: Prepare identical dependency trees
         run: |
@@ -66,10 +64,7 @@ jobs:
       - name: Measure Action with teardown variants
         run: |
           mkdir measurements
-          sed -i '/const mountArgs = /a\  if (process.env.TEST_MOUNT) mountArgs.splice(1,0,"-o",process.env.TEST_MOUNT);' .github/tmpdskfs-action/main.js
-          FAST_AB=1 node experiments/io-round/action.mjs
-      - name: Check small writes and final sync
-        run: sudo bash experiments/io-round/check-small.sh "$RUNNER_TEMP"
+          FINAL_AB=1 node experiments/io-round/action.mjs
       - name: VFS regression
         if: matrix.rep == 1
         run: |
