@@ -149,6 +149,8 @@ struct tmpdskfs_mount {
 	u32 direct_maps;
 	bool direct_punch;
 	bool fsync_noop;
+	bool small_write;
+	bool disposable;
 	struct list_head node;
 };
 
@@ -156,6 +158,8 @@ struct tmpdskfs_fs_context {
 	char *build_path;
 	bool overwrite;
 	bool fsync_noop;
+	bool small_write;
+	bool disposable;
 };
 
 static struct tmpdskfs_mount *tmpdskfs_mounts[TMPDSKFS_MAX_CTX];
@@ -1368,23 +1372,27 @@ static ssize_t tmpdskfs_write_iter_locked(struct kiocb *iocb, struct iov_iter *f
 	ret = file_modified(iocb->ki_filp);
 	if (ret)
 		return ret;
-	/* Buffered writes stay in the page cache: extents are allocated and
-	 * written by writepages, so a file deleted before writeback never
-	 * reaches the backing file. */
-	if (!(iocb->ki_flags & IOCB_DIRECT))
-		return generic_perform_write(iocb, from);
-
 	start = iocb->ki_pos;
 	pos = iocb->ki_pos;
 	old_size = i_size_read(inode);
 	left = iov_iter_count(from);
 	if (!left)
 		return 0;
-	if (!tmpdskfs_dio_aligned(start, from, left, 0, false))
-		return -EINVAL;
-	ret = tmpdskfs_dio_prepare(inode, start, start + left - 1);
-	if (ret)
-		return ret;
+	if (iocb->ki_flags & IOCB_DIRECT) {
+		if (!tmpdskfs_dio_aligned(start, from, left, 0, false))
+			return -EINVAL;
+		ret = tmpdskfs_dio_prepare(inode, start, start + left - 1);
+		if (ret)
+			return ret;
+	} else {
+		struct tmpdskfs_mount *m = inode->i_sb->s_fs_info;
+
+		/* An empty, unmapped file has no data to reconcile. Publish
+		 * i_size only after the backing write commits under i_rwsem. */
+		if (!m->small_write || start || old_size || left > 16384 ||
+		    !mapping_empty(inode->i_mapping) || mapping_mapped(inode->i_mapping))
+			return generic_perform_write(iocb, from);
+	}
 	tmpdskfs_write_iter_direct(iocb, from, &pos, &left, &done, &derr,
 				 &committed_end);
 	if (derr < 0)
@@ -3765,6 +3773,8 @@ static int tmpdskfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	if (!m)
 		return -ENOMEM;
 	m->fsync_noop = fctx && fctx->fsync_noop;
+	m->small_write = fctx && fctx->small_write && !tmpdskfs_ckpt;
+	m->disposable = fctx && fctx->disposable && !tmpdskfs_ckpt;
 	mutex_init(&m->direct_lock);
 	sb->s_fs_info = m;
 
@@ -3881,6 +3891,10 @@ static int tmpdskfs_parse_monolithic(struct fs_context *fc, void *data)
 			fctx->build_path = v;
 		} else if (!strcmp(p, "overwrite") || !strcmp(p, "force")) {
 			fctx->overwrite = true;
+		} else if (!strcmp(p, "small_write")) {
+			fctx->small_write = true;
+		} else if (!strcmp(p, "disposable")) {
+			fctx->disposable = true;
 		} else if (!strcmp(p, "fsync_noop") || !strcmp(p, "no_sync")) {
 			fctx->fsync_noop = true;
 		} else if (strchr(p, '=')) {
@@ -3919,11 +3933,23 @@ static int tmpdskfs_init_fs_context(struct fs_context *fc)
 	return 0;
 }
 
+static void tmpdskfs_kill_sb(struct super_block *sb)
+{
+	struct tmpdskfs_mount *m = sb->s_fs_info;
+
+	/* No active users remain. Only disposable regular-file mounts
+	 * may skip the final sync. Never discard a checkpoint or clone. */
+	if (sb->s_root && m && m->disposable && !m->clone && !tmpdskfs_ckpt &&
+	    m->be && m->be->base && S_ISREG(file_inode(m->be->base)->i_mode))
+		WRITE_ONCE(m->fsync_noop, true);
+	kill_anon_super(sb);
+}
+
 static struct file_system_type tmpdskfs_fs_type = {
 	.owner = THIS_MODULE,
 	.name = "tmpdskfs",
 	.init_fs_context = tmpdskfs_init_fs_context,
-	.kill_sb = kill_anon_super,
+	.kill_sb = tmpdskfs_kill_sb,
 };
 
 /* Start the deferred-release worker only when a mount actually defers
