@@ -149,6 +149,8 @@ struct tmpdskfs_mount {
 	u32 direct_maps;
 	bool direct_punch;
 	bool fsync_noop;
+	bool disposable;
+	bool disposing;
 	struct list_head node;
 };
 
@@ -156,6 +158,7 @@ struct tmpdskfs_fs_context {
 	char *build_path;
 	bool overwrite;
 	bool fsync_noop;
+	bool disposable;
 };
 
 static struct tmpdskfs_mount *tmpdskfs_mounts[TMPDSKFS_MAX_CTX];
@@ -2069,7 +2072,8 @@ static int tmpdskfs_writepages_common(struct address_space *mapping,
 	 * memory pressure and dirty expiry) may write pages out in that mode.
 	 * Internal coherence flushes (O_DIRECT, punch) pass force=true.
 	 */
-	if (!force && (READ_ONCE(tmpdskfs_fsync_noop) || (m && m->fsync_noop)) &&
+	if (!force && (READ_ONCE(tmpdskfs_fsync_noop) ||
+		       (m && (m->fsync_noop || READ_ONCE(m->disposing)))) &&
 	    !wbc->for_background && !wbc->for_kupdate)
 		return 0;
 	/*
@@ -2603,6 +2607,12 @@ static void tmpdskfs_evict_inode(struct inode *inode)
 	u32 ctx = tmpdskfs_ctx(inode->i_sb);
 
 	truncate_inode_pages_final(inode->i_mapping);
+	/* No re-iget or checkpoint after final detach. The whole namespace,
+	 * file table and metadata are freed together by ctx_destroy. */
+	if (m && READ_ONCE(m->disposing) && inode->i_nlink) {
+		clear_inode(inode);
+		return;
+	}
 	/* A still-linked file keeps its data; aux reattaches it on re-iget. */
 	{
 		bool drop = (S_ISREG(inode->i_mode) || S_ISLNK(inode->i_mode)) &&
@@ -3785,6 +3795,9 @@ static int tmpdskfs_fill_super(struct super_block *sb, struct fs_context *fc)
 		goto fail_image;
 	}
 
+	m->disposable = fctx && fctx->disposable && !tmpdskfs_ckpt && !clone &&
+			S_ISREG(file_inode(m->be->base)->i_mode);
+
 	mutex_lock(&tmpdskfs_global_lock);
 	for (ctx = 0; ctx < TMPDSKFS_MAX_CTX; ctx++)
 		if (!tmpdskfs_mounts[ctx] && !tmpdskfs_reserved[ctx])
@@ -3881,6 +3894,8 @@ static int tmpdskfs_parse_monolithic(struct fs_context *fc, void *data)
 			fctx->build_path = v;
 		} else if (!strcmp(p, "overwrite") || !strcmp(p, "force")) {
 			fctx->overwrite = true;
+		} else if (!strcmp(p, "disposable")) {
+			fctx->disposable = true;
 		} else if (!strcmp(p, "fsync_noop") || !strcmp(p, "no_sync")) {
 			fctx->fsync_noop = true;
 		} else if (strchr(p, '=')) {
@@ -3919,11 +3934,21 @@ static int tmpdskfs_init_fs_context(struct fs_context *fc)
 	return 0;
 }
 
+static void tmpdskfs_kill_sb(struct super_block *sb)
+{
+	struct tmpdskfs_mount *m = sb->s_fs_info;
+
+	/* Last active reference only, including after a lazy unmount. */
+	if (sb->s_root && m && m->disposable)
+		WRITE_ONCE(m->disposing, true);
+	kill_anon_super(sb);
+}
+
 static struct file_system_type tmpdskfs_fs_type = {
 	.owner = THIS_MODULE,
 	.name = "tmpdskfs",
 	.init_fs_context = tmpdskfs_init_fs_context,
-	.kill_sb = kill_anon_super,
+	.kill_sb = tmpdskfs_kill_sb,
 };
 
 /* Start the deferred-release worker only when a mount actually defers

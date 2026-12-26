@@ -104,8 +104,10 @@ if (fs.readdirSync(mountPoint).length !== 0) {
 if (checkpoint && !fs.existsSync(checkpoint)) {
   unsupported(`checkpoint ${checkpoint} does not exist`, fallback);
 }
+let disposable = false;
 fs.mkdirSync(path.dirname(source), { recursive: true });
 if (!fs.existsSync(source)) {
+  disposable = !input("source") && !checkpoint && !reuseBacking;
   run("truncate", ["-s", "4G", source]);
 } else if (
   fs.statSync(source).size > 0 &&
@@ -666,6 +668,7 @@ async function main() {
 
   const tm = process.hrtime.bigint();
   const mountArgs = ["mount", "-t", "tmpdskfs", source, mountPoint];
+  if (disposable) mountArgs.splice(1, 0, "-o", "disposable");
   const mountOk = run("sudo", mountArgs);
   timing("mount", tm);
   if (!mountOk) {

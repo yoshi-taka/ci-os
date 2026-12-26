@@ -204,6 +204,7 @@ tmpdskfs は ext4 より create/rename/unlink/readdir/read/write が速く、tmp
 - `fsync` は対象 extent 範囲の backing writeback を行いますが、ファイルシステム全体の crash consistency を保証するものではありません。必要なデータは checkpoint export（tar ingest の明示的な checkpoint）などで外部に保存してください。明示的に `tmpdskfs_fsync_noop=1` または `-o fsync_noop` を指定した場合だけ writeback を待たずに成功を返します（耐久性は失われ、記録済みの writeback error は返します）。
 - clone は共有 checkpoint/base image を読み取り専用で使い、書き込みを private backing に COW で置きます。direct mapping は clone では使わず、base image を変更しません。
 - Action は既存の backing file や checkpoint を削除・truncate しません。非空の mount point や、checkpoint / `reuse-backing` 指定のない非空 backing は拒否して fallback します。logical size は kernel の large-file 上限まで扱い、sparse hole は実 allocation を持ちません。data allocation は base/private の 1 TiB 境界が上限で、境界を超える write は EFBIG / ENOSPC として失敗します。
+- `-o disposable` は一時作業用です。対応モジュールでは最後のアンマウント時に未同期のデータを書き戻さず、メタデータの保存も省きます。利用中の `fsync` は通常どおりです。checkpoint・clone・ブロックデバイスでは無効です。Action がこの指定を使うのは、`source`・`checkpoint`・`reuse-backing: true` の指定がなく、既定の backing を新規作成する場合だけです。旧同梱モジュールはこの指定を無視します。
 - 物理 disk の上限は host filesystem の空き容量・quota です。容量不足時は ENOSPC または部分書き込みを返し、コミット済みデータを壊しません。
 
 ### 領域回収

@@ -998,6 +998,26 @@ run_mode() {
 }
 
 run_mode direct
+stamp "== disposable: sync while active, discard only at final detach =="
+insmod "$HERE/tmpdskfs.ko" tmpdskfs_stats_enable=1 || fail "disposable insmod"
+for opt in disposable defaults; do
+	truncate -s 256M "$RIMG" || fail "create $opt backing"
+	mount -t tmpdskfs -o "$opt" "$RIMG" "$MNT" || fail "mount $opt"
+	dd if=/dev/zero of="$MNT/synced" bs=1M count=1 conv=fsync status=none || fail "$opt fsync"
+	[ "$(stat -c %b "$RIMG")" -gt 0 ] || fail "$opt skipped active fsync"
+	dd if=/dev/zero of="$MNT/tail" bs=1M count=1 status=none || fail "$opt write"
+	before=$(cut -d, -f4 /sys/module/tmpdskfs/parameters/tmpdskfs_mmap_stats)
+	timeout 30 umount "$MNT" || fail "$opt umount"
+	after=$(cut -d, -f4 /sys/module/tmpdskfs/parameters/tmpdskfs_mmap_stats)
+	if [ "$opt" = disposable ]; then
+		[ "$after" = "$before" ] || fail "unexpected disposable writeback"
+	else
+		[ "$after" -gt "$before" ] || fail "missing ordinary writeback"
+	fi
+	[ "$(cat /sys/module/tmpdskfs/parameters/tmpdskfs_live_ctx)" = 0 ] || fail "$opt context leak"
+	rm -f "$RIMG"
+done
+rmmod tmpdskfs || fail "disposable rmmod"
 # Capture now: later lifecycle churn can rotate the dmesg ring.
 
 # Checkpoint: mount 1 creates and saves. Later mounts are clones: they see the
@@ -1028,7 +1048,8 @@ with open(sys.argv[2], "wb") as f:
     f.write(b"mm-base\n" + b"m" * (65536 - 8))
 PY
 tar -cf "$BTAR" -C "$BSRC" . || fail "checkpoint tar"
-mount -t tmpdskfs -o build="$BTAR" "$CKBACK" "$MNT" || fail "checkpoint mount1"
+# A checkpoint writer must preserve data even if disposable was requested.
+mount -t tmpdskfs -o disposable,build="$BTAR" "$CKBACK" "$MNT" || fail "checkpoint mount1"
 BIGSUM=$(sha256sum "$MNT/big" | cut -d' ' -f1)
 MMSUM=$(sha256sum "$MNT/mm" | cut -d' ' -f1)
 [ "$(cat "$MNT/s")" = "hello checkpoint" ] || fail "checkpoint pre-read"
