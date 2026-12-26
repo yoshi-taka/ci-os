@@ -1,0 +1,23 @@
+--- a/experiments/rust-freestanding/vfs_probe/vfs_probe_main.c
++++ b/experiments/rust-freestanding/vfs_probe/vfs_probe_main.c
+@@ -2100,8 +2100,9 @@
+  */
+-static int tmpdskfs_apply_meta(struct inode *inode, u32 ctx, u64 ino)
++static int tmpdskfs_apply_meta(struct inode *inode, u32 ctx, u64 ino, bool created)
+ {
+ 	u32 uid, gid;
+ 	u64 at, mt, ct;
+ 
+-	if (tmpdskfs_ns_meta_get(ctx, ino, &uid, &gid, &at, &mt, &ct)) {
++	/* A newly allocated regular file has no eviction record to restore. */
++	if (created || tmpdskfs_ns_meta_get(ctx, ino, &uid, &gid, &at, &mt, &ct)) {
+ 		simple_inode_init_ts(inode);
+@@ -2460,2 +2461,2 @@
+-	if (tmpdskfs_apply_meta(inode, ctx, ino)) {
++	if (tmpdskfs_apply_meta(inode, ctx, ino, false)) {
+ 		set_nlink(inode, 0);
+@@ -2712,3 +2713,3 @@
+ 	inode->i_blocks = 0;
+-	if (tmpdskfs_apply_meta(inode, tmpdskfs_ctx(sb), ino)) {
++	if (tmpdskfs_apply_meta(inode, tmpdskfs_ctx(sb), ino, true)) {
+ 		set_nlink(inode, 0);

@@ -24,7 +24,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [read, batch]
+        variant: [create]
+        sample: [1,2]
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     steps:
@@ -37,13 +38,21 @@ jobs:
       - run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq linux-headers-$(uname -r) attr acl fio
+          src=experiments/rust-freestanding/vfs_probe
+          make -C "$src"
+          cp "$src/tmpdskfs.ko" base.ko
           git apply experiments/io-round/${{ matrix.variant }}.patch
+          make -C "$src"
+          cp "$src/tmpdskfs.ko" create.ko
+          gcc -O2 -pthread experiments/io-round/namespace.c -o ns
+          sudo bash experiments/io-round/create.sh
           sudo env PATH="$PATH" HOME="$HOME" bash experiments/rust-freestanding/vfs_probe/run.sh "$PWD/regression"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ${{ matrix.variant }}-coherence
+          name: ${{ matrix.variant }}-coherence-${{ matrix.sample }}
           path: |
+            measurements
             regression/progress.txt
             regression/kernel-errors.txt
             regression/build.log
