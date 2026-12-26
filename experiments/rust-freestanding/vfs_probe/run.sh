@@ -673,16 +673,62 @@ run_mode() {
 	FSN=/sys/module/tmpdskfs/parameters/tmpdskfs_fsync_noop
 	[ "$(cat "$FSN")" = 0 ] || fail "$label fsync noop on unexpectedly"
 	echo 1 > "$FSN" || fail "$label fsync noop param"
-	python3 - "$MNT/fsn" <<-'PY' || fail "$label fsync noop"
-		import os, sys
-		p = sys.argv[1]
+	python3 - "$MNT/fsn" "$RIMG" <<-'PY' || fail "$label fsync noop"
+		import ctypes, os, sys
+		p, img = sys.argv[1:]
 		with open(p, "wb") as f:
 		    f.write(b"n" * 65536)
 		    f.flush()
 		    os.fsync(f.fileno())
 		assert open(p, "rb").read() == b"n" * 65536
+		# sync_file_range(WRITE) is what dpkg uses. fsync_noop must make it
+		# a no-op too instead of starting writeback in the caller's task.
+		libc = ctypes.CDLL(None, use_errno=True)
+		try:
+		    sfr = libc.sync_file_range
+		    sfr.argtypes = [ctypes.c_int, ctypes.c_longlong,
+		                    ctypes.c_longlong, ctypes.c_uint]
+		    sfr.restype = ctypes.c_int
+		    def sync_range(fd, flags):
+		        return sfr(fd, 0, 0, flags)
+		except AttributeError:
+		    sc = libc.syscall
+		    sc.restype = ctypes.c_long
+		    sc.argtypes = [ctypes.c_long, ctypes.c_int,
+		                   ctypes.c_longlong, ctypes.c_longlong,
+		                   ctypes.c_uint]
+		    def sync_range(fd, flags):
+		        return sc(277, fd, 0, 0, flags)
+		q = p + "-sfr"
+		fd = os.open(q, os.O_CREAT | os.O_RDWR | os.O_TRUNC, 0o644)
+		b0 = os.stat(img).st_blocks
+		data = b"S" * (4 << 20)
+		assert os.write(fd, data) == len(data)
+		r = sync_range(fd, 2)  # SYNC_FILE_RANGE_WRITE
+		assert r == 0, (r, ctypes.get_errno())
+		b1 = os.stat(img).st_blocks
+		assert b1 - b0 < 128, ("sync_file_range wrote back", b0, b1)
+		os.close(fd)
+		os.unlink(q)
 	PY
 	echo 0 > "$FSN"
+	# Compaction migrates page-cache folios. Without migrate_folio kcompactd
+	# WARNs once; exercise both a dirty tmpdskfs folio and compaction.
+	stamp "== $label: migrate_folio compaction =="
+	python3 - "$MNT/mig" <<-'PY' || fail "$label migrate_folio populate"
+		import mmap, os, sys
+		p = sys.argv[1]
+		with open(p, "wb") as f:
+		    f.write(b"M" * (4 << 20))
+		    f.flush()
+		with open(p, "r+b") as f:
+		    m = mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ | mmap.PROT_WRITE)
+		    m[0] = 77
+		    m[1 << 20] = 78
+		    m.close()
+	PY
+	echo 1 > /proc/sys/vm/compact_memory 2>/dev/null || true
+	rm -f "$MNT/mig"
 	# Last-unlink reclaim (module param, default off): page-aligned extents
 	# return backing blocks, while hardlinks and open fds keep their data.
 	stamp "== $label: punch on unlink =="

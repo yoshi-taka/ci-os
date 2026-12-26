@@ -987,6 +987,9 @@ static inline u32 tmpdskfs_handle(struct inode *inode)
 
 /* ---------------- file data path ---------------- */
 
+static int tmpdskfs_writeback_range(struct inode *inode, loff_t start,
+				   loff_t end);
+
 /*
  * MAP_SHARED writes live in the page cache until writeback. The direct data
  * path is the source of truth for read()/write(), so flush dirty mmap pages
@@ -1012,7 +1015,7 @@ static int tmpdskfs_flush_range(struct inode *inode, loff_t start, loff_t end)
 
 	if (!tmpdskfs_range_needs_writeback(inode, start, end))
 		return 0;
-	err = filemap_write_and_wait_range(inode->i_mapping, start, end);
+	err = tmpdskfs_writeback_range(inode, start, end);
 	/* A writeback error can arrive as a positive errno; callers return
 	 * this value from read()/write(), where positive means "bytes". */
 	return err > 0 ? -err : err;
@@ -1247,7 +1250,7 @@ static bool tmpdskfs_dio_aligned(loff_t pos, struct iov_iter *iter, size_t len,
 
 static int tmpdskfs_dio_prepare(struct inode *inode, loff_t start, loff_t end)
 {
-	int err = filemap_write_and_wait_range(inode->i_mapping, start, end);
+	int err = tmpdskfs_writeback_range(inode, start, end);
 
 	if (err)
 		return err;
@@ -1411,8 +1414,7 @@ static ssize_t tmpdskfs_write_iter_locked(struct kiocb *iocb, struct iov_iter *f
 			(pos - 1) >> PAGE_SHIFT);
 
 		if (r == -EBUSY) {
-			filemap_write_and_wait_range(inode->i_mapping, start,
-						     pos - 1);
+			tmpdskfs_writeback_range(inode, start, pos - 1);
 			invalidate_inode_pages2_range(
 				inode->i_mapping, start >> PAGE_SHIFT,
 				(pos - 1) >> PAGE_SHIFT);
@@ -1476,7 +1478,7 @@ static long tmpdskfs_fallocate(struct file *file, int mode, loff_t offset,
 		ret = -EBUSY;
 		goto out_unlock;
 	}
-	ret = filemap_write_and_wait_range(inode->i_mapping, offset, end - 1);
+	ret = tmpdskfs_writeback_range(inode, offset, end - 1);
 	if (ret)
 		goto out_direct;
 	truncate_pagecache_range(inode, offset, end - 1);
@@ -1965,8 +1967,8 @@ static int tmpdskfs_write_end(const struct kiocb *iocb, struct address_space *ma
 	return copied;
 }
 
-static int tmpdskfs_writepages(struct address_space *mapping,
-			     struct writeback_control *wbc)
+static int tmpdskfs_writepages_common(struct address_space *mapping,
+				     struct writeback_control *wbc, bool force)
 {
 	struct inode *inode = mapping->host;
 	struct tmpdskfs_mount *m = inode->i_sb->s_fs_info;
@@ -1977,6 +1979,22 @@ static int tmpdskfs_writepages(struct address_space *mapping,
 
 	if (!tmpdskfs_has_handle(inode))
 		return -EIO;
+	/*
+	 * fsync_noop also covers sync_file_range and sync(2), which reach
+	 * writepages without going through ->fsync. sync_file_range(WRITE)
+	 * runs in the caller's task with WB_SYNC_NONE and no background
+	 * flags (see dpkg), and sync(2) carries wbc->for_sync. Background
+	 * and kupdate flusher work runs in a kthread and must still write
+	 * pages out so memory pressure can be satisfied. Internal coherence
+	 * flushes (read, O_DIRECT, punch) pass force=true.
+	 */
+	if (!force && (READ_ONCE(tmpdskfs_fsync_noop) || (m && m->fsync_noop))) {
+		if (wbc->for_sync)
+			return 0;
+		if (!(current->flags & PF_KTHREAD) && !wbc->for_background &&
+		    !wbc->for_kupdate && !wbc->tagged_writepages)
+			return 0;
+	}
 	/*
 	 * Reclaim can call writepages while this task already holds the
 	 * engine lock (tmpdskfs_write allocates under it), which would
@@ -2020,12 +2038,40 @@ static int tmpdskfs_writepages(struct address_space *mapping,
 	return err;
 }
 
+static int tmpdskfs_writepages(struct address_space *mapping,
+			     struct writeback_control *wbc)
+{
+	return tmpdskfs_writepages_common(mapping, wbc, false);
+}
+
+/* Internal writeback that must run even in fsync_noop mode (data coherence
+ * for read, O_DIRECT and punch). The implementation writes each folio
+ * synchronously, so no separate fdatawait is needed. */
+static int tmpdskfs_writeback_range(struct inode *inode, loff_t start,
+				   loff_t end)
+{
+	struct writeback_control wbc = {
+		.sync_mode = WB_SYNC_ALL,
+		.nr_to_write = LONG_MAX,
+		.range_start = start,
+		.range_end = end,
+	};
+
+	if (end < start)
+		return 0;
+	return tmpdskfs_writepages_common(inode->i_mapping, &wbc, true);
+}
+
 static const struct address_space_operations tmpdskfs_aops = {
 	.read_folio = tmpdskfs_read_folio,
 	.write_begin = tmpdskfs_write_begin,
 	.write_end = tmpdskfs_write_end,
 	.dirty_folio = filemap_dirty_folio,
 	.writepages = tmpdskfs_writepages,
+#ifdef CONFIG_MIGRATION
+	/* Plain data folios with no private state; compaction needs this. */
+	.migrate_folio = filemap_migrate_folio,
+#endif
 	/* O_DIRECT open support; the iter paths do the real work. */
 	.direct_IO = noop_direct_IO,
 };
