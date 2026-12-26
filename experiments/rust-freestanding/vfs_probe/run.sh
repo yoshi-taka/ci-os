@@ -708,6 +708,9 @@ run_mode() {
 		assert r == 0, (r, ctypes.get_errno())
 		b1 = os.stat(img).st_blocks
 		assert b1 - b0 < 128, ("sync_file_range wrote back", b0, b1)
+		os.sync()
+		b2 = os.stat(img).st_blocks
+		assert b2 - b0 < 128, ("sync wrote back", b0, b2)
 		os.close(fd)
 		os.unlink(q)
 	PY

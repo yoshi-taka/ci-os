@@ -1980,21 +1980,15 @@ static int tmpdskfs_writepages_common(struct address_space *mapping,
 	if (!tmpdskfs_has_handle(inode))
 		return -EIO;
 	/*
-	 * fsync_noop also covers sync_file_range and sync(2), which reach
-	 * writepages without going through ->fsync. sync_file_range(WRITE)
-	 * runs in the caller's task with WB_SYNC_NONE and no background
-	 * flags (see dpkg), and sync(2) carries wbc->for_sync. Background
-	 * and kupdate flusher work runs in a kthread and must still write
-	 * pages out so memory pressure can be satisfied. Internal coherence
-	 * flushes (read, O_DIRECT, punch) pass force=true.
+	 * fsync_noop also covers sync_file_range, sync(2)/syncfs and msync-like
+	 * writeback, which reach writepages without going through ->fsync.
+	 * Only background and kupdate flusher work (the paths that satisfy
+	 * memory pressure and dirty expiry) may write pages out in that mode.
+	 * Internal coherence flushes (read, O_DIRECT, punch) pass force=true.
 	 */
-	if (!force && (READ_ONCE(tmpdskfs_fsync_noop) || (m && m->fsync_noop))) {
-		if (wbc->for_sync)
-			return 0;
-		if (!(current->flags & PF_KTHREAD) && !wbc->for_background &&
-		    !wbc->for_kupdate && !wbc->tagged_writepages)
-			return 0;
-	}
+	if (!force && (READ_ONCE(tmpdskfs_fsync_noop) || (m && m->fsync_noop)) &&
+	    !wbc->for_background && !wbc->for_kupdate)
+		return 0;
 	/*
 	 * Reclaim can call writepages while this task already holds the
 	 * engine lock (tmpdskfs_write allocates under it), which would
