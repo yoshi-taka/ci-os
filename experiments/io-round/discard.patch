@@ -1,0 +1,32 @@
+diff --git a/experiments/rust-freestanding/vfs_probe/vfs_probe_main.c b/experiments/rust-freestanding/vfs_probe/vfs_probe_main.c
+index ad69c2a..9c0adc6 100644
+--- a/experiments/rust-freestanding/vfs_probe/vfs_probe_main.c
++++ b/experiments/rust-freestanding/vfs_probe/vfs_probe_main.c
+@@ -3919,11 +3919,26 @@ static int tmpdskfs_init_fs_context(struct fs_context *fc)
+ 	return 0;
+ }
+ 
++/* Experiment only. Opt in for disposable regular backing, never an image
++ * writer, clone or device. No change to sync while the mount is active. */
++static bool discard_final;
++module_param(discard_final, bool, 0400);
++
++static void tmpdskfs_kill_sb(struct super_block *sb)
++{
++	struct tmpdskfs_mount *m = sb->s_fs_info;
++
++	if (discard_final && sb->s_root && m && !m->clone && !tmpdskfs_ckpt &&
++	    m->be && m->be->base && S_ISREG(file_inode(m->be->base)->i_mode))
++		WRITE_ONCE(m->fsync_noop, true);
++	kill_anon_super(sb);
++}
++
+ static struct file_system_type tmpdskfs_fs_type = {
+ 	.owner = THIS_MODULE,
+ 	.name = "tmpdskfs",
+ 	.init_fs_context = tmpdskfs_init_fs_context,
+-	.kill_sb = kill_anon_super,
++	.kill_sb = tmpdskfs_kill_sb,
+ };
+ 
+ /* Start the deferred-release worker only when a mount actually defers

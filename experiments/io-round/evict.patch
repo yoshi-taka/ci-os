@@ -1,0 +1,110 @@
+diff --git a/experiments/rust-freestanding/vfs_probe/vfs_probe_main.c b/experiments/rust-freestanding/vfs_probe/vfs_probe_main.c
+index ad69c2a..855b97f 100644
+--- a/experiments/rust-freestanding/vfs_probe/vfs_probe_main.c
++++ b/experiments/rust-freestanding/vfs_probe/vfs_probe_main.c
+@@ -64,7 +64,8 @@ extern u32 tmpdskfs_ctx_live(void);
+ extern void tmpdskfs_exit(void);
+ extern u32 tmpdskfs_new_file(u32 ctx);
+ extern void tmpdskfs_drop_file(u32 ctx, u32 h, u64 size);
+-extern s64 tmpdskfs_release_inode(u32 ctx, u32 h, u64 ino, bool drop_data);
++extern s64 tmpdskfs_release_inode(u32 ctx, u32 h, u64 ino, bool drop_data,
++				  bool deleted);
+ extern s64 tmpdskfs_read_segments(u32 ctx, u32 h, u64 pos, u64 len,
+ 				u64 *doffs, u64 *lens, u32 max, u32 *count);
+ extern s64 tmpdskfs_write_prepare(u32 ctx, u32 h, u64 pos, u64 len,
+@@ -109,7 +110,6 @@ extern s64 tmpdskfs_ns_meta_get(u32 ctx, u64 ino, u32 *uid, u32 *gid,
+ 			      u64 *atime, u64 *mtime, u64 *ctime);
+ extern s64 tmpdskfs_ns_meta_set(u32 ctx, u64 ino, u32 uid, u32 gid,
+ 			      u64 atime, u64 mtime, u64 ctime);
+-extern s64 tmpdskfs_ns_meta_del(u32 ctx, u64 ino);
+ extern s64 tmpdskfs_ns_xattr_get(u32 ctx, u64 ino, u32 *out_h);
+ extern s64 tmpdskfs_ns_xattr_set(u32 ctx, u64 ino, u32 h);
+ extern s64 tmpdskfs_ns_set_aux(u32 ctx, u64 ino, u64 aux);
+@@ -2611,21 +2611,14 @@ static void tmpdskfs_evict_inode(struct inode *inode)
+ 
+ 		/* Owner and timestamps outlive this inode object. A deleted
+ 		 * inode drops its record so a reused ino starts fresh. */
+-		if (inode->i_nlink) {
++		if (inode->i_nlink)
+ 			tmpdskfs_save_meta(inode, ctx);
+-		} else {
+-			u32 xh = 0;
+-
+-			if (!tmpdskfs_ns_xattr_get(ctx, inode->i_ino, &xh) && xh)
+-				tmpdskfs_drop_file(ctx, xh - 1, 0);
+-			tmpdskfs_ns_meta_del(ctx, inode->i_ino);
+-		}
+ 		/* Last reference gone: no open file or mapping can still read
+ 		 * these extents, so their backing blocks can be released
+ 		 * before the extent map itself is dropped. */
+ 		if (drop)
+ 			tmpdskfs_punch_ranges(m, ctx, h);
+-		tmpdskfs_release_inode(ctx, h, inode->i_ino, drop);
++		tmpdskfs_release_inode(ctx, h, inode->i_ino, drop, !inode->i_nlink);
+ 		if (drop)
+ 			inode->i_private = NULL;
+ 	}
+diff --git a/experiments/rust-freestanding/vfs_probe/vfs_probe_rust.rs b/experiments/rust-freestanding/vfs_probe/vfs_probe_rust.rs
+index f42b484..e3af10c 100644
+--- a/experiments/rust-freestanding/vfs_probe/vfs_probe_rust.rs
++++ b/experiments/rust-freestanding/vfs_probe/vfs_probe_rust.rs
+@@ -1703,8 +1703,21 @@ pub extern "C" fn tmpdskfs_release_inode(
+     h: u32,
+     ino: u64,
+     drop_data: bool,
++    deleted: bool,
+ ) -> i64 {
+     let _g = Guard::new(ctx);
++    // Directories also own metadata, even though they lack a file handle.
++    // Consume the record before close can recycle the inode number.
++    if deleted {
++        if let (Ok(id), Some(t), Some(live)) =
++            (u32::try_from(ino), meta_of(ctx), meta_live_of(ctx))
++        {
++            let xh = meta_remove(t, live, id);
++            if xh != 0 {
++                release_file_data(ctx, xh - 1);
++            }
++        }
++    }
+     if drop_data && h != u32::MAX {
+         release_file_data(ctx, h);
+     }
+@@ -1892,8 +1905,9 @@ fn meta_insert(t: &mut MetaVec, live: &mut u32, m: Meta) -> Result<()> {
+     Err(Error::NoMem)
+ }
+ 
+-fn meta_remove(t: &mut MetaVec, live: &mut u32, ino: u32) {
+-    let Some(i) = meta_find(t, ino) else { return };
++fn meta_remove(t: &mut MetaVec, live: &mut u32, ino: u32) -> u32 {
++    let Some(i) = meta_find(t, ino) else { return 0 };
++    let xh = t.get(i).map_or(0, |m| m.xattr_h);
+     let mask = t.len() - 1;
+     let mut hole = i;
+     let mut j = i;
+@@ -1922,6 +1936,7 @@ fn meta_remove(t: &mut MetaVec, live: &mut u32, ino: u32) {
+         *s = META_EMPTY;
+     }
+     *live = live.saturating_sub(1);
++    xh
+ }
+ 
+ /// Read the saved VFS attributes of `ino`. Returns -ENOENT when the inode has
+@@ -2027,17 +2042,6 @@ pub extern "C" fn tmpdskfs_ns_xattr_set(ctx: u32, ino: u64, h: u32) -> i64 {
+     }
+ }
+ 
+-/// Drop the saved attributes of a deleted inode so a reused ino starts fresh.
+-#[no_mangle]
+-pub extern "C" fn tmpdskfs_ns_meta_del(ctx: u32, ino: u64) -> i64 {
+-    let _g = Guard::new(ctx);
+-    let Ok(ino) = u32::try_from(ino) else { return 0 };
+-    let Some(t) = meta_of(ctx) else { return -5 };
+-    let Some(live) = meta_live_of(ctx) else { return -5 };
+-    meta_remove(t, live, ino);
+-    0
+-}
+-
+ // ---------------- direct data-path range APIs ----------------
+ //
+ // The VFS bridge uses these to process a contiguous file range in one call:
