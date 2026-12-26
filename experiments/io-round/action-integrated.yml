@@ -1,4 +1,6 @@
 name: action-integrated
+# One-off experiment, archived outside .github/workflows.
+# Set INCLUDE_HOT=1 on the paired cycles step for the initial microbenchmark.
 on:
   push:
     branches: [research/action-integrated-26]

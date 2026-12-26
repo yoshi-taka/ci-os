@@ -40,13 +40,13 @@ for(const [arch,pairs] of Object.entries(group)){
     }
     console.log(m,JSON.stringify(data));
   }
-  for(const ref of ['default','old','ext4']){
+  for(const [candidate,ref] of [['integrated','default'],['integrated','old'],['integrated','ext4'],['default','ext4']]){
     const changes={};
     for(const k of [...metrics,'work']){
       if((ref==='ext4' && (k==='setup' || k==='post')) || pairs.some(p=>!p[ref][k])) continue;
-      const ratios=pairs.map(p=>p.integrated[k]/p[ref][k]);
+      const ratios=pairs.map(p=>p[candidate][k]/p[ref][k]);
       changes[k]=[+(100*(median(ratios)-1)).toFixed(1),ratios.filter(r=>r<1).length];
     }
-    console.log(`integrated vs ${ref}: [% time change, wins]`,JSON.stringify(changes));
+    console.log(`${candidate} vs ${ref}: [% time change, wins]`,JSON.stringify(changes));
   }
 }

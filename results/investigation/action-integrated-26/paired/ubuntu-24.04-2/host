@@ -1,0 +1,4 @@
+Linux runnervmdxvd2 7.0.0-1020-azure #21~24.04.2-Ubuntu SMP PREEMPT Tue Nov 10 01:36:36 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux
+bundled verify_ms=31.2;insmod_ms=12.5;mount_ms=10.5;total_ms=75.4
+7d302d1d17d435254dde9f890bd1be6f255df57f649313e88952a99488ced608  integrated.ko
+f6736e97af3df8a084f91c0d4afb5ed855dbfd484b6e1fbd3ca31206b948fcfb  old.ko

@@ -1,0 +1,4 @@
+Linux ip-10-0-141-222 7.0.0-1018-aws #19~24.04.1-Ubuntu SMP PREEMPT Thu Nov 12 17:17:32 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux
+bundled verify_ms=26.3;insmod_ms=8.3;mount_ms=7.8;total_ms=54.6
+3a7e1dc70f5ee5ddc41a0b70ac09fc1ae500c3fbac1f33869e2bec39c995b516  integrated.ko
+c8b406112715947f74f7a109b11e3970b7e0941ba3a19f2e4a79fdb4d1047bc5  old.ko

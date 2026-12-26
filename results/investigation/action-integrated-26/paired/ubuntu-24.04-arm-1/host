@@ -1,0 +1,4 @@
+Linux runnervm0bzw9 7.0.0-1020-azure #21~24.04.2-Ubuntu SMP PREEMPT Tue Nov 10 01:19:17 UTC 2026 aarch64 aarch64 aarch64 GNU/Linux
+bundled verify_ms=22.8;insmod_ms=9.3;mount_ms=9.6;total_ms=55.8
+c776dfde2304742ffa614e353e6e31bf3fddfe8c76a02e8659c0bef2c395801a  integrated.ko
+ca2e327ea1a10d1483ede20228b028ff1c29a3c5caf292a068de3747c1599170  old.ko
