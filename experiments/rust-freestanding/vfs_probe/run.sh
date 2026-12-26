@@ -421,6 +421,35 @@ run_mode() {
 	[ "$(stat -c %s "$LOOPMNT/big")" = $((16 * 1024 * 1024)) ] || \
 		fail "$label blockdev big size"
 	umount "$LOOPMNT" || fail "$label blockdev umount"
+	# Regression: read-only direct mmap after the backing page cache is gone.
+	# For a block device file, file_inode(f)->i_mapping is the /dev node's
+	# empty mapping, not the block device mapping in f->f_mapping; reading
+	# through the former called a NULL read_folio (Oops + D state).
+	mount -t tmpdskfs -o overwrite "$LOOP" "$LOOPMNT" || \
+		fail "$label blockdev mmap mount"
+	python3 - "$LOOPMNT/mmap" <<-'PY' || fail "$label blockdev mmap after drop"
+		import mmap, os, sys
+		p = sys.argv[1]
+		expect = bytes(range(256)) * 32768  # 8 MiB
+		with open(p, "wb") as f:
+		    f.write(expect)
+		    f.flush()
+		    os.fsync(f.fileno())
+		os.sync()
+		with open("/proc/sys/vm/drop_caches", "w") as f:
+		    f.write("3\n")
+		with open(p, "rb") as f:
+		    with mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ) as m:
+		        assert bytes(m[:]) == expect, "mmap read mismatch after drop"
+		with open(p, "rb") as f:
+		    with mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ) as m:
+		        assert m[4096:8192] == expect[4096:8192]
+	PY
+	[ "$(dmesg | grep -ciE 'BUG:|Oops|WARNING:' || true)" = 0 ] || {
+		dmesg | tail -40
+		fail "$label blockdev mmap dmesg"
+	}
+	umount "$LOOPMNT" || fail "$label blockdev mmap umount"
 	losetup -d "$LOOP" || fail "$label losetup detach"
 	rm -f "$LOOPIMG"
 	# O_DIRECT: aligned I/O succeeds, misaligned offset/length is rejected

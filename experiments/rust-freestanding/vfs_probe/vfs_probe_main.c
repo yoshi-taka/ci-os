@@ -578,6 +578,19 @@ static inline struct file *tmpdskfs_file_for(struct tmpdskfs_mount *m, bool priv
 	return priv ? m->be->priv : m->be->base;
 }
 
+/*
+ * Always address the backing page cache through the opened file's mapping.
+ * For a block device path (/dev/loopN), file_inode(f) is the device node
+ * inode whose i_mapping has empty_aops; blkdev_open() installs the block
+ * device inode's mapping in f->f_mapping. read_mapping_page() on the empty
+ * device node mapping calls a NULL ->read_folio and Oopses. Regular files
+ * have f->f_mapping == file_inode(f)->i_mapping, so this is universal.
+ */
+static inline struct address_space *tmpdskfs_backing_mapping(struct file *f)
+{
+	return f->f_mapping;
+}
+
 static ssize_t tmpdskfs_be_read_kbuf(struct tmpdskfs_mount *m, bool priv, u64 off,
 				   void *buf, size_t len)
 {
@@ -952,7 +965,7 @@ static void tmpdskfs_punch_ranges(struct tmpdskfs_mount *m, u32 ctx, u32 h)
 			f = tmpdskfs_file_for(m, priv);
 			if (!f || !len)
 				continue;
-			invalidate_mapping_pages(file_inode(f)->i_mapping,
+			invalidate_mapping_pages(tmpdskfs_backing_mapping(f),
 						 off >> PAGE_SHIFT,
 						 (off + len - 1) >> PAGE_SHIFT);
 			vfs_fallocate(f,
@@ -1486,7 +1499,7 @@ static long tmpdskfs_fallocate(struct file *file, int mode, loff_t offset,
 
 			if (!bf || !lens[i])
 				continue;
-			invalidate_mapping_pages(file_inode(bf)->i_mapping,
+			invalidate_mapping_pages(tmpdskfs_backing_mapping(bf),
 						 off >> PAGE_SHIFT,
 						 (off + lens[i] - 1) >> PAGE_SHIFT);
 			vfs_fallocate(bf,
@@ -1587,10 +1600,10 @@ static struct page *tmpdskfs_direct_page(struct tmpdskfs_mount *m, u64 doff,
 	if (!f || (off & (PAGE_SIZE - 1)))
 		return ERR_PTR(-EIO);
 	if (might_read)
-		page = read_mapping_page(file_inode(f)->i_mapping,
+		page = read_mapping_page(tmpdskfs_backing_mapping(f),
 					 off >> PAGE_SHIFT, NULL);
 	else {
-		page = find_get_page(file_inode(f)->i_mapping,
+		page = find_get_page(tmpdskfs_backing_mapping(f),
 				     off >> PAGE_SHIFT);
 		if (page && !PageUptodate(page)) {
 			put_page(page);
