@@ -17,6 +17,7 @@
 #include <linux/cred.h>
 #include <linux/capability.h>
 #include <linux/atomic.h>
+#include <linux/bvec.h>
 #include <linux/dcache.h>
 #include <linux/fs.h>
 #include <linux/fs_context.h>
@@ -991,10 +992,10 @@ static int tmpdskfs_writeback_range(struct inode *inode, loff_t start,
 				   loff_t end);
 
 /*
- * MAP_SHARED writes live in the page cache until writeback. The direct data
- * path is the source of truth for read()/write(), so flush dirty mmap pages
- * for a range before either direction touches the data path. Only the tags
- * are inspected here; the range scan itself happens in the flush.
+ * Buffered writes and writable MAP_SHARED share this mapping. While dirty
+ * or under writeback, the newest bytes may only exist here. The tags are
+ * inode-wide, so a read spanning clean and dirty pages uses filemap for
+ * the entire request. Direct I/O has its own flush and invalidate path.
  */
 static bool tmpdskfs_range_needs_writeback(struct inode *inode, loff_t start,
 					 loff_t end)
@@ -1007,18 +1008,6 @@ static bool tmpdskfs_range_needs_writeback(struct inode *inode, loff_t start,
 		return false;
 	return mapping_tagged(mapping, PAGECACHE_TAG_DIRTY) ||
 	       mapping_tagged(mapping, PAGECACHE_TAG_WRITEBACK);
-}
-
-static int tmpdskfs_flush_range(struct inode *inode, loff_t start, loff_t end)
-{
-	int err;
-
-	if (!tmpdskfs_range_needs_writeback(inode, start, end))
-		return 0;
-	err = tmpdskfs_writeback_range(inode, start, end);
-	/* A writeback error can arrive as a positive errno; callers return
-	 * this value from read()/write(), where positive means "bytes". */
-	return err > 0 ? -err : err;
 }
 
 static ssize_t tmpdskfs_backing_read(struct tmpdskfs_mount *m, u64 doff,
@@ -1282,11 +1271,9 @@ static ssize_t tmpdskfs_read_iter(struct kiocb *iocb, struct iov_iter *to)
 			if (err)
 				return err;
 		}
-	} else {
-		int err = tmpdskfs_flush_range(inode, pos, pos + left - 1);
-
-		if (err)
-			return err;
+	} else if (tmpdskfs_range_needs_writeback(inode, pos, pos + left - 1)) {
+		/* Read through the same mapping as buffered writers and splice. */
+		return filemap_read(iocb, to, 0);
 	}
 	done = tmpdskfs_read_iter_direct(inode, to, &pos, left);
 	iocb->ki_pos = pos;
@@ -1860,9 +1847,8 @@ static const struct file_operations tmpdskfs_file_operations = {
  * the write fault and writepages to push the dirty folio back into the data
  * path; without them folio_mark_dirty() oopses on a NULL a_ops->dirty_folio.
  *
- * write_begin/write_end are deliberately absent: buffered writes go through
- * tmpdskfs_write_iter, not generic_perform_write, so nothing calls them. The
- * mmap fault path calls read_folio, dirty_folio and writepages only.
+ * Buffered writes use generic_perform_write and write_begin/write_end.
+ * Buffered reads can consume these folios before extent allocation.
  */
 /* Fill a locked folio from the extent data path and mark it uptodate. */
 static int tmpdskfs_folio_fill(struct folio *folio)
@@ -1967,6 +1953,102 @@ static int tmpdskfs_write_end(const struct kiocb *iocb, struct address_space *ma
 	return copied;
 }
 
+/*
+ * Write multiple folios through one bvec iov_iter without bouncing through a
+ * kernel buffer. The engine lock is only taken inside write_prepare/commit;
+ * backing I/O runs unlocked, as with tmpdskfs_write_kbuf_direct.
+ */
+static int tmpdskfs_write_range_direct(struct tmpdskfs_mount *m, u32 ctx,
+				      u32 h, u64 ino, u64 pos,
+				      struct iov_iter *from, size_t *written)
+{
+	size_t len = iov_iter_count(from);
+	size_t done = 0;
+
+	while (done < len) {
+		u64 doffs[TMPDSKFS_IO_SEGS], lens[TMPDSKFS_IO_SEGS];
+		u8 is_new[TMPDSKFS_IO_SEGS];
+		u32 cnt = 0, i;
+		s64 cov;
+
+		cov = tmpdskfs_write_prepare(ctx, h, pos + done, len - done,
+					   doffs, lens, is_new,
+					   TMPDSKFS_IO_SEGS, &cnt);
+		if (cov < 0)
+			return (int)cov;
+		if (!cnt)
+			return -EIO;
+		for (i = 0; i < cnt && done < len; i++) {
+			size_t l = lens[i];
+			ssize_t n, cr;
+
+			if (l > len - done)
+				l = len - done;
+			n = tmpdskfs_backing_write(m, doffs[i], from, l);
+			if (n < 0)
+				return (int)n;
+			if (!n)
+				return -EIO;
+			if (is_new[i]) {
+				cr = tmpdskfs_write_commit(ctx, h, ino, pos + done,
+							 doffs[i], (u64)n);
+				if (cr < 0)
+					return (int)cr;
+			}
+			done += (size_t)n;
+			*written = done;
+			if ((size_t)n < l)
+				return -EIO;
+		}
+	}
+	return 0;
+}
+
+#define TMPDSKFS_WP_BATCH 16
+
+struct tmpdskfs_wp_batch {
+	struct folio *folios[TMPDSKFS_WP_BATCH];
+	size_t lens[TMPDSKFS_WP_BATCH];
+	unsigned int nr;
+	u64 start;
+	u64 next;
+};
+
+static void tmpdskfs_wp_flush(struct tmpdskfs_wp_batch *b,
+			      struct writeback_control *wbc,
+			      struct tmpdskfs_mount *m, u32 ctx, u32 h,
+			      u64 ino, int *errp)
+{
+	struct bio_vec bvec[TMPDSKFS_WP_BATCH];
+	struct iov_iter iter;
+	size_t total = 0, done = 0, written = 0;
+	int err;
+	unsigned int i;
+
+	if (!b->nr)
+		return;
+	for (i = 0; i < b->nr; i++) {
+		bvec_set_folio(&bvec[i], b->folios[i], b->lens[i], 0);
+		total += b->lens[i];
+		folio_start_writeback(b->folios[i]);
+	}
+	iov_iter_bvec(&iter, ITER_SOURCE, bvec, b->nr, total);
+	/* Keep ENOSPC and other errors even after committing a prefix. */
+	err = tmpdskfs_write_range_direct(m, ctx, h, ino, b->start, &iter,
+					 &written);
+	if (err && !*errp)
+		*errp = err;
+	for (i = 0; i < b->nr; i++) {
+		folio_end_writeback(b->folios[i]);
+		if (written < done + b->lens[i])
+			folio_redirty_for_writepage(wbc, b->folios[i]);
+		done += b->lens[i];
+	}
+	for (i = 0; i < b->nr; i++)
+		folio_unlock(b->folios[i]);
+	b->nr = 0;
+}
+
 static int tmpdskfs_writepages_common(struct address_space *mapping,
 				     struct writeback_control *wbc, bool force)
 {
@@ -1974,6 +2056,7 @@ static int tmpdskfs_writepages_common(struct address_space *mapping,
 	struct tmpdskfs_mount *m = inode->i_sb->s_fs_info;
 	u32 ctx = tmpdskfs_ctx(inode->i_sb);
 	u32 h = tmpdskfs_handle(inode);
+	struct tmpdskfs_wp_batch batch = {};
 	struct folio *folio = NULL;
 	int err = 0;
 
@@ -1984,7 +2067,7 @@ static int tmpdskfs_writepages_common(struct address_space *mapping,
 	 * writeback, which reach writepages without going through ->fsync.
 	 * Only background and kupdate flusher work (the paths that satisfy
 	 * memory pressure and dirty expiry) may write pages out in that mode.
-	 * Internal coherence flushes (read, O_DIRECT, punch) pass force=true.
+	 * Internal coherence flushes (O_DIRECT, punch) pass force=true.
 	 */
 	if (!force && (READ_ONCE(tmpdskfs_fsync_noop) || (m && m->fsync_noop)) &&
 	    !wbc->for_background && !wbc->for_kupdate)
@@ -2001,8 +2084,6 @@ static int tmpdskfs_writepages_common(struct address_space *mapping,
 		loff_t pos = folio_pos(folio);
 		loff_t isize = i_size_read(inode);
 		size_t len = folio_size(folio);
-		u8 *kaddr;
-		ssize_t n;
 
 		if (!folio_test_uptodate(folio) || pos >= isize) {
 			/* Whole folio past EOF: never file data. */
@@ -2015,20 +2096,22 @@ static int tmpdskfs_writepages_common(struct address_space *mapping,
 			atomic64_inc(&tmpdskfs_stat_mmap_wp_folios);
 			atomic64_add(len, &tmpdskfs_stat_mmap_wp_bytes);
 		}
-		folio_start_writeback(folio);
-		kaddr = kmap_local_folio(folio, 0);
-		n = tmpdskfs_write_kbuf_direct(m, ctx, h, inode->i_ino, (u64)pos,
-					     kaddr, len);
-		kunmap_local(kaddr);
-		folio_end_writeback(folio);
-		if (n != (ssize_t)len) {
-			/* filemap_dirty_folio refuses while writeback is set,
-			 * so redirty after end_writeback. */
-			err = n < 0 ? (int)n : -EIO;
-			folio_redirty_for_writepage(wbc, folio);
+		if (batch.nr && (u64)pos != batch.next)
+			tmpdskfs_wp_flush(&batch, wbc, m, ctx, h, inode->i_ino,
+					  &err);
+		if (!batch.nr) {
+			batch.start = (u64)pos;
+			batch.next = (u64)pos;
 		}
-		folio_unlock(folio);
+		batch.folios[batch.nr] = folio;
+		batch.lens[batch.nr] = len;
+		batch.nr++;
+		batch.next += len;
+		if (batch.nr == TMPDSKFS_WP_BATCH)
+			tmpdskfs_wp_flush(&batch, wbc, m, ctx, h, inode->i_ino,
+					  &err);
 	}
+	tmpdskfs_wp_flush(&batch, wbc, m, ctx, h, inode->i_ino, &err);
 	return err;
 }
 
@@ -2098,12 +2181,13 @@ static struct timespec64 tmpdskfs_ts_unpack(u64 v)
  * reloaded; a genuinely fresh inode keeps the creating process's values.
  * Never replace a stored value with "now" or the accessing process's uid.
  */
-static int tmpdskfs_apply_meta(struct inode *inode, u32 ctx, u64 ino)
+static int tmpdskfs_apply_meta(struct inode *inode, u32 ctx, u64 ino, bool created)
 {
 	u32 uid, gid;
 	u64 at, mt, ct;
 
-	if (tmpdskfs_ns_meta_get(ctx, ino, &uid, &gid, &at, &mt, &ct)) {
+	/* A newly allocated regular file has no eviction record to restore. */
+	if (created || tmpdskfs_ns_meta_get(ctx, ino, &uid, &gid, &at, &mt, &ct)) {
 		simple_inode_init_ts(inode);
 		inode->i_uid = current_fsuid();
 		inode->i_gid = current_fsgid();
@@ -2457,7 +2541,7 @@ static struct inode *tmpdskfs_iget_fill(struct super_block *sb, struct inode *in
 	set_nlink(inode, nlink);
 	i_size_write(inode, (loff_t)size);
 	inode->i_blocks = (size + 511) >> 9;
-	if (tmpdskfs_apply_meta(inode, ctx, ino)) {
+	if (tmpdskfs_apply_meta(inode, ctx, ino, false)) {
 		set_nlink(inode, 0);
 		iget_failed(inode);
 		return ERR_PTR(-ENOMEM);
@@ -2710,7 +2794,7 @@ static struct inode *tmpdskfs_new_file_inode(struct super_block *sb, u64 ino,
 	set_nlink(inode, 1);
 	i_size_write(inode, 0);
 	inode->i_blocks = 0;
-	if (tmpdskfs_apply_meta(inode, tmpdskfs_ctx(sb), ino)) {
+	if (tmpdskfs_apply_meta(inode, tmpdskfs_ctx(sb), ino, true)) {
 		set_nlink(inode, 0);
 		iget_failed(inode);
 		return ERR_PTR(-ENOMEM);

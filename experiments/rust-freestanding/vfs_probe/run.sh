@@ -174,12 +174,12 @@ run_mode() {
 		m = mmap.mmap(fd, 0, prot=mmap.PROT_READ | mmap.PROT_WRITE)
 		m[100:110] = b"ABCDEFGHIJ"
 		# A fresh read-only mapping must observe dirty fallback folios too,
-		# before read()/msync forces writeback to the backing extent.
+		# before msync forces writeback to the backing extent.
 		with open(path, "rb") as f:
 		    with mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ) as r:
 		        assert r[90:120] == b"0123456789ABCDEFGHIJ0123456789", \
 		            r[90:120]
-		# no msync: read() must flush the dirty page first
+		# no msync: read() must see the dirty page directly
 		with open(path, "rb") as f:
 		    data = f.read()
 		assert data[90:120] == b"0123456789ABCDEFGHIJ0123456789", \
@@ -626,6 +626,9 @@ run_mode() {
 		    f.write(data)
 		    f.flush()
 		    os.fsync(f.fileno())
+		# Both snapshots count the entire backing. Settle prior files too:
+		# buffered reads may have left unrelated dirty folios in memory.
+		os.sync()
 		b0 = os.stat(img).st_blocks
 		fd = os.open(p2, os.O_RDWR)
 		plen = 256 * 1024
@@ -662,6 +665,8 @@ run_mode() {
 		fd = os.open(p, os.O_CREAT | os.O_RDWR | os.O_TRUNC, 0o644)
 		b0 = os.stat(img).st_blocks
 		os.write(fd, b"E" * (1 << 20))
+		# Reading the entire dirty file must not allocate its backing.
+		assert os.pread(fd, 1 << 20, 0) == b"E" * (1 << 20)
 		os.close(fd)
 		os.unlink(p)
 		b1 = os.stat(img).st_blocks
