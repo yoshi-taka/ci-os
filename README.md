@@ -37,9 +37,11 @@ Core mutex 分割は製品経路に含めていません。
 - **single backing** — workspace のデータは 1 本の backing file に置く。
   checkpoint は共有 base image として読み取り専用で使い、clone の書き込みは
   同じ mount の private backing に COW で置く。base image は clone から変更しない。
-- **dense packing** — 小さい extent は 8 byte 境界で連続配置し、4 KiB 以上の
-  extent は backing page を直接 mmap できるよう page 境界に置く。小ファイルを
-  page 単位に膨らませない。
+- **dense packing** — extent の長さを 8 byte 単位に切り上げ、64 KiB 未満で
+  4 KiB の倍数にならないものは隙間を詰めて置く。その他は direct mmap 用に
+  page 境界に置く。`tmpdskfs_punch_hole=1` で割り当てる場合は 4 KiB 以上を
+  page 境界に揃え、削除時にブロックを返せるようにする。位置が揃わない
+  ファイルの mmap は通常の folio 経路を使う。
 - **sparse linear direct mapping** — clone でなく、すでに 4 KiB 以上 mapped
   なファイルの未マップ範囲への write は、page-aligned の sparse backing span
   に線形写像する。確保長は mapped 量に応じて 4 KiB から最大 16 MiB まで幾何級数で

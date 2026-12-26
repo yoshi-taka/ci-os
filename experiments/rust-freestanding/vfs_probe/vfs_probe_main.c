@@ -893,6 +893,12 @@ module_param_named(tmpdskfs_punch_hole, tmpdskfs_punch_hole, uint, 0644);
 MODULE_PARM_DESC(tmpdskfs_punch_hole,
 		 "release backing blocks when the last link to a file is removed");
 
+bool kfs_punch_enabled(void);
+bool kfs_punch_enabled(void)
+{
+	return READ_ONCE(tmpdskfs_punch_hole) != 0;
+}
+
 /*
  * Explicit opt-in to the disposable-workspace fsync semantics: return
  * immediately instead of waiting for writeback. Durability is lost, so the

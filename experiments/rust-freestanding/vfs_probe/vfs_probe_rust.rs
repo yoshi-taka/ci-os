@@ -73,6 +73,7 @@ extern "C" {
     fn kfs_lock(ctx: u32);
     fn kfs_unlock(ctx: u32);
     fn kfs_stat_extent();
+    fn kfs_punch_enabled() -> bool;
 }
 
 const CHUNK: usize = 4096;
@@ -592,18 +593,18 @@ fn ns_of(id: u32) -> Option<&'static mut Ns> {
     unsafe { ctx_field!(id, ns).map(|p| &mut *p) }
 }
 
-/// Dense payload placement: bytes are handed out sequentially, 8-byte
-/// aligned for small extents and page aligned for extents >= 4 KiB so
-/// backing pages can be mapped directly. A clone always allocates a fresh
-/// private extent; it never reuses base data.
+/// Pack partial-page runs below 64 KiB at 8-byte granularity. Preserve
+/// page alignment for whole pages and long runs (direct mmap), and for
+/// reclaimable runs when last-unlink hole punching is enabled. Unaligned
+/// mappings already use the VFS folio path; no new on-disk state.
 fn dense_alloc(id: u32, len: u64) -> Option<u64> {
-    let len = (len + 7) & !7;
+    let len = len.checked_add(7)? & !7;
     let clone = clone_of(id);
     let align = PAGE_SIZE as u64;
     unsafe {
         let p = ctx_field!(id, data_next)?;
         let mut off = *p;
-        if len >= PAGE_SIZE as u64 {
+        if len >= align && (len >= 64 * 1024 || len & (align - 1) == 0 || kfs_punch_enabled()) {
             off = off.checked_add(align - 1)? & !(align - 1);
         }
         let end = off.checked_add(len)?;

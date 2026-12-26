@@ -998,6 +998,42 @@ run_mode() {
 }
 
 run_mode direct
+stamp "== partial-page packing: disk allocation and neighbor isolation =="
+insmod "$HERE/tmpdskfs.ko" || fail "packed insmod"
+truncate -s 64M "$RIMG" || fail "packed backing"
+mount -t tmpdskfs "$RIMG" "$MNT" || fail "packed mount"
+python3 - "$MNT" "$RIMG" <<'PY' || fail "packed files"
+import mmap, os, subprocess, sys
+root, img = sys.argv[1:]
+n, size = 128, 5001
+paths = [os.path.join(root, str(i)) for i in range(n)]
+for i, p in enumerate(paths):
+    with open(p, "wb") as f:
+        f.write(bytes([i]) * size)
+subprocess.run(["sync", "-f", root], check=True)
+with open(img, "r+b") as f:
+    os.fsync(f.fileno())
+    allocated = os.fstat(f.fileno()).st_blocks * 512
+    assert n * size <= allocated <= n * 5008 + 32768, allocated
+for i, p in enumerate(paths):
+    with open(p, "r+b") as f:
+        os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+        with mmap.mmap(f.fileno(), 0) as mm:
+            assert mm[:] == bytes([i]) * size, i
+            if i % 2:
+                mm[4094:4098] = b"test"
+                mm.flush()
+for i, p in enumerate(paths):
+    expected = bytearray([i]) * size
+    if i % 2:
+        expected[4094:4098] = b"test"
+    with open(p, "rb") as f:
+        os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+        assert f.read() == expected, i
+PY
+umount "$MNT" || fail "packed umount"
+rmmod tmpdskfs || fail "packed rmmod"
+rm -f "$RIMG"
 stamp "== disposable: sync while active, discard only at final detach =="
 insmod "$HERE/tmpdskfs.ko" tmpdskfs_stats_enable=1 || fail "disposable insmod"
 for opt in disposable defaults; do
