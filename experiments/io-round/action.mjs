@@ -7,13 +7,15 @@ const tmp = process.env.RUNNER_TEMP, root = process.cwd();
 const action = `${root}/.github/tmpdskfs-action`;
 const cli = (cmd,args,opts={}) => execFileSync(cmd,args,{encoding:'utf8',timeout:90000,...opts}).trim();
 const hash = path => createHash('sha256').update(fs.readFileSync(path)).digest('hex');
-const pins = Object.fromEntries(['old','integrated'].map(m=>[m,hash(`${m}.ko`)]));
+const teardown = process.env.TEARDOWN_AB==='1';
+const pinnedModes=teardown?['integrated','discard','combined','evict']:['old','integrated'];
+const pins=Object.fromEntries(pinnedModes.map(m=>[m,hash(`${m}.ko`)]));
 const count = dir => fs.readdirSync(dir,{recursive:true}).length;
 const expected = count(`${tmp}/project/node_modules`);
 const sample = Buffer.alloc(1024*1024,0x5a), buf = Buffer.alloc(sample.length);
 let digest;
 for(let rep=1;rep<=5;rep++) {
-  const order=['default','old','integrated','ext4','tmpfs'];
+  const order=teardown?['default','integrated','evict','discard','combined','ext4']:['default','old','integrated','ext4','tmpfs'];
   for(let i=order.length-1;i;i--) {
     const j=randomInt(i+1);
     [order[i],order[j]]=[order[j],order[i]];
@@ -45,6 +47,9 @@ for(let rep=1;rep<=5;rep++) {
       row.origin=out.match(/^module-origin=(.*)$/m)[1];
       if(pins[mode]) assert.equal(row.origin,'explicit');
       row.timings=out.match(/^timings=(.*)$/m)[1];
+      if(teardown && (mode==='discard'||mode==='combined')){
+        assert.equal(cli('sudo',['cat','/sys/module/tmpdskfs/parameters/discard_final']),'Y');
+      }
     }
     const fixture=`${ws}/app`;
     const npm=(cwd,...args)=>cli('npm',args,{cwd,env:{...process.env,npm_config_cache:`${tmp}/packages`}});
@@ -83,6 +88,7 @@ for(let rep=1;rep<=5;rep++) {
       if(isAction) invoke('post');
       if(mode==='tmpfs') cli('sudo',['umount',ws]);
     });
+    row.postAlloc=backing();
     assert(!fs.existsSync('/sys/module/tmpdskfs'));
     assert.equal(cli('findmnt',['-n','-o','FSTYPE','-T',ws]),'ext4');
     row.fixture=row.copy+row.fixtureInstall+row.build+row.test;

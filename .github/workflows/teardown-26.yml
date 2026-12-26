@@ -42,35 +42,47 @@ jobs:
           src=experiments/rust-freestanding/vfs_probe
           for variant in base discard combined evict; do
             case $variant in
-              discard) git apply experiments/io-round/discard.patch ;;
+              discard)
+                git apply experiments/io-round/discard.patch
+                sed -i 's/^static bool discard_final;$/static bool discard_final = true;/' "$src/vfs_probe_main.c"
+                ;;
               combined) git apply experiments/io-round/evict.patch ;;
-              evict) git apply -R experiments/io-round/discard.patch ;;
+              evict)
+                sed -i 's/^static bool discard_final = true;$/static bool discard_final;/' "$src/vfs_probe_main.c"
+                git apply -R experiments/io-round/discard.patch
+                ;;
             esac
             make -C "$src" clean > /dev/null
             make -C "$src" RUST_TARGET="$target" > /dev/null
             cp "$src/tmpdskfs.ko" "$variant.ko"
           done
           sha256sum *.ko >> measures/host
+          cp base.ko integrated.ko
       - name: Prepare identical dependency trees
         run: |
           mkdir -p "$RUNNER_TEMP/project"
           cd "$RUNNER_TEMP/project"
           echo '{"name":"io-install","version":"1.0.0","private":true,"dependencies":{"eslint":"9.17.0","webpack":"5.97.1","react":"19.0.0","express":"4.21.2"}}' > package.json
-          npm install --ignore-scripts --no-audit --no-fund
+          npm install --ignore-scripts --no-audit --no-fund --cache "$RUNNER_TEMP/packages"
+          npm ci --offline --ignore-scripts --no-audit --no-fund --cache "$RUNNER_TEMP/packages"
           sha256sum package-lock.json >> "$GITHUB_WORKSPACE/measures/host"
           tar cf "$RUNNER_TEMP/data.tar" node_modules
-          find node_modules -type f -exec truncate -s 0 {} +
-          tar cf "$RUNNER_TEMP/empty.tar" node_modules
-      - name: Measure removal, sync, unmount and unload
-        run: sudo "$(which node)" experiments/io-round/teardown.mjs "$RUNNER_TEMP"
-      - name: VFS regression with fused eviction
+      - name: Measure Action with teardown variants
+        run: |
+          mkdir measurements
+          TEARDOWN_AB=1 node experiments/io-round/action.mjs
+      - name: Combined VFS regression
         if: matrix.runner == 'ubuntu-24.04' && matrix.rep == 1
-        run: sudo env PATH="$PATH" HOME="$HOME" bash experiments/rust-freestanding/vfs_probe/run.sh "$PWD/regression"
+        run: |
+          git apply experiments/io-round/discard.patch
+          sed -i 's/^static bool discard_final;$/static bool discard_final = true;/' experiments/rust-freestanding/vfs_probe/vfs_probe_main.c
+          sudo env PATH="$PATH" HOME="$HOME" bash experiments/rust-freestanding/vfs_probe/run.sh "$PWD/regression"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: ${{ matrix.runner }}-${{ matrix.rep }}
           path: |
             measures/
+            measurements/
             regression/progress.txt
             regression/kernel-errors.txt
