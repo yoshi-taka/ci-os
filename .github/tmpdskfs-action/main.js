@@ -92,7 +92,7 @@ if (process.arch !== "x64" && process.arch !== "arm64") {
 }
 const release = os.release();
 const arch = process.arch === "arm64" ? "arm64" : "x86_64";
-const rustTarget = arch === "arm64" ? "aarch64-unknown-none" : "x86_64-unknown-none";
+const rustTarget = arch === "arm64" ? "aarch64-unknown-none-softfloat" : "x86_64-unknown-none";
 const hdr = `/lib/modules/${release}/build`;
 
 // The mount point must be empty: mounting over an existing workspace would
@@ -124,7 +124,7 @@ if (!fs.existsSync(source)) {
 }
 
 const makeArgs = ["-j" + os.cpus().length, "-C", path.join(actionPath, "experiments/rust-freestanding/vfs_probe")];
-if (arch === "arm64") makeArgs.push("ARCH=arm64");
+if (arch === "arm64") makeArgs.push("ARCH=arm64", `RUST_TARGET=${rustTarget}`);
 let ko = path.join(actionPath, "experiments/rust-freestanding/vfs_probe/tmpdskfs.ko");
 const prebuilt = input("prebuilt-module");
 const expectedRepo = "yoshi-taka/tmpdskfs";

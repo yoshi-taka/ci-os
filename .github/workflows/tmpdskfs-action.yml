@@ -16,7 +16,7 @@ jobs:
       matrix:
         include:
           - { runner: ubuntu-24.04, arch: x86_64, rust_target: x86_64-unknown-none }
-          - { runner: ubuntu-24.04-arm, arch: arm64, rust_target: aarch64-unknown-none }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rust_target: aarch64-unknown-none-softfloat }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
@@ -104,7 +104,7 @@ jobs:
       matrix:
         include:
           - { runner: ubuntu-24.04, arch: x86_64, rust_target: x86_64-unknown-none }
-          - { runner: ubuntu-24.04-arm, arch: arm64, rust_target: aarch64-unknown-none }
+          - { runner: ubuntu-24.04-arm, arch: arm64, rust_target: aarch64-unknown-none-softfloat }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:
@@ -113,7 +113,7 @@ jobs:
         with:
           targets: ${{ matrix.rust_target }}
       - name: build once
-        run: make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe
+        run: make -j"$(nproc)" -C experiments/rust-freestanding/vfs_probe RUST_TARGET="${{ matrix.rust_target }}"
       - name: pin the module
         id: pin
         run: echo "sha=$(sha256sum experiments/rust-freestanding/vfs_probe/tmpdskfs.ko | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
