@@ -1,0 +1,34 @@
+diff --git a/experiments/rust-freestanding/vfs_probe/vfs_probe_main.c b/experiments/rust-freestanding/vfs_probe/vfs_probe_main.c
+index 7514b7d..1d1f93a 100644
+--- a/experiments/rust-freestanding/vfs_probe/vfs_probe_main.c
++++ b/experiments/rust-freestanding/vfs_probe/vfs_probe_main.c
+@@ -1374,7 +1374,9 @@ static ssize_t tmpdskfs_write_iter_locked(struct kiocb *iocb, struct iov_iter *f
+ 	/* Buffered writes stay in the page cache: extents are allocated and
+ 	 * written by writepages, so a file deleted before writeback never
+ 	 * reaches the backing file. */
+-	if (!(iocb->ki_flags & IOCB_DIRECT))
++	if (!(iocb->ki_flags & IOCB_DIRECT) &&
++	    (iocb->ki_pos || i_size_read(inode) || iov_iter_count(from) > 4096 ||
++	     !mapping_empty(inode->i_mapping) || mapping_mapped(inode->i_mapping)))
+ 		return generic_perform_write(iocb, from);
+ 
+ 	start = iocb->ki_pos;
+@@ -1383,11 +1385,13 @@ static ssize_t tmpdskfs_write_iter_locked(struct kiocb *iocb, struct iov_iter *f
+ 	left = iov_iter_count(from);
+ 	if (!left)
+ 		return 0;
+-	if (!tmpdskfs_dio_aligned(start, from, left, 0, false))
+-		return -EINVAL;
+-	ret = tmpdskfs_dio_prepare(inode, start, start + left - 1);
+-	if (ret)
+-		return ret;
++	if (iocb->ki_flags & IOCB_DIRECT) {
++		if (!tmpdskfs_dio_aligned(start, from, left, 0, false))
++			return -EINVAL;
++		ret = tmpdskfs_dio_prepare(inode, start, start + left - 1);
++		if (ret)
++			return ret;
++	}
+ 	tmpdskfs_write_iter_direct(iocb, from, &pos, &left, &done, &derr,
+ 				 &committed_end);
+ 	if (derr < 0)

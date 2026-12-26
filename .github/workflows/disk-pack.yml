@@ -40,9 +40,10 @@ jobs:
             sudo apt-get install -y -qq "linux-headers-$(uname -r)"
           fi
           src=experiments/rust-freestanding/vfs_probe
-          for v in base tail pack; do
-            git restore "$src/vfs_probe_rust.rs"
-            if [[ $v != base ]]; then git apply "experiments/io-round/$v.patch"; fi
+          for v in base tail pack first4k combined; do
+            git restore "$src/vfs_probe_rust.rs" "$src/vfs_probe_main.c"
+            if [[ $v == combined ]]; then git apply experiments/io-round/{pack,first4k}.patch
+            elif [[ $v != base ]]; then git apply "experiments/io-round/$v.patch"; fi
             make -C "$src" clean >/dev/null
             make -C "$src" RUST_TARGET="$target" >/dev/null
             cp "$src/tmpdskfs.ko" "$v.ko"
@@ -60,14 +61,25 @@ jobs:
           node -e 'const fs=require("fs");for(const [name,sizes] of [["tiny",[53,181,313,501,975]],["mixed",[91,5127,643,11497,811,16499,299,8225]]]){fs.mkdirSync(name);for(let i=0;i<10000;i++){const b=Buffer.alloc(sizes[i%sizes.length],i%251);b.writeUInt32LE(i);fs.writeFileSync(`${name}/${i}`,b)}}'
           for n in tiny mixed; do tar cf "$RUNNER_TEMP/$n.tar" "$n"; done
           findmnt -T "$RUNNER_TEMP" >> "$GITHUB_WORKSPACE/measures/host"
-      - name: Measure synchronized disk use
-        run: sudo "$(which node)" experiments/io-round/disk-pack.mjs "$RUNNER_TEMP"
+      - name: Check neighbors and clone isolation
+        run: sudo bash experiments/io-round/pack-integrity.sh "$RUNNER_TEMP"
+      - name: Measure synchronized disk use on a dedicated block device
+        run: |
+          volume="$RUNNER_TEMP/volume"
+          mkdir "$volume"
+          fallocate -l 1G "$RUNNER_TEMP/volume.img"
+          dev=$(sudo losetup --find --show "$RUNNER_TEMP/volume.img")
+          trap 'sudo umount "$volume"; sudo losetup -d "$dev"' EXIT
+          sudo mkfs.ext4 -q -E lazy_itable_init=0,lazy_journal_init=0,nodiscard "$dev"
+          sudo mount -o noatime "$dev" "$volume"
+          findmnt -T "$volume" >> measures/host
+          sudo "$(which node)" experiments/io-round/disk-pack.mjs "$RUNNER_TEMP" "$volume"
       - name: Check each candidate
         run: |
           src=experiments/rust-freestanding/vfs_probe
           target=x86_64-unknown-none
           if [[ $(uname -m) = aarch64 ]]; then target=aarch64-unknown-none-softfloat; fi
-          git restore "$src/vfs_probe_rust.rs"
+          git restore "$src/vfs_probe_rust.rs" "$src/vfs_probe_main.c"
           if [[ ${{ matrix.rep }} == 1 ]]; then v=pack; else v=tail; fi
           git apply "experiments/io-round/$v.patch"
           make -C "$src" clean >/dev/null

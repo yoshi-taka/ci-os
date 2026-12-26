@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import {randomInt} from 'node:crypto';
 import assert from 'node:assert/strict';
-const root=process.argv[2], dir=fs.mkdtempSync(root+'/pack-'), m=dir+'/mount', img=dir+'/img';
+const root=process.argv[2], dir=fs.mkdtempSync((process.argv[3]||root)+'/pack-'), m=dir+'/mount', img=dir+'/img';
 const call=(cmd,...args)=>execFileSync(cmd,args,{encoding:'utf8',timeout:90000}).trim();
 const device=call('findmnt','-no','MAJ:MIN','-T',dir);
 assert.equal(call('findmnt','-no','FSTYPE','-T',dir),'ext4');
@@ -13,6 +13,7 @@ const fsync=path=>{
   try {fs.fsyncSync(fd)} finally {fs.closeSync(fd)}
 };
 const modes=['base','bundled','tail','pack','ext4','tmpfs'];
+if(fs.existsSync('combined.ko'))modes.push('first4k','combined');
 fs.mkdirSync(m);
 const bytes={};
 for(const [name,tree] of Object.entries({npm:'node_modules',tiny:'tiny',mixed:'mixed'})){
