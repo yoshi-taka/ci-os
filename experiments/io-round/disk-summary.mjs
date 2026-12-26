@@ -2,7 +2,8 @@
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 const groups=new Map(), locks=new Set();
-const modes=['base','bundled','tail','pack','ext4','tmpfs'];
+const modes=['base','bundled','pack','ext4','tmpfs'];
+if(fs.readFileSync(process.argv[2]+'/measures/host','utf8').includes('tail.ko'))modes.push('tail');
 if(fs.readFileSync(process.argv[2]+'/measures/host','utf8').includes('combined.ko'))modes.push('first4k','combined');
 const names=['npm','mixed','tiny'];
 const median=arr=>{
@@ -38,6 +39,11 @@ console.log('mode,allocMiB,deviceMiB,extractMs,flushMs,totalMs,compareMs,alloc%,
 for(const [key,pairs] of groups){
   assert.equal(pairs.length,10);
   console.log(key,pairs[0].base.bytes);
+  if(pairs[0].base.scan){
+    for(const p of pairs) assert.equal(p.base.sum,p.pack.sum);
+    console.log('mmap ms base/pack, paired %',...['base','pack'].map(m=>round(median(pairs.map(p=>p[m].scan)))),
+      round(median(pairs.map(p=>100*(p.pack.scan/p.base.scan-1)))));
+  }
   for(const m of modes){
     const vals=['alloc','deviceBytes','write','flush','total','compare'].map((k,i)=>{
       if(pairs.some(p=>p[m][k]===null))return '-';

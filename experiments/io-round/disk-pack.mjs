@@ -12,7 +12,8 @@ const fsync=path=>{
   const fd=fs.openSync(path,'r+');
   try {fs.fsyncSync(fd)} finally {fs.closeSync(fd)}
 };
-const modes=['base','bundled','tail','pack','ext4','tmpfs'];
+const modes=['base','bundled','pack','ext4','tmpfs'];
+if(fs.existsSync('tail.ko'))modes.push('tail');
 if(fs.existsSync('combined.ko'))modes.push('first4k','combined');
 fs.mkdirSync(m);
 const bytes={};
@@ -59,6 +60,13 @@ for(let rep=1;rep<=5;rep++){
     const start=performance.now();
     call('tar','df',archive,'-C',m);
     row.compare=performance.now()-start;
+    if(mode==='base'||mode==='pack'){
+      call('./drop',m,'cold');
+      call('./drop',img,'cold');
+      const begin=performance.now();
+      row.sum=call('./drop',m,'scan');
+      row.scan=performance.now()-begin;
+    }
     if(mode!=='ext4')call('umount',m);
     if(module){
       call('rmmod','tmpdskfs');

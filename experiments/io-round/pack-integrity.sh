@@ -3,9 +3,11 @@
 set -euo pipefail
 root=$(mktemp -d "$1/verify.XXXXXX")
 mkdir "$root/m"
-for variant in tail pack first4k combined; do
+variants=(tail pack first4k combined)
+if (($#>1)); then variants=("${@:2}"); fi
+for variant in "${variants[@]}"; do
   truncate -s 128M "$root/$variant.img"
-  insmod "./$variant.ko" tmpdskfs_checkpoint="$root/$variant.ckpt" tmpdskfs_punch_hole=1
+  insmod "./$variant.ko" tmpdskfs_checkpoint="$root/$variant.ckpt"
   for phase in create clone reopen; do
     mount -t tmpdskfs "$root/$variant.img" "$root/m"
     python3 - "$root/m" "$phase" <<'PY'
