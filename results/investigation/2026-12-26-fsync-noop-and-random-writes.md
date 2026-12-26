@@ -10,13 +10,14 @@
   dpkg の flags では `wbc.sync_mode == WB_SYNC_NONE`、`for_background` /
   `for_kupdate` / `for_sync` / `tagged_writepages` はすべて 0、呼び出し元は
   kthread ではない。
-- 修正（`76b9502`）: `tmpdskfs_writepages_common(..., force)` を追加し、
-  `fsync_noop` 時は user task からの非 background 書き戻しと `wbc.for_sync` を
-  skip する。background/kupdate の kthread 書き戻しは残す（メモリ圧力時の
-  回収のため）。read / O_DIRECT / punch の内部 flush は `force=true` の
+- 修正（`76b9502`、`92037ff`）: `tmpdskfs_writepages_common(..., force)` を追加し、
+  `fsync_noop` 時は `for_background` / `for_kupdate` の flusher work だけを許可する。
+  これにより `sync_file_range`、`sync(2)` / `syncfs`、`msync` 起点の書き戻しも
+  skip し、メモリ圧力と dirty expiry のための background/kupdate は残る。
+  read / O_DIRECT / punch の内部 flush は `force=true` の
   `tmpdskfs_writeback_range()` を使い、通常の `fsync_noop` の影響を受けない。
 - 回帰テスト（`run.sh`）: `fsync_noop` 有効時に 4 MiB を書き、
-  `sync_file_range(..., SYNC_FILE_RANGE_WRITE)` の前後で backing の
+  `sync_file_range(..., SYNC_FILE_RANGE_WRITE)` と `sync(2)` の前後で backing の
   `st_blocks` が増えないこと（< 128 blocks）を確認。
 
 ## migrate_folio
@@ -35,8 +36,9 @@
 - `vfs-probe-x86_64` artifact: `progress.txt` に
   `[09:54:19] == direct: fsync no-op ==`、`[09:54:19] == direct: migrate_folio compaction ==`、
   `[09:54:20] == direct: umount ==`、`rmmod` まで完走。`kernel-errors.txt` は 0 行。
-- 同じ commit の `rust-engine` run `51930946559` は formal の source guard
-  （`vfs_probe_main.c` の backing mapping）を含めて実行中/確認対象。
+- 追加修正 `92037ff` の `rust-kmod` run `51931959017` も全 6 job 成功、
+  `vfs-probe-x86_64` で `fsync no-op` / `migrate_folio compaction` が完走し
+  `kernel-errors.txt` 0 行（kernel `7.0.0-1020-azure`）。
 
 ## 4K ランダム書き込み（ユーザー観測とコード上の原因）
 
