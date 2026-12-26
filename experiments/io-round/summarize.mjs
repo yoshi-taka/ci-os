@@ -17,6 +17,19 @@ for (const dir of process.argv.slice(2)) {
       return Object.fromEntries(header.split(',').map((h,i) => [h,values[i]]));
     });
   };
+  if (files.includes('create-1.csv')) {
+    for (const mode of ['base','create']) {
+      const rows = [1,2,3].flatMap(rep => csv(`${mode}-${rep}.csv`));
+      assert(rows.length && rows.every(r => r.errors === '0'));
+      for (const dirs of ['same','diff']) {
+        const throughput = [1,4,16].map(t => Math.round(median(rows.filter(
+          r=>r.op==='create' && r.dirs===dirs && +r.threads===t).map(r=>r.ops_per_s))));
+        const stats = read(`${mode}-locks`).split(`create ${dirs} 4\n`)[1].split('\n');
+        console.log(mode,dirs,throughput,stats[0].split(' ')[0],stats[1]);
+      }
+    }
+    continue;
+  }
   for (const d of files.filter(x => existsSync(`${dir}/${x}/steps.csv`))) {
     const phases = new Map();
     for (const row of csv(`${d}/steps.csv`)) {

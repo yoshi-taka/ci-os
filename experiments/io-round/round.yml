@@ -6,7 +6,6 @@ permissions:
   contents: read
 jobs:
   arm-build:
-    if: "!contains(github.event.head_commit.message, '[read-lazy]')"
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     steps:
@@ -24,8 +23,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [create]
-        sample: [1,2]
+        include:
+          - {variant: create, sample: 1}
+          - {variant: create, sample: 2}
+          - {variant: read, sample: 1}
+          - {variant: batch, sample: 1}
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     steps:
@@ -42,10 +44,12 @@ jobs:
           make -C "$src"
           cp "$src/tmpdskfs.ko" base.ko
           git apply experiments/io-round/${{ matrix.variant }}.patch
-          make -C "$src"
-          cp "$src/tmpdskfs.ko" create.ko
-          gcc -O2 -pthread experiments/io-round/namespace.c -o ns
-          sudo bash experiments/io-round/create.sh
+          if [[ '${{ matrix.variant }}' = create ]]; then
+            make -C "$src"
+            cp "$src/tmpdskfs.ko" create.ko
+            gcc -O2 -pthread experiments/io-round/namespace.c -o ns
+            sudo bash experiments/io-round/create.sh
+          fi
           sudo env PATH="$PATH" HOME="$HOME" bash experiments/rust-freestanding/vfs_probe/run.sh "$PWD/regression"
       - uses: actions/upload-artifact@v4
         if: always()
@@ -57,14 +61,13 @@ jobs:
             regression/kernel-errors.txt
             regression/build.log
   lazy:
-    if: "!contains(github.event.head_commit.message, '[probe-only]')"
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 8
+          fetch-depth: 0
       - run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq libfuse3-dev zstd
@@ -79,7 +82,6 @@ jobs:
           sudo "$(which node)" experiments/io-round/lazy/loopback.mjs
           sudo "$(which node)" experiments/io-round/lazy/loopback.mjs 1048576
   probe:
-    if: "!contains(github.event.head_commit.message, '[read-lazy]')"
     strategy:
       fail-fast: false
       matrix:
