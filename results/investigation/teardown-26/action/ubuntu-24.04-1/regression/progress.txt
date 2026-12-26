@@ -1,0 +1,47 @@
+[12:52:28] == direct: insmod ==
+[12:52:29] == direct: mount ==
+[12:52:29] == direct: create/write ==
+[12:52:30] == direct: writable mmap ==
+[12:52:30] == direct: executable mode ==
+[12:52:30] == direct: write to setuid file ==
+[12:52:30] == direct: timestamp updates ==
+[12:52:30] == direct: hard link ==
+[12:52:30] == direct: O_TMPFILE ==
+[12:52:30] == direct: xattr ==
+[12:52:30] == direct: security xattr ==
+[12:52:30] == direct: overlayfs upper ==
+[12:52:30] == direct: block device backing ==
+[12:52:31] == direct: O_DIRECT ==
+[12:52:31] == direct: symlink ==
+[12:52:31] == direct: drop caches ==
+[12:52:31] == direct: big file ==
+[12:52:31] == direct: cp huge done (5ms) ==
+[12:52:31] == direct: cmp huge done (2ms) ==
+[12:52:31] == direct: range extents ==
+[12:52:31] == direct: many extents ==
+[12:52:31] == direct: fallocate punch ==
+[12:52:31] == direct: delayed allocation ==
+[12:52:31] == direct: fsync no-op ==
+[12:52:31] == direct: migrate_folio compaction ==
+[12:52:31] == direct: punch on unlink ==
+[12:52:31] == direct: punch vs mmap ==
+[12:52:32] == direct: metadata across eviction ==
+[12:52:32] == direct: pre-sized sparse ==
+[12:52:32] == direct: large sparse and offset ==
+[12:52:32] == direct: interleaved direct spans ==
+[12:52:32] == direct: sendfile ==
+[12:52:32] == direct: unlink ==
+[12:52:32] == direct: umount ==
+[12:52:32] == direct: rmmod ==
+[12:52:32] == checkpoint: mount 1 (create) ==
+[12:52:32] == checkpoint: mount 2 (clone, private changes) ==
+[12:52:32] == checkpoint: mount 3 (verify isolation) ==
+[12:52:32] == clone: 4 simultaneous mounts ==
+[12:52:33] == clone: unmount half ==
+[12:52:33] == lifecycle: deferred clear/release ==
+[12:52:36] == lifecycle: repeated allocate/clear ==
+[12:52:37] == lifecycle: backlog beyond release capacity ==
+[12:52:43] == direct mmap (default): write/truncate/COW clone consistency ==
+[12:52:44] == COW failure: private backing full ==
+[12:52:44] == normal writer ENOSPC and bulk reclaim ==
+[12:52:44] == storage backends: multi/cpu/mem/block ==

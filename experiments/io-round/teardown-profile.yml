@@ -1,4 +1,5 @@
 name: teardown-26
+# Archived benchmark; see results/investigation/teardown-26.
 on:
   push:
     branches: [research/teardown-26]
