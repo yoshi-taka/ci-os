@@ -68,7 +68,14 @@
 -		# no msync: read() must flush the dirty page first
 +		# no msync: read() must see the dirty page directly
  		with open(path, "rb") as f:
-@@ -664,2 +664,4 @@
+@@ -628,3 +628,6 @@
+ 		    os.fsync(f.fileno())
++		# Both snapshots count the entire backing. Settle prior files too:
++		# buffered reads may have left unrelated dirty folios in memory.
++		os.sync()
+ 		b0 = os.stat(img).st_blocks
+ 		fd = os.open(p2, os.O_RDWR)
+@@ -664,2 +667,4 @@
  		os.write(fd, b"E" * (1 << 20))
 +		# Reading the entire dirty file must not allocate its backing.
 +		assert os.pread(fd, 1 << 20, 0) == b"E" * (1 << 20)

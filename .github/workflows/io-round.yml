@@ -21,6 +21,10 @@ jobs:
           sudo apt-get install -y -qq linux-headers-$(uname -r)
           RUST_TARGET=aarch64-unknown-none-softfloat bash experiments/io-round/build.sh
   coherence:
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [read, batch]
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     steps:
@@ -33,17 +37,18 @@ jobs:
       - run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq linux-headers-$(uname -r) attr acl fio
-          git apply experiments/io-round/read.patch
+          git apply experiments/io-round/${{ matrix.variant }}.patch
           sudo env PATH="$PATH" HOME="$HOME" bash experiments/rust-freestanding/vfs_probe/run.sh "$PWD/regression"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: read-coherence
+          name: ${{ matrix.variant }}-coherence
           path: |
             regression/progress.txt
             regression/kernel-errors.txt
             regression/build.log
   lazy:
+    if: "!contains(github.event.head_commit.message, '[probe-only]')"
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
