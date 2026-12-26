@@ -1778,13 +1778,14 @@ pub extern "C" fn tmpdskfs_punch_file(
         // page still holds surviving data of this or a neighbouring file
         // (small extents are densely packed), and the backing punch would
         // zero it. The logical hole is removed either way.
-        let po = (s + 4095) & !4095;
-        let pe = t & !4095;
-        let boff = e.doff + (po - e.foff);
-        if po < pe && boff & 4095 == 0 && (!clone || e.doff >= BASE_LIMIT) {
+        // Round inward in backing coordinates: packed files need not
+        // start on a backing page boundary.
+        let boff = (e.doff + (s - e.foff) + 4095) & !4095;
+        let bend = (e.doff + (t - e.foff)) & !4095;
+        if boff < bend && (!clone || e.doff >= BASE_LIMIT) {
             unsafe {
                 out_off.add(n as usize).write(boff);
-                out_len.add(n as usize).write(pe - po);
+                out_len.add(n as usize).write(bend - boff);
             }
             n += 1;
         }

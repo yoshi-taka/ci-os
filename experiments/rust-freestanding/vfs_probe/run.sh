@@ -1030,6 +1030,25 @@ for i, p in enumerate(paths):
     with open(p, "rb") as f:
         os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
         assert f.read() == expected, i
+# Force a non-page-aligned run between live neighbours, then punch only
+# the interior. At least two entire backing pages must be returned.
+import ctypes
+for name, length in [("left", 123), ("middle", 16513), ("right", 117)]:
+    with open(os.path.join(root, name), "wb") as f:
+        f.write(b"A" * length)
+        f.flush()
+        os.fsync(f.fileno())
+with open(os.path.join(root, "middle"), "r+b") as f:
+    before = os.stat(img).st_blocks
+    libc = ctypes.CDLL(None, use_errno=True)
+    assert libc.fallocate(f.fileno(), 3, ctypes.c_longlong(17), ctypes.c_longlong(16384)) == 0, ctypes.get_errno()
+    assert os.stat(img).st_blocks <= before - 16
+    os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+    assert f.read() == b"A"*17 + bytes(16384) + b"A"*112
+for name, length in [("left", 123), ("right", 117)]:
+    with open(os.path.join(root, name), "rb") as f:
+        os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+        assert f.read() == b"A" * length
 PY
 umount "$MNT" || fail "packed umount"
 rmmod tmpdskfs || fail "packed rmmod"
